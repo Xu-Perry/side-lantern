@@ -872,11 +872,9 @@ namespace display_device {
         }
 
         auto path = *path_it;
-        path.flags |= DISPLAYCONFIG_PATH_ACTIVE;
-        path.sourceInfo.sourceModeInfoIdx = 0;
-        path.sourceInfo.cloneGroupId = 0;
-        path.targetInfo.targetModeInfoIdx = DISPLAYCONFIG_PATH_TARGET_MODE_IDX_INVALID;
-        path.targetInfo.desktopModeInfoIdx = DISPLAYCONFIG_PATH_DESKTOP_IMAGE_IDX_INVALID;
+        path.flags = DISPLAYCONFIG_PATH_ACTIVE;
+        path.sourceInfo.modeInfoIdx = 0;
+        path.targetInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
 
         DISPLAYCONFIG_MODE_INFO source_mode {};
         source_mode.infoType = DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE;
@@ -889,16 +887,28 @@ namespace display_device {
 
         std::vector<DISPLAYCONFIG_PATH_INFO> paths {path};
         std::vector<DISPLAYCONFIG_MODE_INFO> modes {source_mode};
-        constexpr UINT32 flags {SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES | SDC_VIRTUAL_MODE_AWARE};
-        if (api->setDisplayConfig(paths, modes, flags) != ERROR_SUCCESS) {
-          return false;
-        }
-        if (const auto updated = inner->getCurrentTopology(); inner->isTopologyValid(updated) && inner->isTopologyTheSame(new_topology, updated)) {
-          return true;
+
+        // Omit SDC_VIRTUAL_MODE_AWARE when supplying only a source mode on an inactive path;
+        // Windows rejects source-only virtual-mode configs with ERROR_INVALID_PARAMETER (87).
+        constexpr std::array<UINT32, 2> flag_attempts {
+          SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG,
+          SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES
+        };
+        for (const UINT32 flags : flag_attempts) {
+          const LONG result = api->setDisplayConfig(paths, modes, flags);
+          if (result != ERROR_SUCCESS) {
+            BOOST_LOG(debug) << "Atomic single-display switch to " << resolution.m_width << "x" << resolution.m_height
+                             << " with flags 0x" << std::hex << flags << std::dec << " returned " << result;
+            continue;
+          }
+          if (const auto updated = inner->getCurrentTopology(); inner->isTopologyValid(updated) && inner->isTopologyTheSame(new_topology, updated)) {
+            BOOST_LOG(info) << "Switched directly to virtual display at " << resolution.m_width << "x" << resolution.m_height << ".";
+            return true;
+          }
+          constexpr UINT32 undo_flags {SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_VIRTUAL_MODE_AWARE};
+          static_cast<void>(api->setDisplayConfig(original_data->m_paths, original_data->m_modes, undo_flags));
         }
 
-        constexpr UINT32 undo_flags {SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_VIRTUAL_MODE_AWARE};
-        static_cast<void>(api->setDisplayConfig(original_data->m_paths, original_data->m_modes, undo_flags));
         return false;
       }
 
