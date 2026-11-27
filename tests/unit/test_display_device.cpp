@@ -574,6 +574,9 @@ namespace {
       using enum device_prep_t;
       if (config.m_device_prep == EnsureOnlyDisplay || config.m_device_prep == EnsureActive) {
         std::lock_guard lock {mutex};
+        if (config.m_resolution) {
+          ++resolution_apply_calls;
+        }
         if (reject_resolution && config.m_resolution) {
           return ApplyResult::DisplayModePrepFailed;
         }
@@ -596,6 +599,36 @@ namespace {
       return ApplyResult::Ok;
     }
 
+    [[nodiscard]] bool apply_virtual_resolution_direct(const std::string &device_id, const resolution_t &resolution) {
+      std::lock_guard lock {mutex};
+      if (reject_resolution) {
+        return false;
+      }
+      for (auto &device : devices) {
+        if (device.m_device_id == device_id && device.m_info) {
+          device.m_info->m_resolution = resolution;
+          ++direct_resolution_calls;
+          return true;
+        }
+      }
+      return false;
+    }
+
+    [[nodiscard]] int resolution_apply_count() const {
+      std::lock_guard lock {mutex};
+      return resolution_apply_calls;
+    }
+
+    [[nodiscard]] int direct_resolution_count() const {
+      std::lock_guard lock {mutex};
+      return direct_resolution_calls;
+    }
+
+    void set_reset_virtual_resolution_on_revert(bool reset) {
+      std::lock_guard lock {mutex};
+      reset_virtual_resolution_on_revert = reset;
+    }
+
     [[nodiscard]] RevertResult revertSettings() override {
       std::lock_guard lock {mutex};
       ++revert_calls;
@@ -607,6 +640,13 @@ namespace {
       pending_saved = !persistence->clear();
       if (!saved_layout.empty()) {
         devices = std::move(saved_layout);
+        if (reset_virtual_resolution_on_revert) {
+          for (auto &device : devices) {
+            if (device.m_device_id == "virtual" && device.m_info) {
+              device.m_info->m_resolution = resolution_t {1366, 768};
+            }
+          }
+        }
       }
       hdr_restored = !pending_saved;
       restored.notify_all();
@@ -691,10 +731,13 @@ namespace {
     };  ///< Displays currently connected.
     display_device::EnumeratedDeviceList saved_layout;  ///< Layout to restore after only-display preparation.
     int revert_calls {0};  ///< Number of revert attempts performed.
+    int resolution_apply_calls {0};  ///< Number of SettingsManager applySettings calls carrying a resolution.
+    int direct_resolution_calls {0};  ///< Number of direct virtual display resolution updates.
     bool keep_pending {true};  ///< When true, a successful revert still leaves the saved record in place.
     bool pending_saved {false};  ///< True when the latest revert left a saved record.
     bool hdr_restored {false};  ///< True when redocking cleared the pending record.
     bool reject_resolution {false};  ///< Reject resolution changes while still accepting layout preparation.
+    bool reset_virtual_resolution_on_revert {false};  ///< Simulate Windows dropping an active virtual display to 1366x768 on topology restore.
     mutable std::mutex mutex;  ///< Guards the device list and revert bookkeeping.
   };
 
@@ -851,6 +894,52 @@ TEST(DisplayStreamMode, RemembersChangedVirtualDesktopResolutionAcrossSessionsAn
   EXPECT_EQ(active[2].m_info->m_resolution, (resolution_t {1366, 768}));
   claim.reset();
   EXPECT_EQ(display_device::enumerate_devices(), initial);
+}
+
+TEST(DisplayStreamMode, SecondaryModeAppliesVirtualResolutionDirectlyAndPreservesActiveVirtualResolutionOnRevert) {
+  using enum display_device::stream_mode_e;
+  const auto settings_file = std::filesystem::current_path() / std::format("virtual-display-direct-{}.json", std::chrono::steady_clock::now().time_since_epoch().count());
+  auto cleanup = util::fail_guard([&] {
+    std::error_code error;
+    std::filesystem::remove(settings_file, error);
+  });
+  [[maybe_unused]] const display_device_revert_guard_t guard;
+
+  const resolution_t preferred {2560, 1600};
+  auto extended_virtual = active_display("virtual", false, 1920);
+  extended_virtual.m_info->m_resolution = preferred;
+  const display_device::EnumeratedDeviceList initial {active_display("main", true, 0), extended_virtual};
+
+  const auto persistence = display_device::test_make_watched_persistence();
+  auto manager = std::make_unique<redock_settings_manager_t>(persistence);
+  auto *manager_ptr = manager.get();
+  manager_ptr->set_devices(initial);
+  manager_ptr->set_keep_pending(false);
+  manager_ptr->set_reset_virtual_resolution_on_revert(true);
+  display_device::test_install_settings_manager(
+    std::move(manager),
+    persistence,
+    settings_file,
+    [manager_ptr](const std::string &device_id, const resolution_t &resolution) {
+      return manager_ptr->apply_virtual_resolution_direct(device_id, resolution);
+    }
+  );
+
+  const auto target = display_device::select_stream_display(secondary, initial, "virtual", {"virtual"});
+  auto claim = display_device::prepare_stream_display(secondary, target);
+  ASSERT_TRUE(claim);
+  const auto active = display_device::enumerate_devices();
+  ASSERT_TRUE(active[1].m_info);
+  EXPECT_EQ(active[1].m_info->m_resolution, preferred);
+  EXPECT_EQ(manager_ptr->resolution_apply_count(), 0);
+  EXPECT_EQ(manager_ptr->direct_resolution_count(), 1);
+
+  claim.reset();
+  const auto reverted = display_device::enumerate_devices();
+  ASSERT_TRUE(reverted[1].m_info);
+  EXPECT_EQ(reverted[1].m_info->m_resolution, preferred);
+  EXPECT_EQ(manager_ptr->resolution_apply_count(), 0);
+  EXPECT_EQ(manager_ptr->direct_resolution_count(), 2);
 }
 
 TEST(DisplayStreamMode, FailedExtensionRestoresLayoutAndReleasesCapture) {

@@ -7,6 +7,7 @@
 // standard includes
 #include <chrono>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -239,8 +240,14 @@ namespace display_device {
    * @param manager Settings manager used by later revert calls.
    * @param persistence Persistence object returned by `test_make_watched_persistence()`.
    * @param resolution_file Optional per-profile virtual display settings file.
+   * @param apply_virtual_resolution Optional direct virtual display resolution applier.
    */
-  void test_install_settings_manager(std::unique_ptr<SettingsManagerInterface> manager, const std::shared_ptr<SettingsPersistenceInterface> &persistence, const std::filesystem::path &resolution_file = {});
+  void test_install_settings_manager(
+    std::unique_ptr<SettingsManagerInterface> manager,
+    const std::shared_ptr<SettingsPersistenceInterface> &persistence,
+    const std::filesystem::path &resolution_file = {},
+    std::function<bool(const std::string &, const Resolution &)> apply_virtual_resolution = {}
+  );
 
   /**
    * @brief Override how long the revert loop waits between device checks.
