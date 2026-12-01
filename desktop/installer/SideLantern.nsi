@@ -19,6 +19,8 @@ SetCompressor /SOLID lzma
 
 Var InstallMutex
 Var SetupHelper
+Var IsUpgrade
+Var ExistingInstallDir
 !define UNINSTALL_KEY "SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\SideLantern"
 !define SETUP_KEY "SOFTWARE\SideLantern"
 !define MUI_CUSTOMFUNCTION_ABORT CleanSetupHelper
@@ -56,7 +58,11 @@ Var SetupHelper
 !macroend
 
 Function VerifyDirectory
-  nsExec::ExecToStack '"$SetupHelper" validate-dir "$INSTDIR"'
+  ${If} $IsUpgrade == "1"
+    nsExec::ExecToStack '"$SetupHelper" validate-upgrade-dir "$INSTDIR"'
+  ${Else}
+    nsExec::ExecToStack '"$SetupHelper" validate-dir "$INSTDIR"'
+  ${EndIf}
   Pop $0
   Pop $1
   ${If} $0 != 0
@@ -103,11 +109,20 @@ FunctionEnd
 
 Section "SideLantern host" HostComponent
   SectionIn RO
-  nsExec::ExecToLog '"$SetupHelper" create-dir "$INSTDIR"'
-  Pop $0
-  ${If} $0 != 0
-    SetErrorLevel 1
-    Abort "The protected installation folder could not be created. See the Setup detail log."
+  ${If} $IsUpgrade == "1"
+    nsExec::ExecToLog '"$SetupHelper" prepare-upgrade "$INSTDIR"'
+    Pop $0
+    ${If} $0 != 0
+      SetErrorLevel 1
+      Abort "The existing SideLantern installation could not be prepared for update. See the Setup detail log."
+    ${EndIf}
+  ${Else}
+    nsExec::ExecToLog '"$SetupHelper" create-dir "$INSTDIR"'
+    Pop $0
+    ${If} $0 != 0
+      SetErrorLevel 1
+      Abort "The protected installation folder could not be created. See the Setup detail log."
+    ${EndIf}
   ${EndIf}
   SetOutPath "$INSTDIR"
   ClearErrors
@@ -135,9 +150,11 @@ Section "SideLantern host" HostComponent
   Goto installDone
 
 installFailed:
-  Delete "$INSTDIR\Uninstall.exe"
-  !insertmacro DeletePayload
-  RMDir "$INSTDIR"
+  ${If} $IsUpgrade != "1"
+    Delete "$INSTDIR\Uninstall.exe"
+    !insertmacro DeletePayload
+    RMDir "$INSTDIR"
+  ${EndIf}
   SetErrorLevel 1
   Abort "SideLantern could not be installed. See the Setup detail log."
 installDone:
@@ -189,12 +206,20 @@ Function .onInit
   SetRegView 64
   SetShellVarContext all
   !insertmacro AcquireSetupMutex
+  StrCpy $IsUpgrade "0"
+  StrCpy $ExistingInstallDir ""
   ReadRegStr $0 HKLM "${SETUP_KEY}" "SetupIdentifier"
-  ${If} $0 != ""
+  ReadRegStr $1 HKLM "${SETUP_KEY}" "InstallLocation"
+  ${If} $0 == "SideLantern.Windows.x64"
+  ${AndIf} $1 != ""
+  ${AndIf} ${FileExists} "$1"
+    StrCpy $IsUpgrade "1"
+    StrCpy $ExistingInstallDir $1
+    StrCpy $INSTDIR $1
+  ${ElseIf} $0 != ""
     MessageBox MB_OK|MB_ICONSTOP "An existing SideLantern installation was found. Exit and uninstall it before continuing. User settings are kept." /SD IDOK
     Abort
-  ${EndIf}
-  ${If} ${FileExists} "$INSTDIR"
+  ${ElseIf} ${FileExists} "$INSTDIR"
     MessageBox MB_OK|MB_ICONSTOP "The folder $INSTDIR already exists. Uninstall the previous SideLantern copy or remove the folder, then run Setup again. User settings are kept." /SD IDOK
     Abort
   ${EndIf}
