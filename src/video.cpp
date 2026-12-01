@@ -1546,10 +1546,51 @@ namespace video {
     return output ? *output : std::string {};
   }
 
+  bool select_required_display(
+    const std::string &requested,
+    const std::vector<std::string> &available,
+    std::vector<std::string> &display_names,
+    int &current_display_index
+  ) {
+    if (available.empty()) {
+      if (!requested.empty()) {
+        BOOST_LOG(warning) << "No displays were found after reenumeration; waiting for required display ["sv << requested << "] to recover"sv;
+        display_names = {requested};
+        current_display_index = 0;
+        return true;
+      }
+      if (!display_names.empty()) {
+        BOOST_LOG(warning) << "No displays were found after reenumeration; retaining previous required display"sv;
+        current_display_index = 0;
+        return true;
+      }
+      BOOST_LOG(warning) << "Required streaming display is unavailable"sv;
+      return false;
+    }
+
+    if (requested.empty() || std::ranges::find(available, requested) == available.end()) {
+      BOOST_LOG(warning) << "Required streaming display is unavailable"sv;
+      return false;
+    }
+
+    display_names = {requested};
+    current_display_index = 0;
+    return true;
+  }
+
 #ifdef SUNSHINE_TESTS
   namespace test_support {
     std::shared_ptr<const std::string> publish_capture_output(std::string name) {
       return video::publish_capture_output(std::move(name));
+    }
+
+    bool select_required_display(
+      const std::string &requested,
+      const std::vector<std::string> &available,
+      std::vector<std::string> &display_names,
+      int &current_display_index
+    ) {
+      return video::select_required_display(requested, available, display_names, current_display_index);
     }
   }  // namespace test_support
 #endif
@@ -1589,13 +1630,7 @@ namespace video {
     if (!required_display_id.empty()) {
       const auto requested = display_device::map_output_name(required_display_id);
       const auto available = platf::display_names(dev_type);
-      if (requested.empty() || std::ranges::find(available, requested) == available.end()) {
-        BOOST_LOG(warning) << "Required streaming display is unavailable"sv;
-        return false;
-      }
-      display_names = {requested};
-      current_display_index = 0;
-      return true;
+      return select_required_display(requested, available, display_names, current_display_index);
     }
     // It is possible that the output name may be empty even if it wasn't before (device disconnected) or vice-versa
     const auto output_name {display_device::map_output_name(config::video.output_name)};

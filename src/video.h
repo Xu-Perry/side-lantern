@@ -52,6 +52,21 @@ namespace video {
      * @return Capture lifetime handle whose destruction ends the sample.
      */
     std::shared_ptr<const std::string> publish_capture_output(std::string name);
+
+    /**
+     * @brief Resolve a pinned display selection against the currently capturable outputs.
+     * @param requested Platform output name mapped from `required_display_id`, or empty if unmapped.
+     * @param available Capturable platform output names returned by display reenumeration.
+     * @param display_names Current display list to update when selection succeeds.
+     * @param current_display_index Current display index to update when selection succeeds.
+     * @return True when the pinned display is available or temporarily hidden by an empty reenumeration.
+     */
+    bool select_required_display(
+      const std::string &requested,
+      const std::vector<std::string> &available,
+      std::vector<std::string> &display_names,
+      int &current_display_index
+    );
   }  // namespace test_support
 #endif
 
