@@ -157,11 +157,11 @@ namespace SideLantern.HostService
                 using (desktopToken)
                     if (!owner.Equals(Native.User(desktopToken)) || Native.IsElevated(desktopToken))
                         throw new Win32Exception(5);
-                SafeFileHandle engineToken;
-                if (!Native.WTSQueryUserToken(actualSession, out engineToken)) Native.ThrowLastError();
-                using (engineToken)
+                SafeFileHandle userToken;
+                if (!Native.WTSQueryUserToken(actualSession, out userToken)) Native.ThrowLastError();
+                using (userToken)
                 {
-                    if (!owner.Equals(Native.User(engineToken)) || Native.IsElevated(engineToken))
+                    if (!owner.Equals(Native.User(userToken)) || Native.IsElevated(userToken))
                         throw new Win32Exception(5);
                     sessionId = actualSession;
                     int port;
@@ -169,14 +169,16 @@ namespace SideLantern.HostService
                         throw new Win32Exception(87);
                     if (!Native.IsActiveSession(actualSession) || !Alive(desktop) || stop.WaitOne(0))
                         return;
-                    RunEngine(pipe, desktop, engineToken, port);
+                    using (var engineToken = Native.DuplicateProcessTokenForSession(actualSession))
+                        RunEngine(pipe, desktop, userToken, engineToken, port);
                 }
             }
         }
 
-        private void RunEngine(NamedPipeServerStream pipe, SafeFileHandle desktop, SafeFileHandle token, int port)
+        private void RunEngine(NamedPipeServerStream pipe, SafeFileHandle desktop,
+            SafeFileHandle userToken, SafeFileHandle engineToken, int port)
         {
-            var environment = Native.EnvironmentFor(token);
+            var environment = Native.EnvironmentFor(userToken);
             string localAppData;
             if (!environment.TryGetValue("LOCALAPPDATA", out localAppData) ||
                 localAppData.Length < 3 || localAppData[1] != ':' || localAppData[2] != '\\')
@@ -193,7 +195,7 @@ namespace SideLantern.HostService
             };
 
             using (var job = Native.CreateKillOnCloseJob())
-            using (var engine = Native.Launch(token, EngineBinary, args, environment, Native.Suspended | Native.NoWindow))
+            using (var engine = Native.Launch(engineToken, EngineBinary, args, environment, Native.Suspended | Native.NoWindow))
             {
                 if (!Native.AssignProcessToJobObject(job, engine.Process))
                 {
@@ -213,7 +215,7 @@ namespace SideLantern.HostService
                 catch (IOException) { }
                 uint code = 0;
                 if (Alive(engine.Process))
-                    RequestGracefulStop(engine, token, environment);
+                    RequestGracefulStop(engine, engineToken, environment);
                 else if (!Native.GetExitCodeProcess(engine.Process, out code))
                     code = InvalidEngineExit;
 
