@@ -18,6 +18,7 @@
 #include <Windows.h>
 #include <shlobj.h>
 #include <winternl.h>
+#include <wtsapi32.h>
 
 namespace file_transfer::storage {
   namespace {
@@ -403,8 +404,16 @@ namespace file_transfer::storage {
     if (FAILED(initialized) && initialized != RPC_E_CHANGED_MODE) {
       return std::nullopt;
     }
+    HANDLE user_token = nullptr;
+    DWORD session_id = 0;
+    if (ProcessIdToSessionId(GetCurrentProcessId(), &session_id) && session_id != 0) {
+      if (!WTSQueryUserToken(session_id, &user_token)) {
+        user_token = nullptr;
+      }
+    }
+    const file_handle token_guard {user_token};
     PWSTR raw = nullptr;
-    const auto result = SHGetKnownFolderPath(FOLDERID_Downloads, KF_FLAG_DEFAULT, nullptr, &raw);
+    const auto result = SHGetKnownFolderPath(FOLDERID_Downloads, KF_FLAG_DEFAULT, user_token, &raw);
     struct free_path {
       void operator()(wchar_t *path) const {
         CoTaskMemFree(path);

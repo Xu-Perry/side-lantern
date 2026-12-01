@@ -20,6 +20,11 @@ namespace SideLantern.HostService
         internal const uint NoWindow = 0x08000000;
         internal const uint Suspended = 0x00000004;
         internal const uint UnicodeEnvironment = 0x00000400;
+        private const uint TokenDuplicate = 0x0002;
+        private const uint TokenAllAccess = 0x000F01FF;
+        private const int SecurityImpersonation = 2;
+        private const int TokenPrimary = 1;
+        private const int TokenSessionId = 12;
         private const uint KeepJobLifetime = 0x00002000;
         private const int JobExtendedLimits = 9;
         private const int TokenElevation = 20;
@@ -91,8 +96,21 @@ namespace SideLantern.HostService
         [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
         private static extern bool QueryFullProcessImageName(SafeFileHandle process, uint flags, StringBuilder name, ref int size);
 
+        [DllImport("kernel32.dll")]
+        private static extern IntPtr GetCurrentProcess();
+
         [DllImport("advapi32.dll", SetLastError = true)]
         internal static extern bool OpenProcessToken(SafeFileHandle process, uint access, out SafeFileHandle token);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        private static extern bool OpenProcessToken(IntPtr process, uint access, out SafeFileHandle token);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        private static extern bool DuplicateTokenEx(SafeFileHandle existingToken, uint desiredAccess,
+            IntPtr tokenAttributes, int impersonationLevel, int tokenType, out SafeFileHandle newToken);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        private static extern bool SetTokenInformation(SafeFileHandle token, int information, ref uint value, int size);
 
         [DllImport("wtsapi32.dll", SetLastError = true)]
         internal static extern bool WTSQueryUserToken(uint sessionId, out SafeFileHandle token);
@@ -192,6 +210,29 @@ namespace SideLantern.HostService
             int elevated, required;
             if (!GetTokenInformation(token, TokenElevation, out elevated, sizeof(int), out required)) ThrowLastError();
             return elevated != 0;
+        }
+
+        internal static SafeFileHandle DuplicateProcessTokenForSession(uint sessionId)
+        {
+            SafeFileHandle current;
+            if (!OpenProcessToken(GetCurrentProcess(), TokenDuplicate, out current)) ThrowLastError();
+            using (current)
+            {
+                SafeFileHandle duplicated;
+                if (!DuplicateTokenEx(current, TokenAllAccess, IntPtr.Zero, SecurityImpersonation, TokenPrimary, out duplicated))
+                    ThrowLastError();
+                try
+                {
+                    if (!SetTokenInformation(duplicated, TokenSessionId, ref sessionId, sizeof(uint)))
+                        ThrowLastError();
+                    return duplicated;
+                }
+                catch
+                {
+                    duplicated.Dispose();
+                    throw;
+                }
+            }
         }
 
         internal static bool IsActiveSession(uint sessionId)
