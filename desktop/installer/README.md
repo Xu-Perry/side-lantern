@@ -65,10 +65,13 @@ unchecked by default. Setup reuses the existing display adapter when found.
 - Setup owns the SideLantern service and firewall rules it creates. Exit
   Sunshine yourself when you intend to switch hosts on the default streaming
   ports.
-- Before replacing this candidate, exit SideLantern from the tray, uninstall
-  through Windows Apps, and install the new version. Uninstall checks the
-  service and firewall ownership, removes only staged program paths and keeps
-  the per-user profile and shared drivers.
+- Running a newer SideLantern Setup over an existing registered installation
+  updates it in place: Setup verifies the protected install folder, stops the
+  running SideLantern service and app processes, replaces the staged binaries,
+  refreshes the service and firewall registration, and keeps user settings and
+  shared drivers intact. Uninstall checks the service and firewall ownership,
+  removes only staged program paths and keeps the per-user profile and shared
+  drivers.
 - The virtual display component registers a Windows virtual monitor adapter.
   The probe identifies it once Windows provides an independent extended screen.
   A mirrored screen shares the primary desktop. An installed driver with no

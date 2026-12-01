@@ -166,44 +166,138 @@ internal static class SetupSupport
         rules.Add(rule);
     }
 
+    private static string ValidateUpgradeDir(string path)
+    {
+        string full = Path.GetFullPath(path);
+        ProtectedInstallPath.Verify(full);
+        using (var marker = Registry.LocalMachine.OpenSubKey(SetupKey))
+        {
+            if (marker == null || !String.Equals(marker.GetValue("SetupIdentifier") as string, SetupIdentifier, StringComparison.Ordinal) ||
+                !String.Equals(marker.GetValue("InstallLocation") as string, full, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("The selected folder does not match the registered SideLantern installation.");
+        }
+        return full;
+    }
+
+    private static void StopProcessesUnder(string installDir, string processName)
+    {
+        string prefix = installDir.EndsWith("\\", StringComparison.Ordinal) ? installDir : installDir + "\\";
+        foreach (var process in Process.GetProcessesByName(processName))
+        {
+            using (process)
+            {
+                string fileName;
+                try { fileName = process.MainModule.FileName; }
+                catch (Win32Exception) { continue; }
+                catch (InvalidOperationException) { continue; }
+                if (!fileName.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
+                try
+                {
+                    if (process.CloseMainWindow() && process.WaitForExit(3000)) continue;
+                }
+                catch (InvalidOperationException) { continue; }
+                try
+                {
+                    if (!process.HasExited)
+                    {
+                        process.Kill();
+                        process.WaitForExit(5000);
+                    }
+                }
+                catch (InvalidOperationException) { }
+            }
+        }
+    }
+
+    private static void PrepareUpgrade(string path)
+    {
+        string full = ValidateUpgradeDir(path);
+        string expectedService = Quote(Path.Combine(full, "resources", ServiceName + ".exe"));
+        string image = ServiceImage();
+        if (image != null)
+        {
+            if (!image.StartsWith(expectedService, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("The registered Windows service is not owned by this SideLantern installation.");
+            using (var service = new ServiceController(ServiceName))
+            {
+                if (service.Status != ServiceControllerStatus.Stopped)
+                {
+                    if (service.Status != ServiceControllerStatus.StopPending) service.Stop();
+                    service.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(20));
+                }
+            }
+        }
+        StopProcessesUnder(full, "SideLantern");
+        StopProcessesUnder(full, "sunshine");
+    }
+
     private static void Install()
     {
         VerifyPackage(true);
+        bool isUpgrade = false;
+        string existingOwner = null;
+        string existingImage = ServiceImage();
         using (var marker = Registry.LocalMachine.OpenSubKey(SetupKey))
         {
-            if (marker != null || ServiceImage() != null)
+            if (marker != null)
+            {
+                if (!String.Equals(marker.GetValue("SetupIdentifier") as string, SetupIdentifier, StringComparison.Ordinal) ||
+                    !String.Equals(marker.GetValue("InstallLocation") as string, InstallPath, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("An installation already uses the SideLantern service or Setup registration.");
+                if (existingImage != null && !existingImage.StartsWith(Quote(ServicePath), StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("The registered Windows service is not owned by this SideLantern installation.");
+                existingOwner = marker.GetValue("OwnerSid") as string;
+                isUpgrade = true;
+            }
+            else if (existingImage != null)
+            {
                 throw new InvalidOperationException("An installation already uses the SideLantern service or Setup registration.");
+            }
         }
-        string owner = OwnerSid();
+        string owner = String.IsNullOrWhiteSpace(existingOwner) ? OwnerSid() : new SecurityIdentifier(existingOwner).Value;
         dynamic rules = Rules();
-        VerifyRule(rules, TcpRule, false);
-        VerifyRule(rules, UdpRule, false);
-        bool service = false, tcp = false, udp = false, createdMarker = false;
+        bool hasTcpRule = VerifyRule(rules, TcpRule, isUpgrade);
+        bool hasUdpRule = VerifyRule(rules, UdpRule, isUpgrade);
+        bool createdService = false, createdTcp = false, createdUdp = false, createdMarker = false;
         try
         {
             using (var marker = Registry.LocalMachine.CreateSubKey(SetupKey))
             {
-                createdMarker = true;
+                createdMarker = !isUpgrade;
                 marker.SetValue("SetupIdentifier", SetupIdentifier);
                 marker.SetValue("OwnerSid", owner);
                 marker.SetValue("InstallLocation", InstallPath);
             }
-            Sc("create", ServiceName, "binPath=", ServiceCommand(owner), "start=", "demand",
-                "obj=", "LocalSystem", "DisplayName=", "SideLantern Streaming Service");
-            service = true;
+            if (existingImage == null)
+            {
+                Sc("create", ServiceName, "binPath=", ServiceCommand(owner), "start=", "demand",
+                    "obj=", "LocalSystem", "DisplayName=", "SideLantern Streaming Service");
+                createdService = true;
+            }
+            else
+            {
+                Sc("config", ServiceName, "binPath=", ServiceCommand(owner), "start=", "demand",
+                    "obj=", "LocalSystem", "DisplayName=", "SideLantern Streaming Service");
+            }
             // LC is QUERY_STATUS and RP is START. Only SYSTEM and Administrators have full control.
             Sc("sdset", ServiceName, "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;LCRP;;;" + owner + ")");
-            AddRule(rules, TcpRule, 6, "47984,47989,48010");
-            tcp = true;
-            AddRule(rules, UdpRule, 17, "47998-48000,48002");
-            udp = true;
+            if (!hasTcpRule)
+            {
+                AddRule(rules, TcpRule, 6, "47984,47989,48010");
+                createdTcp = true;
+            }
+            if (!hasUdpRule)
+            {
+                AddRule(rules, UdpRule, 17, "47998-48000,48002");
+                createdUdp = true;
+            }
         }
         catch (Exception cause)
         {
             bool rolledBack = true;
-            if (udp) rolledBack &= TryCleanup(() => rules.Remove(UdpRule));
-            if (tcp) rolledBack &= TryCleanup(() => rules.Remove(TcpRule));
-            if (service) rolledBack &= TryCleanup(() => Sc("delete", ServiceName));
+            if (createdUdp) rolledBack &= TryCleanup(() => rules.Remove(UdpRule));
+            if (createdTcp) rolledBack &= TryCleanup(() => rules.Remove(TcpRule));
+            if (createdService) rolledBack &= TryCleanup(() => Sc("delete", ServiceName));
             if (rolledBack && createdMarker)
                 rolledBack = TryCleanup(() => Registry.LocalMachine.DeleteSubKey(SetupKey, false));
             if (!rolledBack)
@@ -322,6 +416,8 @@ internal static class SetupSupport
         try
         {
             if (args.Length == 2 && args[0] == "validate-dir") { ProtectedInstallPath.ValidateNew(args[1]); return 0; }
+            if (args.Length == 2 && args[0] == "validate-upgrade-dir") { ValidateUpgradeDir(args[1]); return 0; }
+            if (args.Length == 2 && args[0] == "prepare-upgrade") { PrepareUpgrade(args[1]); return 0; }
             if (args.Length == 2 && args[0] == "create-dir") { ProtectedInstallPath.Create(args[1]); return 0; }
             if (args.Length != 1) return 2;
             switch (args[0])
