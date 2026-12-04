@@ -384,6 +384,15 @@ static BOOL StreamHasTextResponder(UIView *view) {
     return CGRectNull;
 }
 
+- (BOOL)usesBottomSheetSettings {
+    if (_workspace) return _workspace.usesBottomSheetSettings;
+    if (!CGRectIsNull([self portraitFoldRegion])) return NO;
+    UIInterfaceOrientation orientation = self.view.window.windowScene.interfaceOrientation;
+    BOOL portrait = UIInterfaceOrientationIsPortrait(orientation) ||
+        (orientation == UIInterfaceOrientationUnknown && self.view.bounds.size.height > self.view.bounds.size.width);
+    return self.traitCollection.userInterfaceIdiom == UIUserInterfaceIdiomPhone && portrait;
+}
+
 - (CGRect)streamSidebarFrame {
     if (_workspace) return _workspace.sidebarFrame;
     CGRect fold = [self portraitFoldRegion];
@@ -391,8 +400,15 @@ static BOOL StreamHasTextResponder(UIView *view) {
         CGFloat top = CGRectGetMaxY(fold);
         return CGRectMake(0, top, self.view.bounds.size.width, MAX(0, self.view.bounds.size.height - top));
     }
-    CGFloat width = MIN(420, self.view.bounds.size.width);
-    return CGRectMake(self.view.bounds.size.width - width, 0, width, self.view.bounds.size.height);
+    CGRect bounds = self.view.bounds;
+    if ([self usesBottomSheetSettings]) {
+        CGFloat topReserve = MAX(self.view.safeAreaInsets.top + 88, round(bounds.size.height * 0.35));
+        CGFloat sheetHeight = MAX(280, bounds.size.height - topReserve);
+        if (bounds.size.height > 0) sheetHeight = MIN(sheetHeight, bounds.size.height);
+        return CGRectMake(CGRectGetMinX(bounds), CGRectGetMaxY(bounds) - sheetHeight, bounds.size.width, sheetHeight);
+    }
+    CGFloat width = MIN(420, bounds.size.width);
+    return CGRectMake(bounds.size.width - width, 0, width, bounds.size.height);
 }
 
 - (void)viewDidLayoutSubviews {
@@ -432,9 +448,11 @@ static BOOL StreamHasTextResponder(UIView *view) {
         _separateControls = separate;
         [_streamView setSeparateControlsView:separate ? _controlsSurface : nil];
     }
+    BOOL bottomSheet = !separate && portraitPhone;
+    _settingsSidebar.bottomSheetMode = bottomSheet;
     [_settingsSidebar layoutInFrame:[self streamSidebarFrame]];
     CGRect buttonArea = separate ? _workspace.operationsFrame : workspaceFrame;
-    if (_settingsSidebar.visible && !separate) {
+    if (_settingsSidebar.visible && !separate && !bottomSheet) {
         buttonArea.size.width = MAX(0, CGRectGetMinX([self streamSidebarFrame]));
     }
     buttonArea = CGRectIntersection(buttonArea, self.view.safeAreaLayoutGuide.layoutFrame);
@@ -447,9 +465,9 @@ static BOOL StreamHasTextResponder(UIView *view) {
             buttonArea.size.height = MAX(0, CGRectGetMinY(keyboard) - CGRectGetMinY(buttonArea));
         }
     }
-    _settingsFloatButton.hidden = _settingsSidebar.visible && (separate || buttonArea.size.width < 76);
+    _settingsFloatButton.hidden = _settingsSidebar.visible && (separate || bottomSheet || buttonArea.size.width < 76);
     if (!CGRectIsEmpty(buttonArea)) _settingsFloatButton.movementBounds = buttonArea;
-    if (_settingsSidebar.view) [self.view bringSubviewToFront:_settingsSidebar.view];
+    if (_settingsSidebar.view && !bottomSheet) [self.view bringSubviewToFront:_settingsSidebar.view];
     [self.view bringSubviewToFront:_settingsFloatButton];
     _stageLabel.center = CGPointMake(CGRectGetMidX(videoFrame), CGRectGetMidY(videoFrame));
     _spinner.center = CGPointMake(CGRectGetMidX(videoFrame), CGRectGetMidY(videoFrame) - 50);
@@ -470,6 +488,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
 - (void)toggleStreamSettings {
     if (!_settingsSidebar.visible && _streamView.keyboardVisible) [_streamView hideKeyboard];
     [_streamView cancelTouchInput];
+    _settingsSidebar.bottomSheetMode = [self usesBottomSheetSettings];
     [_settingsSidebar showForHost:self.streamConfig.settingsHost frame:[self streamSidebarFrame] streaming:YES];
     [self updateManualVideoUI];
     if (_settingsSidebar.visible) [_manualVideoController refresh];
@@ -568,7 +587,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
     if (parent == nil) {
 #if !TARGET_OS_TV
         [_manualVideoController cancel];
-        [_settingsSidebar close];
+        [_settingsSidebar closeImmediately];
         [_streamView cancelTouchInput];
 #endif
         [_controllerSupport cleanup];

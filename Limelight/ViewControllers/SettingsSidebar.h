@@ -13,6 +13,7 @@
 @property (nonatomic, copy) void (^videoSettingsChanged)(ManualVideoSettings *settings, ManualVideoFields fields);
 @property (nonatomic) BOOL onScreenControlsAvailable;
 @property (nonatomic) BOOL keyboardVisible;
+@property (nonatomic) BOOL bottomSheetMode;
 @property (nonatomic, copy) void (^keyboardToggleHandler)(void);
 @property (nonatomic, copy) void (^keyboardShortcutHandler)(KeyboardShortcut *shortcut);
 @property (nonatomic, copy) void (^shortcutEditingHandler)(void);
@@ -21,5 +22,6 @@
 - (void)showForHost:(TemporaryHost *)host frame:(CGRect)frame streaming:(BOOL)streaming;
 - (void)layoutInFrame:(CGRect)frame;
 - (void)close;
+- (void)closeImmediately;
 - (void)updateManualVideoSettings:(ManualVideoSettings *)settings available:(BOOL)available updating:(BOOL)updating message:(NSString *)message;
 @end

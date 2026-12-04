@@ -31,6 +31,7 @@
     _container = [[StreamSettingsContainerViewController alloc] initWithStoryboard:_overlayParent.storyboard host:host];
     _container.onScreenControlsAvailable = self.onScreenControlsAvailable;
     _container.keyboardVisible = self.keyboardVisible;
+    _container.bottomSheetMode = self.bottomSheetMode;
     __weak typeof(self) weakSelf = self;
     _container.settingsChanged = ^{ if (weakSelf.settingsChanged) weakSelf.settingsChanged(); };
     _container.dismissHandler = ^{ [weakSelf close]; };
@@ -47,6 +48,9 @@
     [_parent.view addSubview:_container.view];
     [self layoutInFrame:frame];
     [_container didMoveToParentViewController:_parent];
+    if (self.bottomSheetMode && _container.view.window != nil) {
+        [_container animatePresentation];
+    }
     if (self.visibilityChanged) self.visibilityChanged(YES);
     UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification, _container.view);
 }
@@ -60,17 +64,40 @@
 }
 
 - (void)close {
+    [self closeAnimated:self.bottomSheetMode];
+}
+
+- (void)closeImmediately {
+    [self closeAnimated:NO];
+}
+
+- (void)closeAnimated:(BOOL)animated {
     if (_container == nil) return;
-    [_container.view endEditing:YES];
-    [_container saveSettings];
+    StreamSettingsContainerViewController *container = _container;
+    [container.view endEditing:YES];
+    [container saveSettings];
     if (self.settingsChanged) self.settingsChanged();
-    [_container willMoveToParentViewController:nil];
-    [_container.dismissMaskView removeFromSuperview];
-    [_container.view removeFromSuperview];
-    [_container removeFromParentViewController];
+    [container willMoveToParentViewController:nil];
+    [container removeFromParentViewController];
     _container = nil;
     if (self.visibilityChanged) self.visibilityChanged(NO);
     UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification, nil);
+    if (animated && container.bottomSheetMode && container.view.window != nil) {
+        container.view.userInteractionEnabled = NO;
+        [container animateDismissalWithCompletion:^{
+            [container.dismissMaskView removeFromSuperview];
+            [container.view removeFromSuperview];
+        }];
+    }
+    else {
+        [container.dismissMaskView removeFromSuperview];
+        [container.view removeFromSuperview];
+    }
+}
+
+- (void)setBottomSheetMode:(BOOL)bottomSheetMode {
+    _bottomSheetMode = bottomSheetMode;
+    _container.bottomSheetMode = bottomSheetMode;
 }
 
 - (void)setKeyboardVisible:(BOOL)keyboardVisible {

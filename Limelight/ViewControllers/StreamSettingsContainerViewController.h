@@ -13,12 +13,15 @@
 @property (nonatomic, copy) void (^videoSettingsChanged)(ManualVideoSettings *settings, ManualVideoFields fields);
 @property (nonatomic) BOOL onScreenControlsAvailable;
 @property (nonatomic) BOOL keyboardVisible;
+@property (nonatomic) BOOL bottomSheetMode;
 @property (nonatomic, copy) void (^keyboardToggleHandler)(void);
 @property (nonatomic, copy) void (^keyboardShortcutHandler)(KeyboardShortcut *shortcut);
 @property (nonatomic, copy) void (^shortcutEditingHandler)(void);
 - (instancetype)initWithStoryboard:(UIStoryboard *)storyboard host:(TemporaryHost *)host;
 - (void)layoutSidebarInFrame:(CGRect)frame;
 - (void)placeDismissMaskInView:(UIView *)view excludingFrame:(CGRect)frame;
+- (void)animatePresentation;
+- (void)animateDismissalWithCompletion:(void (^)(void))completion;
 - (void)saveSettings;
 - (void)updateManualVideoSettings:(ManualVideoSettings *)settings available:(BOOL)available updating:(BOOL)updating message:(NSString *)message;
 @end

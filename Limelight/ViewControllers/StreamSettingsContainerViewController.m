@@ -24,8 +24,14 @@ static void PinSidebarView(UIView *view, UIView *parent) {
         [view.trailingAnchor constraintEqualToAnchor:parent.trailingAnchor]]];
 }
 
+static void SetPanelFramePreservingTransform(UIView *panel, CGRect frame) {
+    panel.bounds = CGRectMake(0, 0, frame.size.width, frame.size.height);
+    panel.center = CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame));
+}
+
 @interface StreamSettingsActionsViewController : UIViewController
 @property (nonatomic, copy) NSString *sectionTitle;
+@property (nonatomic) BOOL bottomSheetMode;
 @property (nonatomic, copy) void (^exitHandler)(void);
 @end
 
@@ -86,10 +92,16 @@ static void PinSidebarView(UIView *view, UIView *parent) {
     _titleLabel.text = sectionTitle;
 }
 
+- (void)setBottomSheetMode:(BOOL)bottomSheetMode {
+    if (_bottomSheetMode == bottomSheetMode) return;
+    _bottomSheetMode = bottomSheetMode;
+    [self.viewIfLoaded setNeedsLayout];
+}
+
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     BOOL landscape = UIInterfaceOrientationIsLandscape(self.view.window.windowScene.interfaceOrientation);
-    _top.constant = 12 + (landscape ? 0 : self.view.safeAreaInsets.top);
+    _top.constant = 12 + ((landscape || self.bottomSheetMode) ? 0 : self.view.safeAreaInsets.top);
 }
 
 - (void)exitStream:(UIButton *)sender {
@@ -102,6 +114,7 @@ static void PinSidebarView(UIView *view, UIView *parent) {
 @interface StreamSettingsMenuViewController : UIViewController
 @property (nonatomic) NSInteger selectedIndex;
 @property (nonatomic) BOOL keyboardVisible;
+@property (nonatomic) BOOL bottomSheetMode;
 @property (nonatomic, copy) void (^selectionChanged)(NSInteger index);
 @end
 
@@ -184,12 +197,19 @@ static void PinSidebarView(UIView *view, UIView *parent) {
     [self updateSelection];
 }
 
+- (void)setBottomSheetMode:(BOOL)bottomSheetMode {
+    if (_bottomSheetMode == bottomSheetMode) return;
+    _bottomSheetMode = bottomSheetMode;
+    [self.viewIfLoaded setNeedsLayout];
+}
+
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     BOOL landscape = UIInterfaceOrientationIsLandscape(self.view.window.windowScene.interfaceOrientation);
     CGFloat availableHeight = CGRectGetMinY(self.view.keyboardLayoutGuide.layoutFrame);
     BOOL crampedPortrait = !landscape && self.keyboardVisible && availableHeight > 0 && availableHeight < 160;
-    _top.constant = crampedPortrait ? 4 : 8 + MAX(self.view.safeAreaInsets.top, landscape ? 24 : 0);
+    CGFloat topInset = self.bottomSheetMode ? 0 : MAX(self.view.safeAreaInsets.top, landscape ? 24 : 0);
+    _top.constant = crampedPortrait ? 4 : 8 + topInset;
     // The keyboard guide already incorporates the bottom safe area.
     _bottom.constant = crampedPortrait ? -4 : -8;
     CGSize size = _scroll.bounds.size;
@@ -250,10 +270,16 @@ static void PinSidebarView(UIView *view, UIView *parent) {
 }
 @end
 
+@interface StreamSettingsContainerViewController () <UIGestureRecognizerDelegate>
+@end
+
 @implementation StreamSettingsContainerViewController {
     UIStoryboard *_settingsStoryboard;
     TemporaryHost *_host;
     UIView *_panel;
+    UIView *_grabberContainer;
+    NSLayoutConstraint *_grabberHeight;
+    UIPanGestureRecognizer *_sheetPanRecognizer;
     UIView *_contentHost;
     NSLayoutConstraint *_contentTopAfterActions;
     NSLayoutConstraint *_contentTopWithoutActions;
@@ -294,13 +320,39 @@ static void PinSidebarView(UIView *view, UIView *parent) {
     [mask addTarget:self action:@selector(dismissSettings) forControlEvents:UIControlEventTouchUpInside];
 
     _panel = [[UIView alloc] init];
-    _panel.frame = _sidebarFrame;
+    SetPanelFramePreservingTransform(_panel, _sidebarFrame);
     _panel.backgroundColor = UIColor.blackColor;
     _panel.clipsToBounds = YES;
     _panel.accessibilityIdentifier = @"settings-sidebar";
     _panel.layer.borderWidth = 1;
     _panel.layer.borderColor = [UIColor colorWithWhite:0.25 alpha:1].CGColor;
     [self.view addSubview:_panel];
+
+    _grabberContainer = [[UIView alloc] init];
+    _grabberContainer.translatesAutoresizingMaskIntoConstraints = NO;
+    _grabberContainer.backgroundColor = UIColor.clearColor;
+    UIView *grabberPill = [[UIView alloc] init];
+    grabberPill.translatesAutoresizingMaskIntoConstraints = NO;
+    grabberPill.backgroundColor = [UIColor colorWithWhite:1 alpha:0.35];
+    grabberPill.layer.cornerRadius = 2.5;
+    grabberPill.accessibilityIdentifier = @"settings-sheet-grabber";
+    [_grabberContainer addSubview:grabberPill];
+    [_panel addSubview:_grabberContainer];
+    _grabberHeight = [_grabberContainer.heightAnchor constraintEqualToConstant:0];
+    [NSLayoutConstraint activateConstraints:@[
+        [_grabberContainer.topAnchor constraintEqualToAnchor:_panel.topAnchor],
+        [_grabberContainer.leadingAnchor constraintEqualToAnchor:_panel.leadingAnchor],
+        [_grabberContainer.trailingAnchor constraintEqualToAnchor:_panel.trailingAnchor],
+        _grabberHeight,
+        [grabberPill.topAnchor constraintEqualToAnchor:_grabberContainer.topAnchor constant:8],
+        [grabberPill.centerXAnchor constraintEqualToAnchor:_grabberContainer.centerXAnchor],
+        [grabberPill.widthAnchor constraintEqualToConstant:36],
+        [grabberPill.heightAnchor constraintEqualToConstant:5]]];
+
+    _sheetPanRecognizer = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleSheetPan:)];
+    _sheetPanRecognizer.delegate = self;
+    [_panel addGestureRecognizer:_sheetPanRecognizer];
+
     _contentHost = [[UIView alloc] init];
     _contentHost.translatesAutoresizingMaskIntoConstraints = NO;
     _contentHost.clipsToBounds = YES;
@@ -322,13 +374,13 @@ static void PinSidebarView(UIView *view, UIView *parent) {
     _menu.view.translatesAutoresizingMaskIntoConstraints = NO;
     [_menu didMoveToParentViewController:self];
     _contentTopAfterActions = [_contentHost.topAnchor constraintEqualToAnchor:_actions.view.bottomAnchor];
-    _contentTopWithoutActions = [_contentHost.topAnchor constraintEqualToAnchor:_panel.topAnchor];
+    _contentTopWithoutActions = [_contentHost.topAnchor constraintEqualToAnchor:_grabberContainer.bottomAnchor];
     [NSLayoutConstraint activateConstraints:@[
-        [_menu.view.topAnchor constraintEqualToAnchor:_panel.topAnchor],
+        [_menu.view.topAnchor constraintEqualToAnchor:_grabberContainer.bottomAnchor],
         [_menu.view.bottomAnchor constraintEqualToAnchor:_panel.bottomAnchor],
         [_menu.view.trailingAnchor constraintEqualToAnchor:_panel.trailingAnchor],
         [_menu.view.widthAnchor constraintEqualToConstant:76],
-        [_actions.view.topAnchor constraintEqualToAnchor:_panel.topAnchor],
+        [_actions.view.topAnchor constraintEqualToAnchor:_grabberContainer.bottomAnchor],
         [_actions.view.leadingAnchor constraintEqualToAnchor:_panel.leadingAnchor],
         [_actions.view.trailingAnchor constraintEqualToAnchor:_menu.view.leadingAnchor],
         _contentTopAfterActions,
@@ -351,6 +403,7 @@ static void PinSidebarView(UIView *view, UIView *parent) {
     desktop.title = SidebarText(@"sidebar.desktop");
     _pages = @{@0:_settings, @2:shortcuts, @3:desktop};
     [self selectSection:0];
+    [self applyBottomSheetAppearance];
 }
 
 - (void)selectSection:(NSInteger)index {
@@ -385,19 +438,120 @@ static void PinSidebarView(UIView *view, UIView *parent) {
     [self.viewIfLoaded setNeedsLayout];
 }
 
+- (void)setBottomSheetMode:(BOOL)bottomSheetMode {
+    if (_bottomSheetMode == bottomSheetMode) return;
+    _bottomSheetMode = bottomSheetMode;
+    [self applyBottomSheetAppearance];
+}
+
+- (void)applyBottomSheetAppearance {
+    if (!self.isViewLoaded) return;
+    BOOL sheet = _bottomSheetMode;
+    _actions.bottomSheetMode = sheet;
+    _menu.bottomSheetMode = sheet;
+    _panel.layer.cornerRadius = sheet ? 16 : 0;
+    _panel.layer.maskedCorners = sheet
+        ? (kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner)
+        : (kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner | kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner);
+    _grabberContainer.hidden = !sheet;
+    _grabberHeight.constant = sheet ? 20 : 0;
+    _dismissMask.backgroundColor = sheet ? [UIColor colorWithWhite:0 alpha:0.35] : UIColor.clearColor;
+    if (!sheet) {
+        _panel.transform = CGAffineTransformIdentity;
+        _dismissMask.alpha = 1;
+    }
+    [self.view setNeedsLayout];
+}
+
 - (void)layoutSidebarInFrame:(CGRect)frame {
     _sidebarFrame = frame;
-    _panel.frame = frame;
+    SetPanelFramePreservingTransform(_panel, frame);
     [self.viewIfLoaded setNeedsLayout];
 }
 
 - (UIView *)dismissMaskView { return _dismissMask; }
 
 - (void)placeDismissMaskInView:(UIView *)view excludingFrame:(CGRect)frame {
+    if (self.bottomSheetMode) {
+        if (_dismissMask.superview != self.view) [self.view insertSubview:_dismissMask belowSubview:_panel];
+        _dismissMask.frame = self.view.bounds;
+        _dismissMask.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        _dismissMask.excludedFrame = _sidebarFrame;
+        return;
+    }
     if (_dismissMask.superview != view) [view addSubview:_dismissMask];
     _dismissMask.frame = view.bounds;
     _dismissMask.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     _dismissMask.excludedFrame = frame;
+}
+
+- (void)animatePresentation {
+    if (!self.isViewLoaded || !self.bottomSheetMode) return;
+    CGFloat height = _panel.bounds.size.height > 0 ? _panel.bounds.size.height : _sidebarFrame.size.height;
+    _panel.transform = CGAffineTransformMakeTranslation(0, height);
+    _dismissMask.alpha = 0;
+    [UIView animateWithDuration:0.28
+                          delay:0
+         usingSpringWithDamping:0.92
+          initialSpringVelocity:0.4
+                        options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction
+                     animations:^{
+        self->_panel.transform = CGAffineTransformIdentity;
+        self->_dismissMask.alpha = 1;
+    } completion:nil];
+}
+
+- (void)animateDismissalWithCompletion:(void (^)(void))completion {
+    if (!self.isViewLoaded) {
+        if (completion) completion();
+        return;
+    }
+    CGFloat height = MAX(_panel.bounds.size.height, _sidebarFrame.size.height);
+    [UIView animateWithDuration:0.24
+                          delay:0
+                        options:UIViewAnimationOptionCurveEaseIn | UIViewAnimationOptionBeginFromCurrentState
+                     animations:^{
+        self->_panel.transform = CGAffineTransformMakeTranslation(0, height);
+        self->_dismissMask.alpha = 0;
+    } completion:^(BOOL finished) {
+        if (completion) completion();
+    }];
+}
+
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gestureRecognizer {
+    if (gestureRecognizer != _sheetPanRecognizer || !self.bottomSheetMode) return YES;
+    CGPoint location = [_sheetPanRecognizer locationInView:_panel];
+    BOOL inHandle = CGRectContainsPoint(_grabberContainer.frame, location) || CGRectContainsPoint(_actions.view.frame, location);
+    if (!inHandle) return NO;
+    CGPoint velocity = [_sheetPanRecognizer velocityInView:_panel];
+    return fabs(velocity.y) >= fabs(velocity.x) && velocity.y >= 0;
+}
+
+- (void)handleSheetPan:(UIPanGestureRecognizer *)recognizer {
+    if (!self.bottomSheetMode) return;
+    CGFloat sheetHeight = MAX(1, _panel.bounds.size.height);
+    CGFloat dy = MAX(0, [recognizer translationInView:_panel].y);
+    if (recognizer.state == UIGestureRecognizerStateChanged) {
+        _panel.transform = CGAffineTransformMakeTranslation(0, dy);
+        _dismissMask.alpha = 1 - MIN(1, dy / sheetHeight);
+    }
+    else if (recognizer.state == UIGestureRecognizerStateEnded || recognizer.state == UIGestureRecognizerStateCancelled) {
+        CGFloat vy = [recognizer velocityInView:_panel].y;
+        if (recognizer.state == UIGestureRecognizerStateEnded && (dy > sheetHeight * 0.25 || vy > 700)) {
+            [self dismissSettings];
+        }
+        else {
+            [UIView animateWithDuration:0.24
+                                  delay:0
+                 usingSpringWithDamping:0.9
+                  initialSpringVelocity:0.2
+                                options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionBeginFromCurrentState
+                             animations:^{
+                self->_panel.transform = CGAffineTransformIdentity;
+                self->_dismissMask.alpha = 1;
+            } completion:nil];
+        }
+    }
 }
 
 - (void)viewDidLayoutSubviews {
@@ -405,12 +559,21 @@ static void PinSidebarView(UIView *view, UIView *parent) {
     CGRect frame = _sidebarFrame;
     CGRect keyboard = self.view.keyboardLayoutGuide.layoutFrame;
     if (keyboard.size.height > self.view.safeAreaInsets.bottom + 1 && CGRectIntersectsRect(frame, keyboard)) {
-        frame.size.height = MAX(0, MIN(CGRectGetMaxY(frame), CGRectGetMinY(keyboard)) - frame.origin.y);
+        CGFloat available = MAX(0, MIN(CGRectGetMaxY(frame), CGRectGetMinY(keyboard)) - frame.origin.y);
+        if (self.bottomSheetMode && available < 240) {
+            CGFloat minTop = self.view.safeAreaInsets.top + 16;
+            CGFloat desiredTop = MAX(minTop, CGRectGetMinY(keyboard) - frame.size.height);
+            frame.origin.y = MIN(frame.origin.y, desiredTop);
+            frame.size.height = MAX(0, CGRectGetMinY(keyboard) - frame.origin.y);
+        }
+        else {
+            frame.size.height = available;
+        }
     }
     // Keep the video geometry intact; only the settings panel avoids the keyboard.
     // The right menu has its own keyboard guide and can still scroll/toggle
     // the keyboard when the fold's operation region has almost no free space.
-    _panel.frame = frame.size.height < 160 ? _sidebarFrame : frame;
+    SetPanelFramePreservingTransform(_panel, frame.size.height < 160 ? _sidebarFrame : frame);
     BOOL compactShortcuts = [_contentController isKindOfClass:KeyboardShortcutsViewController.class] && self.keyboardVisible && frame.size.height < 160;
     if (_actions.view.hidden != compactShortcuts) {
         _actions.view.hidden = compactShortcuts;
