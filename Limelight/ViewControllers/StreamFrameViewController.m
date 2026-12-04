@@ -238,15 +238,15 @@ static BOOL StreamHasTextResponder(UIView *view) {
         [_scrollView.panGestureRecognizer setMinimumNumberOfTouches:2];
         _scrollView.delaysContentTouches = NO;
         _scrollView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
-        _scrollView.scrollEnabled = _settings.absoluteTouchMode;
+        _scrollView.scrollEnabled = (_settings.touchMode == TouchModeAbsolute);
 #endif
         [_scrollView setShowsHorizontalScrollIndicator:NO];
         [_scrollView setShowsVerticalScrollIndicator:NO];
         [_scrollView setDelegate:self];
         [_scrollView setMaximumZoomScale:10.0f];
 #if !TARGET_OS_TV
-        _scrollView.panGestureRecognizer.enabled = _settings.absoluteTouchMode;
-        _scrollView.pinchGestureRecognizer.enabled = _settings.absoluteTouchMode;
+        _scrollView.panGestureRecognizer.enabled = (_settings.touchMode == TouchModeAbsolute);
+        _scrollView.pinchGestureRecognizer.enabled = (_settings.touchMode == TouchModeAbsolute);
 #endif
         
         // Add StreamView inside a UIScrollView for absolute mode
@@ -279,7 +279,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
     [self.view addSubview:_tipLabel];
 #if !TARGET_OS_TV
     _settingsSidebar = [[SettingsSidebar alloc] initWithParent:_workspace.operationsController overlayParent:self];
-    _settingsSidebar.onScreenControlsAvailable = !_settings.absoluteTouchMode;
+    _settingsSidebar.onScreenControlsAvailable = (_settings.touchMode == TouchModeRelative);
     __weak typeof(self) weakSelf = self;
     _workspace.layoutChanged = ^{
         StreamFrameViewController *controller = weakSelf;
@@ -493,18 +493,20 @@ static BOOL StreamHasTextResponder(UIView *view) {
 
 - (void)applyLiveSettings {
     TemporarySettings *settings = [[[DataManager alloc] init] getSettings];
-    if (_streamView.absoluteTouchMode != settings.absoluteTouchMode) {
-        [_streamView applyAbsoluteTouchMode:settings.absoluteTouchMode];
+    if (_streamView.touchMode != settings.touchMode) {
+        [_streamView applyTouchMode:settings.touchMode];
         [_scrollView setZoomScale:1 animated:NO];
         _scrollView.contentOffset = CGPointZero;
-        _scrollView.scrollEnabled = settings.absoluteTouchMode;
-        _scrollView.panGestureRecognizer.enabled = settings.absoluteTouchMode;
-        _scrollView.pinchGestureRecognizer.enabled = settings.absoluteTouchMode;
+        BOOL enableZoomPan = (settings.touchMode == TouchModeAbsolute);
+        _scrollView.scrollEnabled = enableZoomPan;
+        _scrollView.panGestureRecognizer.enabled = enableZoomPan;
+        _scrollView.pinchGestureRecognizer.enabled = enableZoomPan;
         [self.view setNeedsLayout];
     }
+    _settings.touchMode = settings.touchMode;
     _settings.absoluteTouchMode = settings.absoluteTouchMode;
-    _settingsSidebar.onScreenControlsAvailable = !settings.absoluteTouchMode;
-    [_streamView applyOnScreenControlsLevel:settings.absoluteTouchMode ? OnScreenControlsLevelOff :
+    _settingsSidebar.onScreenControlsAvailable = (settings.touchMode == TouchModeRelative);
+    [_streamView applyOnScreenControlsLevel:(settings.touchMode != TouchModeRelative) ? OnScreenControlsLevelOff :
         (OnScreenControlsLevel)settings.onscreenControls.integerValue];
     if (_connectionStarted && settings.statsOverlay && _statsUpdateTimer == nil) {
         _statsUpdateTimer = [NSTimer scheduledTimerWithTimeInterval:1 target:self

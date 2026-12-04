@@ -250,7 +250,7 @@ BOOL isCustomResolution(CGSize res) {
         [self.hdrSelector setSelectedSegmentIndex:currentSettings.enableHdr ? 1 : 0];
     }
     
-    [self.touchModeSelector setSelectedSegmentIndex:currentSettings.absoluteTouchMode ? 1 : 0];
+    [self.touchModeSelector setSelectedSegmentIndex:currentSettings.touchMode];
     [self.touchModeSelector addTarget:self action:@selector(touchModeChanged) forControlEvents:UIControlEventValueChanged];
     [self.statsOverlaySelector setSelectedSegmentIndex:currentSettings.statsOverlay ? 1 : 0];
     [self.btMouseSelector setSelectedSegmentIndex:currentSettings.btMouseSupport ? 1 : 0];
@@ -266,7 +266,7 @@ BOOL isCustomResolution(CGSize res) {
     [self.framerateSelector setSelectedSegmentIndex:MIN(framerate, self.framerateSelector.numberOfSegments - 1)];
     [self.framerateSelector addTarget:self action:@selector(updateBitrate) forControlEvents:UIControlEventValueChanged];
     [self.onscreenControlSelector setSelectedSegmentIndex:onscreenControls];
-    [self.onscreenControlSelector setEnabled:self.streaming ? self.onScreenControlsAvailable : !currentSettings.absoluteTouchMode];
+    [self.onscreenControlSelector setEnabled:self.streaming ? self.onScreenControlsAvailable : (currentSettings.touchMode == TouchModeRelative)];
     [self.bitrateSlider setMinimumValue:0];
     [self.bitrateSlider setMaximumValue:(sizeof(bitrateTable) / sizeof(*bitrateTable)) - 1];
     [self.bitrateSlider setValue:[self getSliderValueForBitrate:_bitrate] animated:YES];
@@ -360,6 +360,7 @@ BOOL isCustomResolution(CGSize res) {
     NSDictionary *segmentTitles = @{@"Off":@"settings.off", @"On":@"settings.on", @"No":@"settings.no", @"Yes":@"settings.yes",
         @"Auto":@"settings.auto", @"Simple":@"settings.simple", @"Full":@"settings.full", @"Safe Area":@"settings.safe_area",
         @"Custom":@"settings.custom", @"Touchpad":@"settings.touchpad", @"Touchscreen":@"settings.touchscreen",
+        @"Native Multi-Touch":@"settings.native_touch",
         @"Lowest Latency":@"settings.low_latency", @"Smoothest Video":@"settings.smooth",
         @"Unsupported on this device":@"settings.unsupported"};
     for (UIView *view in legacyViews) {
@@ -574,7 +575,7 @@ BOOL isCustomResolution(CGSize res) {
 }
 
 - (void) touchModeChanged {
-    self.onScreenControlsAvailable = self.touchModeSelector.selectedSegmentIndex == 0;
+    self.onScreenControlsAvailable = (self.touchModeSelector.selectedSegmentIndex == TouchModeRelative);
 }
 
 - (void)viewWillDisappear:(BOOL)animated {
@@ -835,7 +836,7 @@ BOOL isCustomResolution(CGSize res) {
     if (_editingCustomResolution) return;
     DataManager* dataMan = [[DataManager alloc] init];
     if (self.streaming) {
-        [dataMan saveAbsoluteTouchMode:self.touchModeSelector.selectedSegmentIndex == 1];
+        [dataMan saveTouchMode:(TouchMode)self.touchModeSelector.selectedSegmentIndex];
         [dataMan saveLiveControls:self.onScreenControlsAvailable ? @(self.onscreenControlSelector.selectedSegmentIndex) : nil
             statistics:@(self.statsOverlaySelector.selectedSegmentIndex == 1)];
         return;
@@ -852,9 +853,11 @@ BOOL isCustomResolution(CGSize res) {
     uint32_t preferredCodec = [self getChosenCodecPreference];
     BOOL btMouseSupport = [self.btMouseSelector selectedSegmentIndex] == 1;
     BOOL useFramePacing = [self.framePacingSelector selectedSegmentIndex] == 1;
-    BOOL absoluteTouchMode = [self.touchModeSelector selectedSegmentIndex] == 1;
+    TouchMode touchMode = (TouchMode)[self.touchModeSelector selectedSegmentIndex];
+    BOOL absoluteTouchMode = (touchMode == TouchModeAbsolute);
     BOOL statsOverlay = [self.statsOverlaySelector selectedSegmentIndex] == 1;
     BOOL enableHdr = [self.hdrSelector selectedSegmentIndex] == 1;
+    [dataMan saveTouchMode:touchMode];
     [dataMan saveSettingsWithBitrate:bitrate
                            framerate:framerate
                               height:height

@@ -8,6 +8,14 @@
 
 #import "Settings+CoreDataClass.h"
 
+typedef NS_ENUM(NSInteger, TouchMode) {
+    TouchModeRelative = 0, // Touchpad
+    TouchModeAbsolute = 1, // Touchscreen (mouse emulation + local zoom/pan)
+    TouchModeNative = 2,   // Native Multi-Touch (LiSendTouchEvent)
+};
+
+extern NSString * const kSideLanternTouchModeKey;
+
 @interface TemporarySettings : NSObject
 
 @property (nonatomic, retain) Settings * parent;
@@ -33,6 +41,7 @@
 @property (nonatomic) BOOL enableHdr;
 @property (nonatomic) BOOL btMouseSupport;
 @property (nonatomic) BOOL absoluteTouchMode;
+@property (nonatomic) TouchMode touchMode;
 @property (nonatomic) BOOL statsOverlay;
 
 - (id) initFromSettings:(Settings*)settings;

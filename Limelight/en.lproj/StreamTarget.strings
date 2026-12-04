@@ -52,6 +52,7 @@
 "settings.custom" = "Custom";
 "settings.touchpad" = "Touchpad";
 "settings.touchscreen" = "Touchscreen";
+"settings.native_touch" = "Native Multi-Touch";
 "settings.low_latency" = "Lowest Latency";
 "settings.smooth" = "Smoothest Video";
 "settings.unsupported" = "Unsupported on this device";
@@ -60,8 +61,8 @@
 "settings.before_stream_notice" = "Changes are saved automatically and used when you start streaming. Each setting shows whether it can be adjusted during a stream.";
 "settings.effect.live" = "Applies immediately";
 "settings.effect.live_available" = "Can be adjusted during a stream";
-"settings.effect.controls" = "Applies immediately; unavailable in touchscreen mode";
-"settings.effect.controls_available" = "Can be adjusted during a stream; unavailable in touchscreen mode";
+"settings.effect.controls" = "Applies immediately; available only in touchpad mode";
+"settings.effect.controls_available" = "Can be adjusted during a stream; available only in touchpad mode";
 "settings.effect.restart" = "Applies to the next stream; reconnect to apply";
 "settings.effect.launch" = "Requested at the next game launch; requires host support";
 "stream.controls" = "On-screen controls";

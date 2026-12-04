@@ -9,6 +9,8 @@
 #import "TemporarySettings.h"
 #import "OnScreenControls.h"
 
+NSString * const kSideLanternTouchModeKey = @"SideLantern.TouchMode";
+
 @implementation TemporarySettings
 
 - (id) initFromSettings:(Settings*)settings {
@@ -68,6 +70,7 @@
             abort();
     }
     self.onscreenControls = [NSNumber numberWithInteger:OnScreenControlsLevelOff];
+    self.touchMode = TouchModeRelative;
 #else
     self.bitrate = settings.bitrate;
     self.framerate = settings.framerate;
@@ -83,7 +86,15 @@
     self.swapABXYButtons = settings.swapABXYButtons;
     self.onscreenControls = settings.onscreenControls;
     self.btMouseSupport = settings.btMouseSupport;
-    self.absoluteTouchMode = settings.absoluteTouchMode;
+    NSNumber *savedTouchMode = [[NSUserDefaults standardUserDefaults] objectForKey:kSideLanternTouchModeKey];
+    if ([savedTouchMode isKindOfClass:[NSNumber class]] &&
+        savedTouchMode.integerValue >= TouchModeRelative &&
+        savedTouchMode.integerValue <= TouchModeNative) {
+        self.touchMode = (TouchMode)savedTouchMode.integerValue;
+    } else {
+        self.touchMode = settings.absoluteTouchMode ? TouchModeAbsolute : TouchModeRelative;
+    }
+    self.absoluteTouchMode = (self.touchMode == TouchModeAbsolute);
     self.statsOverlay = settings.statsOverlay;
 #endif
     self.uniqueId = settings.uniqueId;

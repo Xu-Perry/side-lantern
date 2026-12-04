@@ -16,6 +16,7 @@
 #import "KeyboardInputField.h"
 #if !TARGET_OS_TV
 #import "KeyboardShortcutBar.h"
+#import "NativeTouchHandler.h"
 #endif
 
 static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
@@ -113,18 +114,18 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
     // tvOS requires RelativeTouchHandler to manage Apple Remote input
     self->touchHandler = [[RelativeTouchHandler alloc] initWithView:self];
 #else
-    // iOS uses RelativeTouchHandler or AbsoluteTouchHandler depending on user preference
+    // iOS uses RelativeTouchHandler, AbsoluteTouchHandler, or NativeTouchHandler depending on user preference
     self.multipleTouchEnabled = YES;
     _activeTouchInput = [NSMutableSet set];
     _cancelledTouchInput = [NSMutableSet set];
     _lastTouchBounds = self.bounds;
-    [self applyAbsoluteTouchMode:settings.absoluteTouchMode];
+    [self applyTouchMode:settings.touchMode];
     
     onScreenControls = [[OnScreenControls alloc] initWithView:self controllerSup:controllerSupport streamConfig:streamConfig];
     _controlsSupport = controllerSupport;
     OnScreenControlsLevel level = (OnScreenControlsLevel)[settings.onscreenControls integerValue];
-    if (settings.absoluteTouchMode) {
-        Log(LOG_I, @"On-screen controls disabled in absolute touch mode");
+    if (settings.touchMode != TouchModeRelative) {
+        Log(LOG_I, @"On-screen controls disabled in non-relative touch mode (%ld)", (long)settings.touchMode);
         [onScreenControls setLevel:OnScreenControlsLevelOff];
     }
     else if (level == OnScreenControlsLevelAuto) {
@@ -254,17 +255,36 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
 - (void)cancelTouchInput {
     [_cancelledTouchInput unionSet:_activeTouchInput];
     [_activeTouchInput removeAllObjects];
-    if ([touchHandler isKindOfClass:AbsoluteTouchHandler.class]) [(AbsoluteTouchHandler *)touchHandler cancelTouches];
+    if ([touchHandler isKindOfClass:NativeTouchHandler.class]) [(NativeTouchHandler *)touchHandler cancelTouches];
+    else if ([touchHandler isKindOfClass:AbsoluteTouchHandler.class]) [(AbsoluteTouchHandler *)touchHandler cancelTouches];
     else [(RelativeTouchHandler *)touchHandler cancelTouches];
     [self cancelControlTouches];
 }
 
+- (BOOL)absoluteTouchMode {
+    return _touchMode == TouchModeAbsolute;
+}
+
 - (void)applyAbsoluteTouchMode:(BOOL)absoluteTouchMode {
-    if (touchHandler != nil && _absoluteTouchMode == absoluteTouchMode) return;
+    [self applyTouchMode:absoluteTouchMode ? TouchModeAbsolute : TouchModeRelative];
+}
+
+- (void)applyTouchMode:(TouchMode)touchMode {
+    if (touchHandler != nil && _touchMode == touchMode) return;
     [self cancelTouchInput];
-    _absoluteTouchMode = absoluteTouchMode;
-    touchHandler = absoluteTouchMode ? [[AbsoluteTouchHandler alloc] initWithView:self] :
-        [[RelativeTouchHandler alloc] initWithView:self];
+    _touchMode = touchMode;
+    switch (touchMode) {
+        case TouchModeNative:
+            touchHandler = [[NativeTouchHandler alloc] initWithView:self];
+            break;
+        case TouchModeAbsolute:
+            touchHandler = [[AbsoluteTouchHandler alloc] initWithView:self];
+            break;
+        case TouchModeRelative:
+        default:
+            touchHandler = [[RelativeTouchHandler alloc] initWithView:self];
+            break;
+    }
 }
 
 - (BOOL)ignoreCancelledTouchSequence:(NSSet *)touches ending:(BOOL)ending {
@@ -276,7 +296,7 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
 }
 
 - (void)applyOnScreenControlsLevel:(OnScreenControlsLevel)level {
-    if (_absoluteTouchMode) level = OnScreenControlsLevelOff;
+    if (_touchMode != TouchModeRelative) level = OnScreenControlsLevelOff;
     [_controlsSupport setOnScreenControlsEnabled:level != OnScreenControlsLevelOff];
     if (level == OnScreenControlsLevelAuto) {
         [_controlsSupport initAutoOnScreenControlMode:onScreenControls];
@@ -490,17 +510,19 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
 #endif
         [touchHandler touchesBegan:touches withEvent:event];
         
-        if ([[event allTouches] count] == 3) {
 #if !TARGET_OS_TV
+        if (_touchMode != TouchModeNative && [[event allTouches] count] == 3) {
             if (self.keyboardVisible) [self hideKeyboard]; else [self showKeyboard];
+        }
 #else
+        if ([[event allTouches] count] == 3) {
             if (isInputingText) {
                 [keyInputField resignFirstResponder]; isInputingText = NO;
             } else {
                 keyInputField.text = @"0"; [keyInputField becomeFirstResponder]; isInputingText = YES;
             }
-#endif
         }
+#endif
     }
 }
 

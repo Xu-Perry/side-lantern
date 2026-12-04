@@ -5,6 +5,8 @@
 // Loaded into the simulator's Debug app to exercise the production objects.
 @protocol TouchCheckStream <NSObject>
 @property (nonatomic, readonly) BOOL absoluteTouchMode;
+@property (nonatomic, readonly) NSInteger touchMode;
+@property (nonatomic, readonly, getter=isKeyboardVisible) BOOL keyboardVisible;
 - (void)applyOnScreenControlsLevel:(NSInteger)level;
 - (NSInteger)getCurrentOscState;
 - (void)cancelTouchInput;
@@ -17,6 +19,7 @@
 @protocol TouchCheckData <NSObject>
 - (id)getSettings;
 - (void)saveAbsoluteTouchMode:(BOOL)mode;
+- (void)saveTouchMode:(NSInteger)mode;
 - (void)saveLiveControls:(NSNumber *)controls statistics:(NSNumber *)statistics;
 @end
 @protocol DisplayCheckLaunch <NSObject>
@@ -65,6 +68,9 @@
 @implementation TouchCheckContact
 - (UITouchType)type { return UITouchTypeDirect; }
 - (CGPoint)locationInView:(UIView *)view { return self.point; }
+- (CGFloat)force { return 0.5; }
+- (CGFloat)maximumPossibleForce { return 1.0; }
+- (CGFloat)majorRadius { return 10.0; }
 @end
 @interface TouchCheckEvent : NSObject
 @property (nonatomic) NSSet *allTouches;
@@ -91,6 +97,10 @@ static void Begin(id stream, TouchCheckContact *touch, TouchCheckEvent *event) {
 }
 static void End(id stream, TouchCheckContact *touch, TouchCheckEvent *event) {
     [(UIResponder *)stream touchesEnded:(id)[NSSet setWithObject:touch] withEvent:(id)event];
+}
+static void ChangeTouchMode(id<TouchCheckData> data, id<TouchCheckController> controller, NSInteger mode) {
+    [data saveTouchMode:mode];
+    [controller applyLiveSettings];
 }
 static void ChangeMode(id<TouchCheckData> data, id<TouchCheckController> controller, BOOL absolute) {
     [data saveAbsoluteTouchMode:absolute];
@@ -241,9 +251,9 @@ static void Check(void) {
     __block UIScrollView *viewport;
     __block id streamManager;
     __block id<TouchCheckData> data;
-    __block BOOL savedMode;
+    __block NSInteger savedTouchMode;
     __block NSNumber *savedControls;
-    __block id sidebar, settings, absolute, relative;
+    __block id sidebar, settings, absolute, relative, nativeHandler;
     __block UISegmentedControl *selector, *controls;
     __block TouchCheckContact *touch;
     __block TouchCheckEvent *event;
@@ -257,7 +267,7 @@ static void Check(void) {
         streamManager = [(id)controller valueForKey:@"streamMan"];
         data = [NSClassFromString(@"DataManager") new];
         id saved = [data getSettings];
-        savedMode = Flag(saved, @"absoluteTouchMode");
+        savedTouchMode = [[saved valueForKey:@"touchMode"] integerValue];
         savedControls = [saved valueForKey:@"onscreenControls"];
         Require(stream != nil && viewport != nil, @"Preview must contain the production stream and viewport");
     });
@@ -273,14 +283,23 @@ static void Check(void) {
             settings = [sidebar valueForKey:@"settings"];
             selector = [settings valueForKey:@"touchModeSelector"];
             controls = [settings valueForKey:@"onscreenControlSelector"];
-            Require(selector.window != nil && selector.numberOfSegments == 2 && selector.selectedSegmentIndex == 1, @"The two existing touch modes are missing from live settings");
+            Require(selector.window != nil && selector.numberOfSegments == 3 && selector.selectedSegmentIndex == 1, @"The three touch modes are missing from live settings");
             Require(controls.window == nil, @"On-screen controls should be hidden in touchscreen mode");
+            selector.selectedSegmentIndex = 2;
+            [selector sendActionsForControlEvents:UIControlEventValueChanged];
+        });
+        Wait(0.1);
+        OnMain(^{
+            Require(stream.touchMode == 2 && !stream.absoluteTouchMode && [[[data getSettings] valueForKey:@"touchMode"] integerValue] == 2, @"Live settings did not switch/save native multi-touch mode");
+            Require([Handler(stream) isKindOfClass:NSClassFromString(@"NativeTouchHandler")], @"NativeTouchHandler was not activated");
+            Require(!viewport.scrollEnabled && !viewport.panGestureRecognizer.enabled && !viewport.pinchGestureRecognizer.enabled, @"Native multi-touch mode enabled local zoom/pan gestures");
+            Require(controls.window == nil && !Flag(sidebar, @"onScreenControlsAvailable") && [stream getCurrentOscState] == 0, @"On-screen controls were not disabled in native multi-touch mode");
             selector.selectedSegmentIndex = 0;
             [selector sendActionsForControlEvents:UIControlEventValueChanged];
         });
         Wait(0.1);
         OnMain(^{
-            Require(!stream.absoluteTouchMode && !Flag([data getSettings], @"absoluteTouchMode"), @"The live setting did not switch/save touchpad mode");
+            Require(!stream.absoluteTouchMode && stream.touchMode == 0 && !Flag([data getSettings], @"absoluteTouchMode"), @"The live setting did not switch/save touchpad mode");
             Require(controls.window != nil && controls.enabled && Flag(sidebar, @"onScreenControlsAvailable"), @"Controls did not return after switching to touchpad mode");
             selector.selectedSegmentIndex = 1;
             [selector sendActionsForControlEvents:UIControlEventValueChanged];
@@ -355,15 +374,46 @@ static void Check(void) {
                 Require([stream getCurrentOscState] == 3, @"Touchpad mode did not restore the saved controls level");
                 Require([(id)controller valueForKey:@"streamView"] == (id)stream && [(id)controller valueForKey:@"scrollView"] == viewport && [(id)controller valueForKey:@"streamMan"] == streamManager, @"Switching recreated the stream or renderer owner");
             }
+            ChangeMode(data, controller, YES);
+            [viewport setZoomScale:2 animated:NO];
+            ChangeTouchMode(data, controller, 2);
+            nativeHandler = Handler(stream);
+            Require([nativeHandler isKindOfClass:NSClassFromString(@"NativeTouchHandler")], @"ChangeTouchMode did not activate NativeTouchHandler");
+            Require(viewport.zoomScale == 1 && CGPointEqualToPoint(viewport.contentOffset, CGPointZero), @"Switching into native multi-touch did not reset zoom and pan");
+            Require(!viewport.scrollEnabled && !viewport.panGestureRecognizer.enabled && !viewport.pinchGestureRecognizer.enabled, @"Native multi-touch retained local zoom/pan gestures");
+            Require([stream getCurrentOscState] == 0, @"Native multi-touch enabled virtual controls");
+            TouchCheckContact *t1 = [TouchCheckContact new];
+            TouchCheckContact *t2 = [TouchCheckContact new];
+            TouchCheckContact *t3 = [TouchCheckContact new];
+            t1.point = CGPointMake(100, 100);
+            t2.point = CGPointMake(180, 140);
+            t3.point = CGPointMake(260, 200);
+            TouchCheckEvent *multiEvent = [TouchCheckEvent new];
+            multiEvent.allTouches = [NSSet setWithObjects:t1, t2, t3, nil];
+            [(UIResponder *)stream touchesBegan:multiEvent.allTouches withEvent:(id)multiEvent];
+            Require(!stream.keyboardVisible, @"3-finger touch in native multi-touch mode toggled the keyboard");
+            Require([(NSMapTable *)[nativeHandler valueForKey:@"_activeTouches"] count] == 3, @"Native multi-touch did not track all 3 touches");
+            Require([(NSIndexSet *)[nativeHandler valueForKey:@"_usedPointerIds"] count] == 3, @"Native multi-touch did not allocate 3 pointer IDs");
+            t2.point = CGPointMake(200, 160);
+            [(UIResponder *)stream touchesMoved:[NSSet setWithObject:t2] withEvent:(id)multiEvent];
+            Require([(NSMapTable *)[nativeHandler valueForKey:@"_activeTouches"] count] == 3, @"Native multi-touch move changed active touch count");
+            multiEvent.allTouches = [NSSet setWithObjects:t1, t3, nil];
+            [(UIResponder *)stream touchesEnded:[NSSet setWithObject:t2] withEvent:(id)multiEvent];
+            Require([(NSMapTable *)[nativeHandler valueForKey:@"_activeTouches"] count] == 2, @"Native multi-touch end did not remove lifted touch");
+            [stream cancelTouchInput];
+            Require([(NSMapTable *)[nativeHandler valueForKey:@"_activeTouches"] count] == 0, @"cancelTouchInput did not clear active native touches");
+            Require([(NSIndexSet *)[nativeHandler valueForKey:@"_usedPointerIds"] count] == 0, @"cancelTouchInput did not release native pointer IDs");
+            [(UIResponder *)stream touchesEnded:[NSSet setWithObjects:t1, t3, nil] withEvent:(id)multiEvent];
+            Require([[(id)stream valueForKey:@"cancelledTouchInput"] count] == 0, @"Cancelled native touches were not cleared on lift");
             CheckDisplayEntry();
         });
         CheckAppMenus();
-        puts("Touch mode runtime checks passed: live settings, save/reload, controls visibility, long-press/drag/tap cancellation, stale fingers, resolution/layout changes, zoom reset, and six switches without recreating the stream.");
+        puts("Touch mode runtime checks passed: live settings, save/reload, controls visibility, native multi-touch, long-press/drag/tap cancellation, stale fingers, resolution/layout changes, zoom reset, and six switches without recreating the stream.");
     } @finally {
         OnMain(^{
             [stream cancelTouchInput];
             [data saveLiveControls:savedControls statistics:nil];
-            [data saveAbsoluteTouchMode:savedMode];
+            [data saveTouchMode:savedTouchMode];
             [controller applyLiveSettings];
         });
     }

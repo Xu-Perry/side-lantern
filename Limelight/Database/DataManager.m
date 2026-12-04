@@ -128,11 +128,16 @@
     }];
 }
 
-- (void)saveAbsoluteTouchMode:(BOOL)absoluteTouchMode {
+- (void)saveTouchMode:(TouchMode)touchMode {
+    [[NSUserDefaults standardUserDefaults] setInteger:touchMode forKey:kSideLanternTouchModeKey];
     [_managedObjectContext performBlockAndWait:^{
-        [self retrieveSettings].absoluteTouchMode = absoluteTouchMode;
+        [self retrieveSettings].absoluteTouchMode = (touchMode == TouchModeAbsolute);
         [self saveData];
     }];
+}
+
+- (void)saveAbsoluteTouchMode:(BOOL)absoluteTouchMode {
+    [self saveTouchMode:absoluteTouchMode ? TouchModeAbsolute : TouchModeRelative];
 }
 
 - (void) updateAppsForExistingHost:(TemporaryHost *)host {

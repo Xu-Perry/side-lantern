@@ -40,6 +40,7 @@
 - (void)saveVideoWidth:(NSNumber *)width height:(NSNumber *)height framerate:(NSNumber *)framerate bitrate:(NSNumber *)bitrate;
 - (void)saveLiveControls:(NSNumber *)controls statistics:(NSNumber *)statistics;
 - (void)saveAbsoluteTouchMode:(BOOL)absoluteTouchMode;
+- (void)saveTouchMode:(TouchMode)touchMode;
 
 - (void) updateUniqueId:(NSString*)uniqueId;
 - (NSString*) getUniqueId;

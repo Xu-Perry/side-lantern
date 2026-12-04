@@ -10,6 +10,7 @@
 #import "OnScreenControls.h"
 #import "Moonlight-Swift.h"
 #import "StreamConfiguration.h"
+#import "TemporarySettings.h"
 #if !TARGET_OS_TV
 @class KeyboardShortcut;
 #endif
@@ -33,11 +34,15 @@
 - (void) showOnScreenControls;
 - (OnScreenControlsLevel) getCurrentOscState;
 - (void)updateVideoWidth:(int)width height:(int)height;
+- (CGPoint)adjustCoordinatesForVideoArea:(CGPoint)point;
+- (CGSize)getVideoAreaSize;
 #if !TARGET_OS_TV
 - (UIView *)makeControlsSurface;
 - (void)setSeparateControlsView:(UIView *)view;
 - (void)cancelControlTouches;
 - (void)cancelTouchInput;
+- (void)applyTouchMode:(TouchMode)touchMode;
+@property (nonatomic, readonly) TouchMode touchMode;
 - (void)applyAbsoluteTouchMode:(BOOL)absoluteTouchMode;
 @property (nonatomic, readonly) BOOL absoluteTouchMode;
 - (void)applyOnScreenControlsLevel:(OnScreenControlsLevel)level;

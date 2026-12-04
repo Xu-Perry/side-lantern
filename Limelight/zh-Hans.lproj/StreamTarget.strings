@@ -52,6 +52,7 @@
 "settings.custom" = "自定义";
 "settings.touchpad" = "触控板";
 "settings.touchscreen" = "触摸屏";
+"settings.native_touch" = "原生多点触控";
 "settings.low_latency" = "优先低延迟";
 "settings.smooth" = "优先流畅";
 "settings.unsupported" = "此设备不支持";
@@ -60,8 +61,8 @@
 "settings.before_stream_notice" = "设置自动保存，开始串流时使用。每项设置下方注明是否支持在串流中实时调整。";
 "settings.effect.live" = "立即生效";
 "settings.effect.live_available" = "串流中可实时调整";
-"settings.effect.controls" = "立即生效；触摸屏模式下不可用";
-"settings.effect.controls_available" = "串流中可实时调整；触摸屏模式下不可用";
+"settings.effect.controls" = "立即生效；仅在触控板模式下可用";
+"settings.effect.controls_available" = "串流中可实时调整；仅在触控板模式下可用";
 "settings.effect.restart" = "下次串流生效，需结束后重新连接";
 "settings.effect.launch" = "下次启动游戏时请求应用，需主机支持";
 "stream.controls" = "虚拟操作区";
