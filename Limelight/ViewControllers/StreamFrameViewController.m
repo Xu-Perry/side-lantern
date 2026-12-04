@@ -394,19 +394,32 @@ static BOOL StreamHasTextResponder(UIView *view) {
 }
 
 - (CGRect)streamSidebarFrame {
-    if (_workspace) return _workspace.sidebarFrame;
     CGRect fold = [self portraitFoldRegion];
     if (!CGRectIsNull(fold)) {
+        if (_workspace) return _workspace.sidebarFrame;
         CGFloat top = CGRectGetMaxY(fold);
         return CGRectMake(0, top, self.view.bounds.size.width, MAX(0, self.view.bounds.size.height - top));
     }
     CGRect bounds = self.view.bounds;
     if ([self usesBottomSheetSettings]) {
-        CGFloat topReserve = MAX(self.view.safeAreaInsets.top + 88, round(bounds.size.height * 0.35));
-        CGFloat sheetHeight = MAX(280, bounds.size.height - topReserve);
+        CGFloat sheetHeight = MIN(420, MAX(240, round(bounds.size.height * 0.40)));
+        if (_streamView != nil && !CGRectIsEmpty(_streamView.bounds)) {
+            CGSize videoSize = [_streamView getVideoAreaSize];
+            if (videoSize.width > 0 && videoSize.height > 0) {
+                CGRect videoInStream = CGRectMake((_streamView.bounds.size.width - videoSize.width) * 0.5,
+                                                  (_streamView.bounds.size.height - videoSize.height) * 0.5,
+                                                  videoSize.width, videoSize.height);
+                CGRect videoInView = [_streamView convertRect:videoInStream toView:self.view];
+                CGFloat belowVideo = CGRectGetMaxY(bounds) - CGRectGetMaxY(videoInView) - 8;
+                if (belowVideo >= 200) {
+                    sheetHeight = MIN(floor(belowVideo), round(bounds.size.height * 0.45));
+                }
+            }
+        }
         if (bounds.size.height > 0) sheetHeight = MIN(sheetHeight, bounds.size.height);
         return CGRectMake(CGRectGetMinX(bounds), CGRectGetMaxY(bounds) - sheetHeight, bounds.size.width, sheetHeight);
     }
+    if (_workspace) return _workspace.sidebarFrame;
     CGFloat width = MIN(420, bounds.size.width);
     return CGRectMake(bounds.size.width - width, 0, width, bounds.size.height);
 }

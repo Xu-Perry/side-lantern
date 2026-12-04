@@ -263,8 +263,7 @@
     if (!CGRectIsNull(_foldRegion)) return self.operationsFrame;
     CGRect bounds = self.view.bounds;
     if (self.usesBottomSheetSettings) {
-        CGFloat topReserve = MAX(self.view.safeAreaInsets.top + 88, round(bounds.size.height * 0.35));
-        CGFloat sheetHeight = MAX(280, bounds.size.height - topReserve);
+        CGFloat sheetHeight = MIN(420, MAX(240, round(bounds.size.height * 0.40)));
         if (bounds.size.height > 0) sheetHeight = MIN(sheetHeight, bounds.size.height);
         return CGRectMake(CGRectGetMinX(bounds), CGRectGetMaxY(bounds) - sheetHeight, bounds.size.width, sheetHeight);
     }
