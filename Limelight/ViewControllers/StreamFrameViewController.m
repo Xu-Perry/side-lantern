@@ -71,6 +71,9 @@ static BOOL StreamHasTextResponder(UIView *view) {
     ManualVideoController *_manualVideoController;
     BOOL _separateControls;
     BOOL _connectionStarted;
+    BOOL _keyboardPanActive;
+    BOOL _userAdjustedKeyboardOffset;
+    CGFloat _keyboardOverlap;
 #if DEBUG && TARGET_OS_SIMULATOR
     UIView *_previewCanvas;
     NSString *_lastPreviewGeometry;
@@ -312,6 +315,9 @@ static BOOL StreamHasTextResponder(UIView *view) {
         [controller refreshKeyboardState];
         [controller.view setNeedsLayout];
     };
+    for (NSNotificationName name in @[UIKeyboardWillShowNotification, UIKeyboardWillHideNotification, UIKeyboardWillChangeFrameNotification]) {
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(keyboardWillChange:) name:name object:nil];
+    }
     for (NSNotificationName name in @[UIKeyboardDidShowNotification, UIKeyboardDidHideNotification, UIKeyboardDidChangeFrameNotification]) {
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(keyboardStateDidChange:) name:name object:nil];
     }
@@ -447,15 +453,9 @@ static BOOL StreamHasTextResponder(UIView *view) {
     BOOL portraitPhone = self.traitCollection.userInterfaceIdiom == UIUserInterfaceIdiomPhone &&
         (UIInterfaceOrientationIsPortrait(orientation) ||
          (orientation == UIInterfaceOrientationUnknown && workspaceFrame.size.height > workspaceFrame.size.width));
-    if (_streamView.keyboardVisible && !portraitPhone && !separate) {
-        CGFloat keyboardTop = CGRectGetMaxY(_keyboardViewportGuide.layoutFrame);
-        if (keyboardTop > CGRectGetMinY(workspaceFrame) &&
-            keyboardTop < CGRectGetMaxY(workspaceFrame) - self.view.safeAreaInsets.bottom - 1) {
-            workspaceFrame.size.height = keyboardTop - CGRectGetMinY(workspaceFrame);
-        }
-    }
     _workspace.view.frame = workspaceFrame;
     [_workspace updateLayoutForFoldRegion:fold settingsVisible:_settingsSidebar.visible];
+    [self updateKeyboardPanAnimated:NO duration:0];
     CGRect videoFrame = _workspace.videoFrame;
     if (separate != _separateControls) {
         _separateControls = separate;
@@ -509,7 +509,105 @@ static BOOL StreamHasTextResponder(UIView *view) {
 }
 
 - (void)refreshKeyboardState { _settingsSidebar.keyboardVisible = StreamHasTextResponder(self.view); }
+- (void)keyboardWillChange:(NSNotification *)notification {
+    if ([notification.name isEqualToString:UIKeyboardWillHideNotification]) {
+        _keyboardOverlap = 0;
+    }
+    else {
+        CGRect endFrame = [notification.userInfo[UIKeyboardFrameEndUserInfoKey] CGRectValue];
+        CGRect localEnd = [self.view convertRect:endFrame fromView:nil];
+        CGRect intersection = CGRectIntersection(self.view.bounds, localEnd);
+        _keyboardOverlap = CGRectIsNull(intersection) ? 0 : MAX(0, CGRectGetMaxY(self.view.bounds) - CGRectGetMinY(localEnd));
+    }
+    NSTimeInterval duration = [notification.userInfo[UIKeyboardAnimationDurationUserInfoKey] doubleValue];
+    [self refreshKeyboardState];
+    [self updateKeyboardPanAnimated:YES duration:duration];
+}
 - (void)keyboardStateDidChange:(NSNotification *)notification { [self refreshKeyboardState]; [self.view setNeedsLayout]; }
+- (void)updateKeyboardPanAnimated:(BOOL)animated duration:(NSTimeInterval)duration {
+    if (_scrollView == nil) return;
+    BOOL separate = !CGRectIsNull([self portraitFoldRegion]);
+    CGFloat overlap = 0;
+    if (_streamView.keyboardVisible && !separate) {
+        overlap = _keyboardOverlap;
+        if (overlap <= 0) {
+            CGFloat guideTop = CGRectGetMinY(self.view.keyboardLayoutGuide.layoutFrame);
+            if (guideTop > 0 && guideTop < CGRectGetMaxY(self.view.bounds)) {
+                overlap = MAX(0, CGRectGetMaxY(self.view.bounds) - guideTop);
+            }
+        }
+    }
+    BOOL active = _streamView.keyboardVisible && !separate && overlap > self.view.safeAreaInsets.bottom + 1;
+    if (active) {
+        _keyboardPanActive = YES;
+        _scrollView.scrollEnabled = YES;
+        _scrollView.panGestureRecognizer.enabled = YES;
+        _scrollView.pinchGestureRecognizer.enabled = (_streamView.touchMode == TouchModeAbsolute);
+        UIEdgeInsets targetInset = UIEdgeInsetsMake(0, 0, overlap, 0);
+        BOOL shouldAutoPan = !_userAdjustedKeyboardOffset && _scrollView.zoomScale == 1;
+        CGFloat targetOffsetY = _scrollView.contentOffset.y;
+        if (shouldAutoPan) {
+            CGFloat keyboardTop = CGRectGetMaxY(self.view.bounds) - overlap;
+            CGFloat safeTop = self.view.safeAreaInsets.top;
+            CGSize videoSize = [_streamView getVideoAreaSize];
+            CGFloat videoTopInView = _scrollView.frame.origin.y + (_streamView.bounds.size.height - videoSize.height) * 0.5;
+            if (videoTopInView > safeTop + 12) {
+                CGFloat availableHeight = MAX(0, keyboardTop - safeTop);
+                CGFloat desiredVideoTop = videoSize.height < availableHeight
+                    ? safeTop + round((availableHeight - videoSize.height) * 0.5)
+                    : safeTop;
+                targetOffsetY = MAX(0, MIN(overlap, videoTopInView - desiredVideoTop));
+            }
+            else if (_streamView.hasLastInteractionPoint) {
+                CGFloat focusY = _scrollView.frame.origin.y + _streamView.lastInteractionPoint.y;
+                CGFloat targetScreenY = MAX(safeTop + 24, keyboardTop - 56);
+                targetOffsetY = focusY > targetScreenY ? MIN(overlap, focusY - targetScreenY) : 0;
+            }
+            else {
+                targetOffsetY = 0;
+            }
+        }
+        void (^applyPan)(void) = ^{
+            self->_scrollView.contentInset = targetInset;
+            if (shouldAutoPan) {
+                self->_scrollView.contentOffset = CGPointMake(self->_scrollView.contentOffset.x, targetOffsetY);
+            }
+        };
+        if (animated && duration > 0) {
+            [UIView animateWithDuration:duration delay:0 options:UIViewAnimationOptionBeginFromCurrentState animations:applyPan completion:nil];
+        }
+        else {
+            applyPan();
+        }
+    }
+    else if (_keyboardPanActive) {
+        _keyboardPanActive = NO;
+        _userAdjustedKeyboardOffset = NO;
+        _keyboardOverlap = 0;
+        BOOL enableZoomPan = (_streamView.touchMode == TouchModeAbsolute);
+        _scrollView.scrollEnabled = enableZoomPan;
+        _scrollView.panGestureRecognizer.enabled = enableZoomPan;
+        _scrollView.pinchGestureRecognizer.enabled = enableZoomPan;
+        void (^resetPan)(void) = ^{
+            self->_scrollView.contentInset = UIEdgeInsetsZero;
+            if (self->_scrollView.zoomScale == 1) {
+                self->_scrollView.contentOffset = CGPointZero;
+            }
+        };
+        if (animated) {
+            NSTimeInterval resetDuration = duration > 0 ? duration : 0.25;
+            [UIView animateWithDuration:resetDuration delay:0 options:UIViewAnimationOptionBeginFromCurrentState animations:resetPan completion:nil];
+        }
+        else {
+            resetPan();
+        }
+    }
+}
+- (void)scrollViewWillBeginDragging:(UIScrollView *)scrollView {
+    if (scrollView == _scrollView && _keyboardPanActive) {
+        _userAdjustedKeyboardOffset = YES;
+    }
+}
 - (void)toggleStreamKeyboard {
     if (StreamHasTextResponder(self.view)) { [self.view endEditing:YES]; [_streamView hideKeyboard]; }
     else [_streamView showKeyboard];
@@ -530,8 +628,8 @@ static BOOL StreamHasTextResponder(UIView *view) {
         [_scrollView setZoomScale:1 animated:NO];
         _scrollView.contentOffset = CGPointZero;
         BOOL enableZoomPan = (settings.touchMode == TouchModeAbsolute);
-        _scrollView.scrollEnabled = enableZoomPan;
-        _scrollView.panGestureRecognizer.enabled = enableZoomPan;
+        _scrollView.scrollEnabled = enableZoomPan || _keyboardPanActive;
+        _scrollView.panGestureRecognizer.enabled = enableZoomPan || _keyboardPanActive;
         _scrollView.pinchGestureRecognizer.enabled = enableZoomPan;
         [self.view setNeedsLayout];
     }

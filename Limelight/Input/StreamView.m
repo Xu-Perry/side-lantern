@@ -506,6 +506,13 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
         // activation of one or two finger gestures when a three finger gesture
         // is triggered.
 #if !TARGET_OS_TV
+        if (_touchMode == TouchModeNative || [[event allTouches] count] < 3) {
+            UITouch *touch = [touches anyObject];
+            if (touch != nil) {
+                _lastInteractionPoint = [touch locationInView:self];
+                _hasLastInteractionPoint = YES;
+            }
+        }
         [_activeTouchInput unionSet:touches];
 #endif
         [touchHandler touchesBegan:touches withEvent:event];
@@ -781,6 +788,8 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
 
 #if !TARGET_OS_TV
 - (void) updateCursorLocation:(CGPoint)location isMouse:(BOOL)isMouse {
+    _lastInteractionPoint = location;
+    _hasLastInteractionPoint = YES;
     CGPoint normalizedLocation = [self adjustCoordinatesForVideoArea:location];
     CGSize videoSize = [self getVideoAreaSize];
     

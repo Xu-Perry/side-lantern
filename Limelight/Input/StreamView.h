@@ -56,6 +56,8 @@
 @property (nonatomic, copy) void (^keyboardVisibilityChanged)(BOOL visible);
 - (void)sendKeyboardShortcut:(KeyboardShortcut *)shortcut;
 - (void) updateCursorLocation:(CGPoint)location isMouse:(BOOL)isMouse;
+@property (nonatomic, readonly) BOOL hasLastInteractionPoint;
+@property (nonatomic, readonly) CGPoint lastInteractionPoint;
 #endif
 
 @end

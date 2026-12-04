@@ -45,7 +45,12 @@
     [super viewDidLayoutSubviews];
     _surface.frame = self.contentFrame;
     if (_surface != _renderView && [_surface isKindOfClass:UIScrollView.class] &&
-        [(UIScrollView *)_surface zoomScale] == 1) _renderView.frame = _surface.bounds;
+        [(UIScrollView *)_surface zoomScale] == 1) {
+        UIScrollView *scroll = (UIScrollView *)_surface;
+        CGSize size = scroll.bounds.size;
+        _renderView.frame = CGRectMake(0, 0, size.width, size.height);
+        scroll.contentSize = size;
+    }
     if (self.layoutChanged) self.layoutChanged();
 }
 @end
