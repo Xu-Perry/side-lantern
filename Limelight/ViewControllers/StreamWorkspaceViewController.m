@@ -256,19 +256,29 @@
     if (changed && self.layoutChanged) self.layoutChanged();
 }
 
+static BOOL StreamWorkspaceViewportIsPortrait(UIView *view) {
+    CGSize size = view.bounds.size;
+    if (size.width > 0 && size.height > 0) {
+        return size.width < size.height;
+    }
+    CGSize windowSize = view.window.bounds.size;
+    if (windowSize.width > 0 && windowSize.height > 0) {
+        return windowSize.width < windowSize.height;
+    }
+    return UIInterfaceOrientationIsPortrait(view.window.windowScene.interfaceOrientation);
+}
+
 - (BOOL)usesBottomSheetSettings {
     if (!CGRectIsNull(_foldRegion)) return NO;
-    UIInterfaceOrientation orientation = self.view.window.windowScene.interfaceOrientation;
-    BOOL portrait = UIInterfaceOrientationIsPortrait(orientation) ||
-        (orientation == UIInterfaceOrientationUnknown && self.view.bounds.size.height > self.view.bounds.size.width);
-    return self.traitCollection.userInterfaceIdiom == UIUserInterfaceIdiomPhone && portrait;
+    return StreamWorkspaceViewportIsPortrait(self.view);
 }
 
 - (CGRect)sidebarFrame {
     if (!CGRectIsNull(_foldRegion)) return self.operationsFrame;
     CGRect bounds = self.view.bounds;
     if (self.usesBottomSheetSettings) {
-        CGFloat sheetHeight = MIN(420, MAX(240, round(bounds.size.height * 0.40)));
+        CGFloat maxHeight = MAX(320, bounds.size.height - self.view.safeAreaInsets.top - 48);
+        CGFloat sheetHeight = MIN(maxHeight, MAX(480, round(bounds.size.height * 0.68)));
         if (bounds.size.height > 0) sheetHeight = MIN(sheetHeight, bounds.size.height);
         return CGRectMake(CGRectGetMinX(bounds), CGRectGetMaxY(bounds) - sheetHeight, bounds.size.width, sheetHeight);
     }

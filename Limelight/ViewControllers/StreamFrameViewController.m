@@ -74,6 +74,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
     BOOL _keyboardPanActive;
     BOOL _userAdjustedKeyboardOffset;
     CGFloat _keyboardOverlap;
+    UIInterfaceOrientationMask _lockedOrientationMask;
 #if DEBUG && TARGET_OS_SIMULATOR
     UIView *_previewCanvas;
     NSString *_lastPreviewGeometry;
@@ -291,6 +292,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
         [controller.view setNeedsLayout];
     };
     _settingsSidebar.settingsChanged = ^{ [weakSelf applyLiveSettings]; };
+    _settingsSidebar.rotateScreenHandler = ^{ [weakSelf toggleStreamOrientation]; };
     _settingsSidebar.exitStreamHandler = ^{ [weakSelf returnToMainFrame]; };
     _settingsSidebar.keyboardToggleHandler = ^{ [weakSelf toggleStreamKeyboard]; };
     _settingsSidebar.keyboardShortcutHandler = ^(KeyboardShortcut *shortcut) {
@@ -393,10 +395,15 @@ static BOOL StreamHasTextResponder(UIView *view) {
 - (BOOL)usesBottomSheetSettings {
     if (_workspace) return _workspace.usesBottomSheetSettings;
     if (!CGRectIsNull([self portraitFoldRegion])) return NO;
-    UIInterfaceOrientation orientation = self.view.window.windowScene.interfaceOrientation;
-    BOOL portrait = UIInterfaceOrientationIsPortrait(orientation) ||
-        (orientation == UIInterfaceOrientationUnknown && self.view.bounds.size.height > self.view.bounds.size.width);
-    return self.traitCollection.userInterfaceIdiom == UIUserInterfaceIdiomPhone && portrait;
+    CGSize size = self.view.bounds.size;
+    if (size.width > 0 && size.height > 0) {
+        return size.width < size.height;
+    }
+    CGSize windowSize = self.view.window.bounds.size;
+    if (windowSize.width > 0 && windowSize.height > 0) {
+        return windowSize.width < windowSize.height;
+    }
+    return UIInterfaceOrientationIsPortrait(self.view.window.windowScene.interfaceOrientation);
 }
 
 - (CGRect)streamSidebarFrame {
@@ -408,20 +415,8 @@ static BOOL StreamHasTextResponder(UIView *view) {
     }
     CGRect bounds = self.view.bounds;
     if ([self usesBottomSheetSettings]) {
-        CGFloat sheetHeight = MIN(420, MAX(240, round(bounds.size.height * 0.40)));
-        if (_streamView != nil && !CGRectIsEmpty(_streamView.bounds)) {
-            CGSize videoSize = [_streamView getVideoAreaSize];
-            if (videoSize.width > 0 && videoSize.height > 0) {
-                CGRect videoInStream = CGRectMake((_streamView.bounds.size.width - videoSize.width) * 0.5,
-                                                  (_streamView.bounds.size.height - videoSize.height) * 0.5,
-                                                  videoSize.width, videoSize.height);
-                CGRect videoInView = [_streamView convertRect:videoInStream toView:self.view];
-                CGFloat belowVideo = CGRectGetMaxY(bounds) - CGRectGetMaxY(videoInView) - 8;
-                if (belowVideo >= 200) {
-                    sheetHeight = MIN(floor(belowVideo), round(bounds.size.height * 0.45));
-                }
-            }
-        }
+        CGFloat maxHeight = MAX(320, bounds.size.height - self.view.safeAreaInsets.top - 48);
+        CGFloat sheetHeight = MIN(maxHeight, MAX(480, round(bounds.size.height * 0.68)));
         if (bounds.size.height > 0) sheetHeight = MIN(sheetHeight, bounds.size.height);
         return CGRectMake(CGRectGetMinX(bounds), CGRectGetMaxY(bounds) - sheetHeight, bounds.size.width, sheetHeight);
     }
@@ -449,10 +444,6 @@ static BOOL StreamHasTextResponder(UIView *view) {
 #endif
     BOOL separate = !CGRectIsNull(fold);
     CGRect workspaceFrame = self.view.bounds;
-    UIInterfaceOrientation orientation = self.view.window.windowScene.interfaceOrientation;
-    BOOL portraitPhone = self.traitCollection.userInterfaceIdiom == UIUserInterfaceIdiomPhone &&
-        (UIInterfaceOrientationIsPortrait(orientation) ||
-         (orientation == UIInterfaceOrientationUnknown && workspaceFrame.size.height > workspaceFrame.size.width));
     _workspace.view.frame = workspaceFrame;
     [_workspace updateLayoutForFoldRegion:fold settingsVisible:_settingsSidebar.visible];
     [self updateKeyboardPanAnimated:NO duration:0];
@@ -461,7 +452,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
         _separateControls = separate;
         [_streamView setSeparateControlsView:separate ? _controlsSurface : nil];
     }
-    BOOL bottomSheet = !separate && portraitPhone;
+    BOOL bottomSheet = [self usesBottomSheetSettings];
     _settingsSidebar.bottomSheetMode = bottomSheet;
     [_settingsSidebar layoutInFrame:[self streamSidebarFrame]];
     CGRect buttonArea = separate ? _workspace.operationsFrame : workspaceFrame;
@@ -496,6 +487,14 @@ static BOOL StreamHasTextResponder(UIView *view) {
         _previewCanvas.subviews.firstObject.frame = _previewCanvas.bounds;
     }
 #endif
+}
+
+- (void)viewWillTransitionToSize:(CGSize)size withTransitionCoordinator:(id<UIViewControllerTransitionCoordinator>)coordinator {
+    [super viewWillTransitionToSize:size withTransitionCoordinator:coordinator];
+    [coordinator animateAlongsideTransition:^(id<UIViewControllerTransitionCoordinatorContext> _Nonnull context) {
+        [self.view setNeedsLayout];
+        [self.view layoutIfNeeded];
+    } completion:nil];
 }
 
 - (void)toggleStreamSettings {
@@ -790,8 +789,35 @@ static BOOL StreamHasTextResponder(UIView *view) {
     }
 }
 
+- (void)toggleStreamOrientation {
+    UIWindowScene *scene = self.view.window.windowScene;
+    UIInterfaceOrientation current = scene ? scene.interfaceOrientation : UIInterfaceOrientationUnknown;
+    BOOL isLandscape = UIInterfaceOrientationIsLandscape(current) ||
+        (current == UIInterfaceOrientationUnknown && self.view.bounds.size.width > self.view.bounds.size.height);
+    _lockedOrientationMask = isLandscape ? UIInterfaceOrientationMaskPortrait : UIInterfaceOrientationMaskLandscape;
+    if (@available(iOS 16.0, *)) {
+        [self setNeedsUpdateOfSupportedInterfaceOrientations];
+        [self.navigationController setNeedsUpdateOfSupportedInterfaceOrientations];
+        if (scene != nil) {
+            UIWindowSceneGeometryPreferencesIOS *prefs = [[UIWindowSceneGeometryPreferencesIOS alloc] initWithInterfaceOrientations:_lockedOrientationMask];
+            [scene requestGeometryUpdateWithPreferences:prefs errorHandler:^(NSError * _Nonnull error) {
+                Log(LOG_W, @"Rotate stream screen failed: %@", error);
+            }];
+        }
+    } else {
+        UIInterfaceOrientation target = isLandscape ? UIInterfaceOrientationPortrait : UIInterfaceOrientationLandscapeRight;
+        [UIDevice.currentDevice setValue:@(target) forKey:@"orientation"];
+        [UIViewController attemptRotationToDeviceOrientation];
+    }
+}
+
 - (void) returnToMainFrame {
 #if !TARGET_OS_TV
+    _lockedOrientationMask = 0;
+    if (@available(iOS 16.0, *)) {
+        [self setNeedsUpdateOfSupportedInterfaceOrientations];
+        [self.navigationController setNeedsUpdateOfSupportedInterfaceOrientations];
+    }
     [_streamView cancelTouchInput];
     [_manualVideoController cancel];
     [_settingsSidebar close];
@@ -1221,6 +1247,11 @@ static BOOL StreamHasTextResponder(UIView *view) {
 }
 
 - (UIInterfaceOrientationMask)supportedInterfaceOrientations {
+#if !TARGET_OS_TV
+    if (_lockedOrientationMask != 0) {
+        return _lockedOrientationMask;
+    }
+#endif
     return UIInterfaceOrientationMaskAllButUpsideDown;
 }
 

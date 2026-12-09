@@ -24,18 +24,18 @@ static NSString *RFError(NSError *error) {
     } return self;
 }
 - (void)viewDidLoad {
-    [super viewDidLoad]; self.title = RFText(@"browse_title"); self.view.backgroundColor = UIColor.systemBackgroundColor;
+    [super viewDidLoad]; self.title = RFText(@"browse_title"); self.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
     self.view.accessibilityIdentifier = @"file-transfer-browser"; self.edgesForExtendedLayout = UIRectEdgeNone;
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:RFText(@"select_all") style:UIBarButtonItemStylePlain target:self action:@selector(selectAll)];
     UINavigationBarAppearance *appearance = [[UINavigationBarAppearance alloc] init]; [appearance configureWithOpaqueBackground];
-    appearance.backgroundColor = UIColor.systemBackgroundColor; appearance.titleTextAttributes = @{NSForegroundColorAttributeName:UIColor.labelColor};
+    appearance.backgroundColor = UIColor.systemGroupedBackgroundColor; appearance.titleTextAttributes = @{NSForegroundColorAttributeName:UIColor.labelColor};
     self.navigationController.navigationBar.standardAppearance = appearance; self.navigationController.navigationBar.scrollEdgeAppearance = appearance;
-    self.navigationController.navigationBar.compactAppearance = appearance; self.navigationController.navigationBar.tintColor = UIColor.labelColor;
-    _rootTable = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStylePlain]; _rootTable.delegate = self; _rootTable.dataSource = self;
-    _rootTable.accessibilityIdentifier = @"file-transfer-roots"; _rootTable.rowHeight = 64; _rootTable.tableFooterView = [[UIView alloc] init];
-    _fileTable = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStylePlain]; _fileTable.delegate = self; _fileTable.dataSource = self;
-    _fileTable.accessibilityIdentifier = @"file-transfer-directory"; _fileTable.rowHeight = UITableViewAutomaticDimension; _fileTable.estimatedRowHeight = 70;
-    _fileTable.tableFooterView = [[UIView alloc] init]; _fileTable.allowsMultipleSelection = NO;
+    self.navigationController.navigationBar.compactAppearance = appearance;
+    _rootTable = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStyleInsetGrouped]; _rootTable.delegate = self; _rootTable.dataSource = self;
+    _rootTable.accessibilityIdentifier = @"file-transfer-roots"; _rootTable.rowHeight = 56;
+    _fileTable = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStyleInsetGrouped]; _fileTable.delegate = self; _fileTable.dataSource = self;
+    _fileTable.accessibilityIdentifier = @"file-transfer-directory"; _fileTable.rowHeight = UITableViewAutomaticDimension; _fileTable.estimatedRowHeight = 64;
+    _fileTable.allowsMultipleSelection = NO;
     _refresh = [[UIRefreshControl alloc] init]; [_refresh addTarget:self action:@selector(reloadDirectory) forControlEvents:UIControlEventValueChanged]; _fileTable.refreshControl = _refresh;
     _empty = [[UILabel alloc] init]; _empty.numberOfLines = 0; _empty.textAlignment = NSTextAlignmentCenter; _empty.textColor = UIColor.secondaryLabelColor;
     _empty.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody]; _fileTable.backgroundView = _empty;
@@ -50,7 +50,7 @@ static NSString *RFError(NSError *error) {
         [_fileTable.leadingAnchor constraintEqualToAnchor:_filesContainer.leadingAnchor], [_fileTable.trailingAnchor constraintEqualToAnchor:_filesContainer.trailingAnchor], [_fileTable.bottomAnchor constraintEqualToAnchor:_filesContainer.bottomAnchor]]];
     _workspace = [[UIStackView alloc] initWithArrangedSubviews:@[_rootTable, _filesContainer]]; _workspace.axis = UILayoutConstraintAxisHorizontal; _workspace.spacing = 1;
     _workspace.translatesAutoresizingMaskIntoConstraints = NO; [self.view addSubview:_workspace];
-    _toolbar = [[UIView alloc] init]; _toolbar.backgroundColor = UIColor.secondarySystemBackgroundColor; _toolbar.translatesAutoresizingMaskIntoConstraints = NO; [self.view addSubview:_toolbar];
+    _toolbar = [[UIView alloc] init]; _toolbar.backgroundColor = UIColor.secondarySystemGroupedBackgroundColor; _toolbar.translatesAutoresizingMaskIntoConstraints = NO; [self.view addSubview:_toolbar];
     _download = [UIButton buttonWithType:UIButtonTypeSystem]; _download.configuration = UIButtonConfiguration.filledButtonConfiguration;
     _download.translatesAutoresizingMaskIntoConstraints = NO; _download.accessibilityIdentifier = @"file-transfer-download-selection";
     [_download addTarget:self action:@selector(downloadSelected) forControlEvents:UIControlEventTouchUpInside]; [_toolbar addSubview:_download];

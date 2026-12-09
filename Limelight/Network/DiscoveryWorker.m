@@ -12,6 +12,9 @@
 #import "ServerInfoResponse.h"
 #import "HttpRequest.h"
 #import "DataManager.h"
+#if !TARGET_OS_TV
+#import "TailscaleManager.h"
+#endif
 
 @implementation DiscoveryWorker {
     TemporaryHost* _host;
@@ -85,6 +88,32 @@ static const float POLL_RATE = 2.0f; // Poll every 2 seconds
 
 - (void) discoverHost {
     BOOL receivedResponse = NO;
+#if !TARGET_OS_TV
+    TailscaleManager *tsManager = [TailscaleManager sharedManager];
+    if ([tsManager isProxyingHostUUID:_host.uuid] || [tsManager isProxiedLoopbackAddress:_host.activeAddress]) {
+        // Keep the active Tailscale loopback route intact on corporate/off-LAN Wi-Fi
+        // so LAN/WAN probes never overwrite activeAddress or flip the host offline.
+        NSString *savedAddress = _host.address;
+        NSString *savedLocal = _host.localAddress;
+        NSString *savedExternal = _host.externalAddress;
+        ServerInfoResponse *serverInfoResp = [self requestInfoAtAddress:@"127.0.0.1" cert:_host.serverCert];
+        if ([self checkResponse:serverInfoResp]) {
+            _host.activeAddress = @"127.0.0.1";
+            [serverInfoResp populateHost:_host];
+            if (savedAddress.length > 0) _host.address = savedAddress;
+            if (savedLocal.length > 0) _host.localAddress = savedLocal;
+            if (savedExternal.length > 0) _host.externalAddress = savedExternal;
+            _host.activeAddress = @"127.0.0.1";
+            _host.state = StateOnline;
+            DataManager *dataManager = [[DataManager alloc] init];
+            [dataManager updateHost:_host];
+        } else {
+            _host.activeAddress = @"127.0.0.1";
+            _host.state = StateOnline;
+        }
+        return;
+    }
+#endif
     NSArray *addresses = [self getHostAddressList];
     
     Log(LOG_D, @"%@ has %d unique addresses", _host.name, [addresses count]);

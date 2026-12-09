@@ -1,4 +1,5 @@
 #import "DeviceBrowserViewController.h"
+#import "TailscaleManager.h"
 #import "FileTransferManager.h"
 #import <QuartzCore/QuartzCore.h>
 
@@ -37,12 +38,21 @@ static UIButton *DBIconButton(NSString *icon, NSString *label, UIActionHandler h
     [button addAction:[UIAction actionWithHandler:handler] forControlEvents:UIControlEventTouchUpInside];
     return button;
 }
+static UIColor *DBAccent(void) {
+    return [UIColor colorWithDynamicProvider:^UIColor * _Nonnull(UITraitCollection * _Nonnull traits) {
+        if (traits.userInterfaceStyle == UIUserInterfaceStyleDark) {
+            return [UIColor colorWithRed:155.0 / 255.0 green:213.0 / 255.0 blue:173.0 / 255.0 alpha:1.0];
+        }
+        return [UIColor colorWithRed:32.0 / 255.0 green:98.0 / 255.0 blue:71.0 / 255.0 alpha:1.0];
+    }];
+}
 static UIButtonConfiguration *DBActionConfiguration(void) {
     UIButtonConfiguration *configuration = UIButtonConfiguration.tintedButtonConfiguration;
     configuration.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
-    configuration.baseForegroundColor = UIColor.systemBlueColor;
-    configuration.baseBackgroundColor = UIColor.systemBlueColor;
-    configuration.background.strokeColor = [UIColor.systemBlueColor colorWithAlphaComponent:0.3];
+    UIColor *accent = DBAccent();
+    configuration.baseForegroundColor = accent;
+    configuration.baseBackgroundColor = accent;
+    configuration.background.strokeColor = [accent colorWithAlphaComponent:0.3];
     configuration.background.strokeWidth = 1;
     configuration.contentInsets = NSDirectionalEdgeInsetsMake(10, 12, 10, 12);
     return configuration;
@@ -102,13 +112,15 @@ static UIButtonConfiguration *DBActionConfiguration(void) {
 - (instancetype)initWithHost:(TemporaryHost *)host cache:(NSCache *)cache delegate:(id<HostCallback>)delegate {
     if ((self = [super init])) {
         _host = host; _delegate = delegate; self.backgroundColor = UIColor.secondarySystemGroupedBackgroundColor; self.layer.cornerRadius = 14; self.clipsToBounds = YES;
-        _cover = [[DBCoverView alloc] init]; [_cover showImage:DBArtwork(host, cache)]; [self addSubview:_cover];
+        _cover = [[DBCoverView alloc] init]; [_cover showImage:DBArtwork(host, cache)];
+        _cover.alpha = host.state == StateOnline ? 1.0 : 0.65;
+        [self addSubview:_cover];
         _status = [[DBStatusView alloc] init]; [_status update:host]; [self addSubview:_status];
         _name = [[UILabel alloc] init]; _name.text = host.name; _name.font = [UIFont preferredFontForTextStyle:UIFontTextStyleTitle3]; _name.textColor = UIColor.labelColor;
         _name.lineBreakMode = NSLineBreakByTruncatingTail; _name.userInteractionEnabled = NO; [self addSubview:_name];
         _pair = [[UILabel alloc] init]; _pair.font = [UIFont preferredFontForTextStyle:UIFontTextStyleCaption1]; _pair.textColor = UIColor.secondaryLabelColor;
         _pair.text = DBText(host.pairState == PairStatePaired ? @"paired" : @"pair_device"); _pair.userInteractionEnabled = NO; [self addSubview:_pair];
-        _system = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:host.isNvidiaServerSoftware ? @"square.grid.2x2.fill" : @"desktopcomputer"]]; _system.tintColor = UIColor.systemBlueColor;
+        _system = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:host.isNvidiaServerSoftware ? @"square.grid.2x2.fill" : @"desktopcomputer"]]; _system.tintColor = DBAccent();
         _arrow = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"chevron.right"]]; _arrow.tintColor = UIColor.tertiaryLabelColor;
         [self addSubview:_system]; [self addSubview:_arrow];
         [self addTarget:self action:@selector(activate) forControlEvents:UIControlEventPrimaryActionTriggered];
@@ -131,16 +143,6 @@ static UIButtonConfiguration *DBActionConfiguration(void) {
 }
 @end
 
-@interface DBSectionButton : UIButton
-@end
-@implementation DBSectionButton
-- (void)layoutSubviews {
-    [super layoutSubviews]; CGFloat width = self.bounds.size.width;
-    self.titleLabel.frame = CGRectMake(0, 0, MAX(0, width - 30), self.bounds.size.height);
-    self.imageView.frame = CGRectMake(MAX(0, width - 18), (self.bounds.size.height - 14) / 2, 14, 14);
-}
-@end
-
 @interface DBDeviceListController : UIViewController
 @property (nonatomic, weak) DeviceBrowserViewController *owner;
 @property (nonatomic, copy) NSArray<TemporaryHost *> *hosts;
@@ -149,10 +151,11 @@ static UIButtonConfiguration *DBActionConfiguration(void) {
 @end
 @implementation DBDeviceListController {
     UIScrollView *_scroll; UIStackView *_stack; NSLayoutConstraint *_stackTop;
-    BOOL _onlineOnly; NSMutableIndexSet *_collapsed; NSString *_signature; CGFloat _width;
+    BOOL _onlineOnly; NSString *_signature; CGFloat _width;
 }
 - (void)viewDidLoad {
-    [super viewDidLoad]; self.view.backgroundColor = DBBackground(); self.view.accessibilityIdentifier = @"device-management-list"; _collapsed = [NSMutableIndexSet indexSet];
+    [super viewDidLoad]; self.view.backgroundColor = DBBackground(); self.view.accessibilityIdentifier = @"device-management-list";
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(handleTailscaleUpdate) name:TailscaleManagerDidUpdateStateNotification object:nil];
     _scroll = [[UIScrollView alloc] init]; _scroll.translatesAutoresizingMaskIntoConstraints = NO; _scroll.alwaysBounceVertical = YES; _scroll.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
     _stack = [[UIStackView alloc] init]; _stack.axis = UILayoutConstraintAxisVertical; _stack.spacing = 16; _stack.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:_scroll]; [_scroll addSubview:_stack];
@@ -170,36 +173,70 @@ static UIButtonConfiguration *DBActionConfiguration(void) {
     if (fabs(_stackTop.constant - top) > 0.5) _stackTop.constant = top;
     if (fabs(_width - self.view.bounds.size.width) > 1) { _width = self.view.bounds.size.width; _signature = nil; [self refresh]; }
 }
+- (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+}
+- (void)handleTailscaleUpdate {
+    _signature = nil;
+    [self refresh];
+}
 - (void)refresh {
     if (!self.isViewLoaded) return;
-    NSMutableString *signature = [NSMutableString stringWithFormat:@"%d-%@-%g", _onlineOnly, _collapsed, _width];
+    BOOL tailscaleRunning = TailscaleManager.sharedManager.state.phase == TailscalePhaseRunning;
+    NSMutableString *signature = [NSMutableString stringWithFormat:@"%d-%d-%g", _onlineOnly, tailscaleRunning, _width];
     for (TemporaryHost *host in self.hosts) [signature appendFormat:@"|%@:%@:%d:%d:%p", host.uuid, host.name, host.state, host.pairState, DBArtwork(host, self.cache)];
     if ([_signature isEqualToString:signature]) return; _signature = signature.copy;
     CGPoint offset = _scroll.contentOffset; for (UIView *view in _stack.arrangedSubviews.copy) [view removeFromSuperview];
-    UILabel *title = [[UILabel alloc] init]; title.text = DBText(@"devices.title"); title.font = [UIFont systemFontOfSize:30 weight:UIFontWeightBold]; title.textColor = UIColor.labelColor;
+    BOOL compactWidth = _width > 0 && _width < 380;
+    UILabel *title = [[UILabel alloc] init]; title.text = DBText(@"devices.title");
+    title.font = [UIFont systemFontOfSize:compactWidth ? 24 : 30 weight:UIFontWeightBold];
+    title.textColor = UIColor.labelColor;
+    title.adjustsFontSizeToFitWidth = YES; title.minimumScaleFactor = 0.75;
     [title setContentCompressionResistancePriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
-    UIButton *filter = [UIButton buttonWithType:UIButtonTypeSystem]; UIButtonConfiguration *configuration = DBActionConfiguration();
-    configuration.title = DBText(_onlineOnly ? @"devices.online_only" : @"devices.all"); configuration.image = [UIImage systemImageNamed:@"rectangle.2.swap"];
-    configuration.imagePadding = 5; filter.configuration = configuration;
-    filter.accessibilityIdentifier = @"device-filter";
-    [filter setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal]; [filter addTarget:self action:@selector(filter:) forControlEvents:UIControlEventTouchUpInside];
     __weak typeof(self) weakSelf = self;
-    UIStackView *heading = [[UIStackView alloc] initWithArrangedSubviews:@[title, filter]]; heading.alignment = UIStackViewAlignmentCenter; heading.spacing = 8; [_stack addArrangedSubview:heading];
-    NSInteger columns = _width >= 760 ? 2 : 1;
+
+    UIButton *remote = [UIButton buttonWithType:UIButtonTypeSystem]; UIButtonConfiguration *remoteConfig = DBActionConfiguration();
+    remoteConfig.title = DBText(@"tailscale.button");
+    if (compactWidth) {
+        remoteConfig.contentInsets = NSDirectionalEdgeInsetsMake(6, 9, 6, 9);
+    }
+    UIImageSymbolConfiguration *dotCfg = [UIImageSymbolConfiguration configurationWithPointSize:10 weight:UIImageSymbolWeightBold];
+    remoteConfig.image = tailscaleRunning
+        ? [[UIImage systemImageNamed:@"circle.fill" withConfiguration:dotCfg] imageWithTintColor:UIColor.systemGreenColor renderingMode:UIImageRenderingModeAlwaysOriginal]
+        : [UIImage systemImageNamed:@"globe"];
+    remoteConfig.imagePadding = compactWidth ? 4 : 5; remote.configuration = remoteConfig;
+    remote.accessibilityIdentifier = @"device-remote-access";
+    [remote setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [remote addAction:[UIAction actionWithHandler:^(UIAction *action) { if (weakSelf.owner.openRemoteAccess) weakSelf.owner.openRemoteAccess(); }] forControlEvents:UIControlEventTouchUpInside];
+
+    CGFloat iconSide = compactWidth ? 32 : 36;
+    UIButton *addBtn = DBIconButton(@"plus", DBText(@"devices.add"), ^(UIAction *action) { [weakSelf.owner.hostDelegate addHostClicked]; });
+    addBtn.accessibilityIdentifier = @"device-add-button";
+    [addBtn setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [addBtn.widthAnchor constraintEqualToConstant:iconSide].active = YES;
+    [addBtn.heightAnchor constraintEqualToConstant:iconSide].active = YES;
+
+    UIStackView *heading = [[UIStackView alloc] initWithArrangedSubviews:@[title, remote, addBtn]]; heading.alignment = UIStackViewAlignmentCenter; heading.spacing = compactWidth ? 4 : 6; [_stack addArrangedSubview:heading];
+
+    UISegmentedControl *filterControl = [[UISegmentedControl alloc] initWithItems:@[DBText(@"devices.all"), DBText(@"devices.online_only")]];
+    filterControl.selectedSegmentIndex = _onlineOnly ? 1 : 0;
+    filterControl.accessibilityIdentifier = @"device-filter";
+    [filterControl addTarget:self action:@selector(filterSegmentChanged:) forControlEvents:UIControlEventValueChanged];
+    [_stack addArrangedSubview:filterControl];
+    NSInteger columns = _width >= 680 ? 2 : 1;
     for (NSInteger group = 0; group < 3; group++) {
         if (_onlineOnly && group != 0) continue;
         State state = group == 0 ? StateOnline : group == 1 ? StateUnknown : StateOffline;
         NSMutableArray *hosts = [NSMutableArray array]; for (TemporaryHost *host in self.hosts) if (host.state == state) [hosts addObject:host];
         if (hosts.count == 0 && group != 0) continue;
-        UIButton *section = [[DBSectionButton alloc] init]; section.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
-        [section.heightAnchor constraintEqualToConstant:32].active = YES;
+        UILabel *section = [[UILabel alloc] init];
         NSString *name = DBText(group == 0 ? @"devices.online_count" : group == 1 ? @"devices.connecting_count" : @"devices.offline_count");
-        [section setTitle:[NSString stringWithFormat:name, (unsigned long)hosts.count] forState:UIControlStateNormal];
-        [section setImage:[UIImage systemImageNamed:[_collapsed containsIndex:group] ? @"chevron.down" : @"chevron.up"] forState:UIControlStateNormal];
-        section.tintColor = UIColor.secondaryLabelColor; [section setTitleColor:UIColor.secondaryLabelColor forState:UIControlStateNormal]; section.tag = group;
-        section.titleLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline]; [section addTarget:self action:@selector(collapse:) forControlEvents:UIControlEventTouchUpInside]; [_stack addArrangedSubview:section];
-        section.titleLabel.textAlignment = NSTextAlignmentLeft;
-        if ([_collapsed containsIndex:group]) continue;
+        section.text = [NSString stringWithFormat:name, (unsigned long)hosts.count];
+        section.textColor = UIColor.secondaryLabelColor;
+        section.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
+        section.adjustsFontForContentSizeCategory = YES;
+        [section.heightAnchor constraintGreaterThanOrEqualToConstant:24].active = YES;
+        [_stack addArrangedSubview:section];
         for (NSUInteger i = 0; i < hosts.count; i += columns) {
             UIStackView *row = [[UIStackView alloc] init]; row.axis = UILayoutConstraintAxisHorizontal; row.distribution = UIStackViewDistributionFillEqually; row.spacing = 16;
             for (NSInteger column = 0; column < columns; column++) {
@@ -219,15 +256,11 @@ static UIButtonConfiguration *DBActionConfiguration(void) {
     }
     _scroll.contentOffset = offset;
 }
-- (void)filter:(UIButton *)source {
-    UIAlertController *menu = [UIAlertController alertControllerWithTitle:DBText(@"devices.filter") message:nil preferredStyle:UIAlertControllerStyleActionSheet];
-    [menu addAction:[UIAlertAction actionWithTitle:DBText(@"devices.all") style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) { self->_onlineOnly = NO; self->_signature = nil; [self refresh]; }]];
-    [menu addAction:[UIAlertAction actionWithTitle:DBText(@"devices.online_only") style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) { self->_onlineOnly = YES; self->_signature = nil; [self refresh]; }]];
-    [menu addAction:[UIAlertAction actionWithTitle:DBText(@"devices.add") style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) { [self.owner.hostDelegate addHostClicked]; }]];
-    [menu addAction:[UIAlertAction actionWithTitle:DBText(@"cancel") style:UIAlertActionStyleCancel handler:nil]];
-    menu.popoverPresentationController.sourceView = source; menu.popoverPresentationController.sourceRect = source.bounds; [self presentViewController:menu animated:YES completion:nil];
+- (void)filterSegmentChanged:(UISegmentedControl *)sender {
+    _onlineOnly = sender.selectedSegmentIndex == 1;
+    _signature = nil;
+    [self refresh];
 }
-- (void)collapse:(UIButton *)button { if ([_collapsed containsIndex:button.tag]) [_collapsed removeIndex:button.tag]; else [_collapsed addIndex:button.tag]; _signature = nil; [self refresh]; }
 @end
 
 @interface DBQuickAppsController : UITableViewController
@@ -341,7 +374,7 @@ static UIButtonConfiguration *DBActionConfiguration(void) {
         [_desktop addAction:[UIAction actionWithHandler:^(UIAction *action) { DBDetailHeader *header = weakSelf; if (header && header.owner.openDesktop) header.owner.openDesktop(header->_host, header->_desktop); }] forControlEvents:UIControlEventTouchUpInside];
         _desktop.accessibilityIdentifier = @"device-enter-desktop"; [_card addSubview:_desktop];
         NSMutableArray *buttons = [NSMutableArray array], *lines = [NSMutableArray array];
-        NSArray *icons = @[@"folder.badge.plus", @"display", @"display.2", @"square.grid.2x2"], *titles = @[@"files", @"secondary_display", @"wireless_display", @"more"];
+        NSArray *icons = @[@"folder.badge.plus", @"display.2", @"square.grid.2x2"], *titles = @[@"files", @"wireless_display", @"apps.all"];
         for (NSUInteger i = 0; i < icons.count; i++) {
             UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem]; UIButtonConfiguration *configuration = UIButtonConfiguration.plainButtonConfiguration;
             configuration.image = [UIImage systemImageNamed:icons[i]]; configuration.imagePlacement = NSDirectionalRectEdgeTop; configuration.imagePadding = 5;
@@ -352,11 +385,30 @@ static UIButtonConfiguration *DBActionConfiguration(void) {
             button.accessibilityIdentifier = [@"device-feature-" stringByAppendingString:titles[i]];
             if (i == 0) [button addAction:[UIAction actionWithHandler:^(UIAction *action) { DBDetailHeader *header = weakSelf; if (header && header.owner.openFiles) header.owner.openFiles(header->_host); }] forControlEvents:UIControlEventTouchUpInside];
             else if (i == 1) {
-                button.accessibilityHint = NSLocalizedStringFromTable(@"target.secondary.detail", @"StreamTarget", nil);
-                [button addAction:[UIAction actionWithHandler:^(UIAction *action) { DBDetailHeader *header = weakSelf; if (header && header.owner.openSecondaryDisplay) header.owner.openSecondaryDisplay(header->_host, action.sender); }] forControlEvents:UIControlEventTouchUpInside];
+                [button addAction:[UIAction actionWithHandler:^(UIAction *action) {
+                    DBDetailHeader *header = weakSelf;
+                    if (!header) return;
+                    UIView *source = [action.sender isKindOfClass:UIView.class] ? (UIView *)action.sender : header;
+                    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:DBText(@"wireless_display") message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+                    [sheet addAction:[UIAlertAction actionWithTitle:DBText(@"wireless_display") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+                        if (header.owner.openWirelessDisplay) header.owner.openWirelessDisplay(header->_host, source);
+                    }]];
+                    [sheet addAction:[UIAlertAction actionWithTitle:DBText(@"secondary_display") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+                        if (header.owner.openSecondaryDisplay) header.owner.openSecondaryDisplay(header->_host, source);
+                    }]];
+                    [sheet addAction:[UIAlertAction actionWithTitle:DBText(@"cancel") style:UIAlertActionStyleCancel handler:nil]];
+                    UIView *anchor = (source != nil && source.window != nil) ? source : header.owner.view;
+                    sheet.popoverPresentationController.sourceView = anchor;
+                    sheet.popoverPresentationController.sourceRect = anchor.bounds;
+                    [header.owner presentViewController:sheet animated:YES completion:nil];
+                }] forControlEvents:UIControlEventTouchUpInside];
             }
-            else if (i == 2) [button addAction:[UIAction actionWithHandler:^(UIAction *action) { DBDetailHeader *header = weakSelf; if (header && header.owner.openWirelessDisplay) header.owner.openWirelessDisplay(header->_host, action.sender); }] forControlEvents:UIControlEventTouchUpInside];
-            else [button addAction:[UIAction actionWithHandler:^(UIAction *action) { DBDetailHeader *header = weakSelf; if (header) [header.owner.hostDelegate hostLongClicked:header->_host view:action.sender]; }] forControlEvents:UIControlEventTouchUpInside];
+            else {
+                [button addAction:[UIAction actionWithHandler:^(UIAction *action) {
+                    DBDetailHeader *header = weakSelf;
+                    if (header && header.owner.openAllApps) header.owner.openAllApps(header->_host);
+                }] forControlEvents:UIControlEventTouchUpInside];
+            }
             [buttons addObject:button]; [_card addSubview:button];
             if (i > 0) { UIView *line = [[UIView alloc] init]; line.backgroundColor = UIColor.separatorColor; [lines addObject:line]; [_card addSubview:line]; }
         }
@@ -376,11 +428,13 @@ static UIButtonConfiguration *DBActionConfiguration(void) {
     _desktop.alpha = _desktop.enabled ? 1 : 0.65;
     _features[0].enabled = self.owner.supportsFiles && self.owner.supportsFiles(host);
     _features[1].enabled = host.state == StateOnline && host.pairState == PairStatePaired && host.appList.count > 0;
-    _features[2].enabled = _features[1].enabled;
+    _features[2].enabled = host.state == StateOnline && host.pairState == PairStatePaired && host.appList.count > 0;
     _quickTitle.text = DBText(allApps ? @"apps.all" : @"apps.quick_launch"); [self setNeedsLayout];
 }
 - (void)layoutSubviews {
-    [super layoutSubviews]; CGFloat width = self.bounds.size.width, padding = 18, cardWidth = MAX(0, width - padding * 2), photo = MIN(320, cardWidth * 9 / 16);
+    [super layoutSubviews]; CGFloat width = self.bounds.size.width, padding = width < 380 ? 14 : 18, cardWidth = MAX(0, width - padding * 2), photo = MIN(320, cardWidth * 9 / 16);
+    _name.font = [UIFont systemFontOfSize:width < 380 ? 21 : 26 weight:UIFontWeightBold];
+    _name.adjustsFontSizeToFitWidth = YES; _name.minimumScaleFactor = 0.8;
     _back.frame = CGRectMake(padding - 8, 1, 40, 44); _status.frame = CGRectMake(padding + 36, 10, _status.intrinsicContentSize.width, 25);
     CGFloat nameX = CGRectGetMaxX(_status.frame) + 10, settingsX = width - padding - 44;
     CGFloat nameWidth = MIN([_name sizeThatFits:CGSizeMake(CGFLOAT_MAX, 40)].width + 2, MAX(0, settingsX - nameX - 48));
@@ -551,7 +605,10 @@ UIViewController *DeviceBrowserPreview(BOOL detail, BOOL empty) {
     browser.openSettings = ^(TemporaryHost *host) {
         NSString *name = UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad ? @"iPad" : @"iPhone";
         SettingsViewController *settings = [[UIStoryboard storyboardWithName:name bundle:nil] instantiateViewControllerWithIdentifier:@"settingsFrame"];
-        [weakBrowser.navigationController pushViewController:settings animated:YES];
+        UINavigationController *navigation = [[UINavigationController alloc] initWithRootViewController:settings];
+        navigation.modalPresentationStyle = UIModalPresentationPageSheet;
+        navigation.presentationController.delegate = settings;
+        [weakBrowser presentViewController:navigation animated:YES completion:nil];
     };
     [browser updateHosts:hosts];
     return [[SideLanternNavigationController alloc] initWithRootViewController:browser];

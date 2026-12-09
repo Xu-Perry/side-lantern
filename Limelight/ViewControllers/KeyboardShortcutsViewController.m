@@ -25,7 +25,7 @@ static void PinShortcutView(UIView *view, UIView *parent) {
 }
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.view.backgroundColor = UIColor.blackColor;
+    self.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
     self.view.accessibilityIdentifier = @"shortcut-editor";
     _keyCode = self.shortcut ? self.shortcut.keyCode : 0x41;
     _modifiers = self.shortcut ? self.shortcut.modifiers : KeyboardShortcutControl;
@@ -174,7 +174,7 @@ static void PinShortcutView(UIView *view, UIView *parent) {
     KeyboardShortcutEditorViewController *_editor;
 }
 - (void)viewDidLoad {
-    [super viewDidLoad]; self.view.backgroundColor = UIColor.blackColor;
+    [super viewDidLoad]; self.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
     self.view.accessibilityIdentifier = @"sidebar-shortcuts";
     _store = [[KeyboardShortcutStore alloc] init]; _builtIn = KeyboardShortcut.builtInShortcuts;
     _addButton = [UIButton buttonWithType:UIButtonTypeSystem]; _addButton.translatesAutoresizingMaskIntoConstraints = NO;

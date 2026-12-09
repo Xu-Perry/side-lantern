@@ -4,6 +4,10 @@
 #import "FileTransferPreview.h"
 #import "DeviceBrowserViewController.h"
 #import "SideLanternNavigationController.h"
+#if DEBUG && TARGET_OS_SIMULATOR
+#import "SettingsViewController.h"
+#import "TailscaleViewController.h"
+#endif
 
 @implementation SceneDelegate
 
@@ -17,6 +21,12 @@
     }
 
     self.window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
+    self.window.tintColor = [UIColor colorWithDynamicProvider:^UIColor * _Nonnull(UITraitCollection * _Nonnull traits) {
+        if (traits.userInterfaceStyle == UIUserInterfaceStyleDark) {
+            return [UIColor colorWithRed:155.0 / 255.0 green:213.0 / 255.0 blue:173.0 / 255.0 alpha:1.0]; // #9BD5AD
+        }
+        return [UIColor colorWithRed:32.0 / 255.0 green:98.0 / 255.0 blue:71.0 / 255.0 alpha:1.0]; // #206247
+    }];
     // Existing streaming and orientation code obtains its window from AppDelegate.
     appDelegate.window = self.window;
     NSString *storyboardName = UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad ? @"iPad" : @"iPhone";
@@ -39,6 +49,14 @@
         config.appName = @"SideLantern";
         stream.streamConfig = config;
         self.window.rootViewController = [[SideLanternNavigationController alloc] initWithRootViewController:stream];
+    }
+    if ([NSProcessInfo.processInfo.arguments containsObject:@"--sidelantern-settings-preview"]) {
+        SettingsViewController *settings = [storyboard instantiateViewControllerWithIdentifier:@"settingsFrame"];
+        self.window.rootViewController = [[UINavigationController alloc] initWithRootViewController:settings];
+    }
+    if ([NSProcessInfo.processInfo.arguments containsObject:@"--sidelantern-tailscale-preview"]) {
+        TailscaleViewController *tailscale = [[TailscaleViewController alloc] init];
+        self.window.rootViewController = [[UINavigationController alloc] initWithRootViewController:tailscale];
     }
 #endif
     [self.window makeKeyAndVisible];

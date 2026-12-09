@@ -92,12 +92,15 @@ CGSize resolutionTable[RESOLUTION_TABLE_SIZE];
     if (self.usesFullBounds) safe = UIEdgeInsetsZero;
     CGFloat left = 16 + safe.left;
     CGFloat right = 16 + safe.right;
-    _settingsLeading.constant = left;
-    _settingsTrailing.constant = -right;
-    _settingsWidth.constant = -(left + right);
+    CGFloat availableWidth = MAX(0, self.view.bounds.size.width - left - right);
+    CGFloat targetWidth = self.streaming ? availableWidth : MIN(640.0, availableWidth);
+    CGFloat extra = MAX(0, (availableWidth - targetWidth) / 2.0);
+    _settingsLeading.constant = left + extra;
+    _settingsTrailing.constant = -(right + extra);
+    _settingsWidth.constant = -(left + right + extra * 2.0);
     _settingsTop.constant = 20 + safe.top;
     _settingsBottom.constant = -(20 + safe.bottom);
-    self.scrollView.scrollIndicatorInsets = UIEdgeInsetsMake(safe.top, 0, safe.bottom, 0);
+    self.scrollView.scrollIndicatorInsets = UIEdgeInsetsMake(safe.top, safe.left, safe.bottom, safe.right);
     [self refreshSettingsChoices];
 }
 
@@ -130,21 +133,15 @@ BOOL isCustomResolution(CGSize res) {
     [super viewDidLoad];
 
     self.title = NSLocalizedStringFromTable(@"settings.title", @"StreamTarget", nil);
-    // Extend the page background behind the translucent system bar during
-    // push/pop. Content already accounts for the safe area in its constraints.
-    if (!self.streaming) self.edgesForExtendedLayout = UIRectEdgeAll;
     if (!self.streaming) {
-        UINavigationBarAppearance *appearance = [[UINavigationBarAppearance alloc] init];
-        [appearance configureWithDefaultBackground];
-        self.navigationItem.standardAppearance = appearance;
-        self.navigationItem.scrollEdgeAppearance = appearance;
-        self.navigationItem.compactAppearance = appearance;
-        self.navigationItem.compactScrollEdgeAppearance = appearance;
+        self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone
+                                                                                               target:self
+                                                                                               action:@selector(closeSettings)];
     }
 
-    // Always run settings in dark mode because we want the light fonts
+    // Follow the system Light/Dark appearance so Settings matches the rest of SideLantern.
     if (@available(iOS 13.0, tvOS 13.0, *)) {
-        self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+        self.overrideUserInterfaceStyle = UIUserInterfaceStyleUnspecified;
     }
     
     DataManager* dataMan = [[DataManager alloc] init];
@@ -284,7 +281,8 @@ BOOL isCustomResolution(CGSize res) {
     self.scrollView.alwaysBounceVertical = YES;
     self.scrollView.alwaysBounceHorizontal = NO;
     self.scrollView.directionalLockEnabled = YES;
-    self.view.backgroundColor = UIColor.systemBackgroundColor;
+    self.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
+    self.scrollView.backgroundColor = UIColor.systemGroupedBackgroundColor;
     NSArray<UIView *> *legacyViews = [[_originalSettingsY.keyEnumerator allObjects] sortedArrayUsingComparator:^NSComparisonResult(UIView *a, UIView *b) {
         return [[self->_originalSettingsY objectForKey:a] compare:[self->_originalSettingsY objectForKey:b]];
     }];
@@ -381,15 +379,23 @@ BOOL isCustomResolution(CGSize res) {
             continue;
         }
         if (view == self.resolutionDisplayView) {
+            self.resolutionDisplayView.backgroundColor = UIColor.clearColor;
             if (!self.streaming) [_allSettingRows.lastObject addArrangedSubview:view];
             continue;
         }
         UIControl *source = [view isKindOfClass:UIControl.class] ? (UIControl *)view : nil;
         if (source == nil) continue;
+        // Hide legacy GeForce Experience SOPS and niche Citrix X1 mouse toggles from the UI.
+        if (source == self.optimizeSettingsSelector || source == self.btMouseSelector) {
+            pendingLabel = nil;
+            continue;
+        }
         UIView *presented = view;
         NSString *identifier;
         if ([view isKindOfClass:UISegmentedControl.class]) {
             UISegmentedControl *control = (UISegmentedControl *)view;
+            control.selectedSegmentTintColor = nil;
+            control.tintColor = nil;
             for (NSUInteger index = 0; index < control.numberOfSegments; index++) {
                 NSString *oldTitle = [control titleForSegmentAtIndex:index];
                 NSString *key = segmentTitles[oldTitle];
@@ -409,6 +415,15 @@ BOOL isCustomResolution(CGSize res) {
             presented = choice;
         }
         else if (source == self.bitrateSlider) {
+            UIColor *pineAccent = [UIColor colorWithDynamicProvider:^UIColor * _Nonnull(UITraitCollection * _Nonnull traits) {
+                if (traits.userInterfaceStyle == UIUserInterfaceStyleDark) {
+                    return [UIColor colorWithRed:155.0 / 255.0 green:213.0 / 255.0 blue:173.0 / 255.0 alpha:1.0];
+                }
+                return [UIColor colorWithRed:32.0 / 255.0 green:98.0 / 255.0 blue:71.0 / 255.0 alpha:1.0];
+            }];
+            self.bitrateSlider.tintColor = pineAccent;
+            self.bitrateSlider.minimumTrackTintColor = pineAccent;
+            self.bitrateSlider.thumbTintColor = nil;
             identifier = @"setting-bitrate";
             source.accessibilityIdentifier = identifier;
         }
@@ -445,7 +460,86 @@ BOOL isCustomResolution(CGSize res) {
         [_settingRows removeArrangedSubview:row];
         [row removeFromSuperview];
     }
-    for (UIView *row in visible) [_settingRows addArrangedSubview:row];
+    if (self.streaming) {
+        if (visible.count > 0) {
+            UIView *card = [[UIView alloc] init];
+            card.backgroundColor = UIColor.secondarySystemGroupedBackgroundColor;
+            card.layer.cornerRadius = 14;
+            card.clipsToBounds = YES;
+            UIStackView *cardStack = [[UIStackView alloc] init];
+            cardStack.translatesAutoresizingMaskIntoConstraints = NO;
+            cardStack.axis = UILayoutConstraintAxisVertical;
+            cardStack.spacing = 18;
+            for (UIView *row in visible) [cardStack addArrangedSubview:row];
+            [card addSubview:cardStack];
+            [NSLayoutConstraint activateConstraints:@[
+                [cardStack.topAnchor constraintEqualToAnchor:card.topAnchor constant:16],
+                [cardStack.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-16],
+                [cardStack.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:14],
+                [cardStack.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-14],
+            ]];
+            [_settingRows addArrangedSubview:card];
+        }
+    } else {
+        NSArray<NSString *> *sectionKeys = @[
+            @"settings.section.video",
+            @"settings.section.audio",
+            @"settings.section.input",
+            @"settings.section.advanced"
+        ];
+        NSMutableArray<NSMutableArray<UIStackView *> *> *buckets = [NSMutableArray arrayWithCapacity:4];
+        for (NSUInteger i = 0; i < 4; i++) [buckets addObject:[NSMutableArray array]];
+        for (UIStackView *row in visible) {
+            UIControl *control = [_rowControls objectForKey:row];
+            if (control == self.resolutionSelector || control == self.framerateSelector ||
+                control == self.bitrateSlider || control == self.codecSelector || control == self.hdrSelector) {
+                [buckets[0] addObject:row];
+            } else if (control == self.audioOnPCSelector) {
+                [buckets[1] addObject:row];
+            } else if (control == self.touchModeSelector || control == self.onscreenControlSelector ||
+                       control == self.multiControllerSelector || control == self.swapABXYButtonsSelector) {
+                [buckets[2] addObject:row];
+            } else {
+                [buckets[3] addObject:row];
+            }
+        }
+        for (NSUInteger i = 0; i < buckets.count; i++) {
+            NSArray<UIStackView *> *items = buckets[i];
+            if (items.count == 0) continue;
+            UIStackView *sectionStack = [[UIStackView alloc] init];
+            sectionStack.axis = UILayoutConstraintAxisVertical;
+            sectionStack.spacing = 8;
+
+            UILabel *header = [[UILabel alloc] init];
+            header.text = NSLocalizedStringFromTable(sectionKeys[i], @"StreamTarget", nil);
+            header.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
+            header.textColor = UIColor.secondaryLabelColor;
+            header.adjustsFontForContentSizeCategory = YES;
+            [sectionStack addArrangedSubview:header];
+
+            UIView *card = [[UIView alloc] init];
+            card.backgroundColor = UIColor.secondarySystemGroupedBackgroundColor;
+            card.layer.cornerRadius = 14;
+            card.clipsToBounds = YES;
+
+            UIStackView *cardStack = [[UIStackView alloc] init];
+            cardStack.translatesAutoresizingMaskIntoConstraints = NO;
+            cardStack.axis = UILayoutConstraintAxisVertical;
+            cardStack.spacing = 18;
+            for (UIStackView *row in items) {
+                [cardStack addArrangedSubview:row];
+            }
+            [card addSubview:cardStack];
+            [NSLayoutConstraint activateConstraints:@[
+                [cardStack.topAnchor constraintEqualToAnchor:card.topAnchor constant:16],
+                [cardStack.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-16],
+                [cardStack.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:14],
+                [cardStack.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-14],
+            ]];
+            [sectionStack addArrangedSubview:card];
+            [_settingRows addArrangedSubview:sectionStack];
+        }
+    }
     _visibleSettingRows = [visible copy];
 }
 
@@ -730,7 +824,7 @@ BOOL isCustomResolution(CGSize res) {
         [self settingValueChanged:self.resolutionSelector];
         if (self.streaming && self->_manualVideoAvailable) return;
         
-        UIAlertController *alertController = [UIAlertController alertControllerWithTitle:@"Custom Resolution Selected" message: @"Custom resolutions are not officially supported by GeForce Experience, so it will not set your host display resolution. You will need to set it manually while in game.\n\nResolutions that are not supported by your client or host PC may cause streaming errors." preferredStyle:UIAlertControllerStyleAlert];
+        UIAlertController *alertController = [UIAlertController alertControllerWithTitle:NSLocalizedStringFromTable(@"settings.custom_res.title", @"StreamTarget", nil) message:NSLocalizedStringFromTable(@"settings.custom_res.message", @"StreamTarget", nil) preferredStyle:UIAlertControllerStyleAlert];
         [alertController addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
         [self presentViewController:alertController animated:YES completion:nil];
     }]];
@@ -764,7 +858,7 @@ BOOL isCustomResolution(CGSize res) {
     summary.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
     summary.adjustsFontForContentSizeCategory = YES;
     summary.numberOfLines = 0;
-    summary.textColor = [UIColor colorWithWhite:0.78 alpha:1];
+    summary.textColor = UIColor.secondaryLabelColor;
     [self.resolutionDisplayView addSubview:summary];
     [NSLayoutConstraint activateConstraints:@[
         [summary.leadingAnchor constraintEqualToAnchor:self.resolutionDisplayView.leadingAnchor constant:12],

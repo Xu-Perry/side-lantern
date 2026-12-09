@@ -20,7 +20,6 @@
 		9819CC14254F107A008A7C8E /* RelativeTouchHandler.m in Sources */ = {isa = PBXBuildFile; fileRef = 9819CC13254F107A008A7C8E /* RelativeTouchHandler.m */; };
 		9819CC1D254F1730008A7C8E /* RelativeTouchHandler.m in Sources */ = {isa = PBXBuildFile; fileRef = 9819CC13254F107A008A7C8E /* RelativeTouchHandler.m */; };
 		9819CC22254F180F008A7C8E /* AbsoluteTouchHandler.m in Sources */ = {isa = PBXBuildFile; fileRef = 9819CC21254F180F008A7C8E /* AbsoluteTouchHandler.m */; };
-		AA11CC032026120400000001 /* NativeTouchHandler.m in Sources */ = {isa = PBXBuildFile; fileRef = AA11CC022026120400000001 /* NativeTouchHandler.m */; };
 		9827E7A32514366900F25707 /* HapticContext.m in Sources */ = {isa = PBXBuildFile; fileRef = 9827E7A22514366900F25707 /* HapticContext.m */; };
 		9827E7A42514366900F25707 /* HapticContext.m in Sources */ = {isa = PBXBuildFile; fileRef = 9827E7A22514366900F25707 /* HapticContext.m */; };
 		9832D1361BBCD5C50036EF48 /* TemporaryApp.m in Sources */ = {isa = PBXBuildFile; fileRef = 9832D1351BBCD5C50036EF48 /* TemporaryApp.m */; };
@@ -48,6 +47,7 @@
 		98CFB82F1CAD481B0048EF74 /* libmoonlight-common.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 98AB2E841CAD46840089BB98 /* libmoonlight-common.a */; };
 		98D5856D1C0EA79600F6CC00 /* TemporaryHost.m in Sources */ = {isa = PBXBuildFile; fileRef = 98D5856C1C0EA79600F6CC00 /* TemporaryHost.m */; };
 		98D585701C0ED0E800F6CC00 /* TemporarySettings.m in Sources */ = {isa = PBXBuildFile; fileRef = 98D5856F1C0ED0E800F6CC00 /* TemporarySettings.m */; };
+		AA11CC032026120400000001 /* NativeTouchHandler.m in Sources */ = {isa = PBXBuildFile; fileRef = AA11CC022026120400000001 /* NativeTouchHandler.m */; };
 		AABB00012026112000000003 /* StreamTargetPreferences.m in Sources */ = {isa = PBXBuildFile; fileRef = AABB00012026112000000002 /* StreamTargetPreferences.m */; };
 		AABB00012026112000000006 /* StreamTargetSettingsView.m in Sources */ = {isa = PBXBuildFile; fileRef = AABB00012026112000000005 /* StreamTargetSettingsView.m */; };
 		AABB0001202611200000000A /* StreamTarget.strings in Resources */ = {isa = PBXBuildFile; fileRef = AABB00012026112000000009 /* StreamTarget.strings */; };
@@ -69,6 +69,14 @@
 		AABB00132026112100000003 /* KeyboardShortcutBar.m in Sources */ = {isa = PBXBuildFile; fileRef = AABB00132026112100000002 /* KeyboardShortcutBar.m */; };
 		AABB00142026112100000003 /* KeyboardShortcutsViewController.m in Sources */ = {isa = PBXBuildFile; fileRef = AABB00142026112100000002 /* KeyboardShortcutsViewController.m */; };
 		AABB0015202611210000000A /* KeyboardShortcuts.strings in Resources */ = {isa = PBXBuildFile; fileRef = AABB00152026112100000009 /* KeyboardShortcuts.strings */; };
+		AABB00162026120800000003 /* LockScreenProtocol.m in Sources */ = {isa = PBXBuildFile; fileRef = AABB00162026120800000002 /* LockScreenProtocol.m */; };
+		AABB00162026120800000004 /* LockScreenProtocol.m in Sources */ = {isa = PBXBuildFile; fileRef = AABB00162026120800000002 /* LockScreenProtocol.m */; };
+		AABB00162026120800000007 /* LockScreenClient.m in Sources */ = {isa = PBXBuildFile; fileRef = AABB00162026120800000006 /* LockScreenClient.m */; };
+		AABB00162026120800000008 /* LockScreenClient.m in Sources */ = {isa = PBXBuildFile; fileRef = AABB00162026120800000006 /* LockScreenClient.m */; };
+		AABB00172026120800000003 /* TailscaleState.m in Sources */ = {isa = PBXBuildFile; fileRef = AABB00172026120800000002 /* TailscaleState.m */; };
+		AABB00172026120800000006 /* TailscaleManager.m in Sources */ = {isa = PBXBuildFile; fileRef = AABB00172026120800000005 /* TailscaleManager.m */; };
+		AABB00172026120800000009 /* TailscaleViewController.m in Sources */ = {isa = PBXBuildFile; fileRef = AABB00172026120800000008 /* TailscaleViewController.m */; };
+		AABB0017202612080000000B /* TsnetMobile.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = AABB0017202612080000000A /* TsnetMobile.xcframework */; };
 		BA4CEEC8850892FE3C4B7D75 /* FileTransferManager.m in Sources */ = {isa = PBXBuildFile; fileRef = 808D4E48CAD045040D174CC3 /* FileTransferManager.m */; };
 		DC1F5A07206436B20037755F /* ConnectionHelper.m in Sources */ = {isa = PBXBuildFile; fileRef = DC1F5A06206436B20037755F /* ConnectionHelper.m */; };
 		DF738CE1A94B68D90FDE4563 /* DeviceBrowserViewController.m in Sources */ = {isa = PBXBuildFile; fileRef = 8D3F41CFB6A1B678B2D5DACA /* DeviceBrowserViewController.m */; };
@@ -224,8 +232,6 @@
 		9819CC13254F107A008A7C8E /* RelativeTouchHandler.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = RelativeTouchHandler.m; sourceTree = "<group>"; };
 		9819CC20254F180F008A7C8E /* AbsoluteTouchHandler.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = AbsoluteTouchHandler.h; sourceTree = "<group>"; };
 		9819CC21254F180F008A7C8E /* AbsoluteTouchHandler.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = AbsoluteTouchHandler.m; sourceTree = "<group>"; };
-		AA11CC012026120400000001 /* NativeTouchHandler.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = NativeTouchHandler.h; sourceTree = "<group>"; };
-		AA11CC022026120400000001 /* NativeTouchHandler.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = NativeTouchHandler.m; sourceTree = "<group>"; };
 		9819CC25254F2734008A7C8E /* Moonlight v1.6.xcdatamodel */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcdatamodel; path = "Moonlight v1.6.xcdatamodel"; sourceTree = "<group>"; };
 		9827E7A22514366900F25707 /* HapticContext.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = HapticContext.m; sourceTree = "<group>"; };
 		9827E7A7251436EA00F25707 /* HapticContext.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = HapticContext.h; sourceTree = "<group>"; };
@@ -258,6 +264,8 @@
 		98D5856E1C0ED0E800F6CC00 /* TemporarySettings.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; name = TemporarySettings.h; path = Database/TemporarySettings.h; sourceTree = "<group>"; };
 		98D5856F1C0ED0E800F6CC00 /* TemporarySettings.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; name = TemporarySettings.m; path = Database/TemporarySettings.m; sourceTree = "<group>"; };
 		9B66C6D0D77B18CCC31939E8 /* FileTransferPreview.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = FileTransferPreview.m; path = Files/FileTransferPreview.m; sourceTree = "<group>"; };
+		AA11CC012026120400000001 /* NativeTouchHandler.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = NativeTouchHandler.h; sourceTree = "<group>"; };
+		AA11CC022026120400000001 /* NativeTouchHandler.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = NativeTouchHandler.m; sourceTree = "<group>"; };
 		AABB00012026112000000001 /* StreamTargetPreferences.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = StreamTargetPreferences.h; path = Database/StreamTargetPreferences.h; sourceTree = "<group>"; };
 		AABB00012026112000000002 /* StreamTargetPreferences.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = StreamTargetPreferences.m; path = Database/StreamTargetPreferences.m; sourceTree = "<group>"; };
 		AABB00012026112000000004 /* StreamTargetSettingsView.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = StreamTargetSettingsView.h; sourceTree = "<group>"; };
@@ -292,6 +300,17 @@
 		AABB00142026112100000002 /* KeyboardShortcutsViewController.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = KeyboardShortcutsViewController.m; sourceTree = "<group>"; };
 		AABB00152026112100000007 /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/KeyboardShortcuts.strings; sourceTree = "<group>"; };
 		AABB00152026112100000008 /* zh-Hans */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "zh-Hans.lproj/KeyboardShortcuts.strings"; sourceTree = "<group>"; };
+		AABB00162026120800000001 /* LockScreenProtocol.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = LockScreenProtocol.h; sourceTree = "<group>"; };
+		AABB00162026120800000002 /* LockScreenProtocol.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = LockScreenProtocol.m; sourceTree = "<group>"; };
+		AABB00162026120800000005 /* LockScreenClient.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = LockScreenClient.h; sourceTree = "<group>"; };
+		AABB00162026120800000006 /* LockScreenClient.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = LockScreenClient.m; sourceTree = "<group>"; };
+		AABB00172026120800000001 /* TailscaleState.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = TailscaleState.h; sourceTree = "<group>"; };
+		AABB00172026120800000002 /* TailscaleState.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = TailscaleState.m; sourceTree = "<group>"; };
+		AABB00172026120800000004 /* TailscaleManager.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = TailscaleManager.h; sourceTree = "<group>"; };
+		AABB00172026120800000005 /* TailscaleManager.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = TailscaleManager.m; sourceTree = "<group>"; };
+		AABB00172026120800000007 /* TailscaleViewController.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = TailscaleViewController.h; sourceTree = "<group>"; };
+		AABB00172026120800000008 /* TailscaleViewController.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = TailscaleViewController.m; sourceTree = "<group>"; };
+		AABB0017202612080000000A /* TsnetMobile.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = TsnetMobile.xcframework; path = Frameworks/TsnetMobile.xcframework; sourceTree = "<group>"; };
 		CC432DA58B6CA386C4081E0B /* RemoteFilesViewController.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = RemoteFilesViewController.m; path = ViewControllers/RemoteFilesViewController.m; sourceTree = "<group>"; };
 		D4746EEA1CBC740C006FB401 /* Moonlight-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = "Moonlight-Bridging-Header.h"; path = "Input/Moonlight-Bridging-Header.h"; sourceTree = "<group>"; };
 		D757BF8AFCB4D07230333F8E /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/Devices.strings; sourceTree = "<group>"; };
@@ -438,6 +457,7 @@
 				FB290CF819B2C406004C83CF /* CoreData.framework in Frameworks */,
 				98181BED2791281100E43572 /* CoreMotion.framework in Frameworks */,
 				F74BEF9C2C1A705600224667 /* OpenSSL in Frameworks */,
+				AABB0017202612080000000B /* TsnetMobile.xcframework in Frameworks */,
 				98882A072AF60F7200C5A11C /* libavformat.a in Frameworks */,
 				FB290CF619B2C406004C83CF /* UIKit.framework in Frameworks */,
 				FB290CF219B2C406004C83CF /* Foundation.framework in Frameworks */,
@@ -540,6 +560,7 @@
 				FB4679001A57048000377732 /* CoreFoundation.framework */,
 				FB89468F19F6AFB800339C8A /* libs */,
 				FB290CF119B2C406004C83CF /* Foundation.framework */,
+				AABB0017202612080000000A /* TsnetMobile.xcframework */,
 				FB290CF319B2C406004C83CF /* CoreGraphics.framework */,
 				FB290CF519B2C406004C83CF /* UIKit.framework */,
 				FB290CF719B2C406004C83CF /* CoreData.framework */,
@@ -694,6 +715,8 @@
 				AABB00112026112100000002 /* SideLanternNavigationController.m */,
 				DF366E04097787C62D04990E /* DeviceBrowserViewController.h */,
 				8D3F41CFB6A1B678B2D5DACA /* DeviceBrowserViewController.m */,
+				AABB00172026120800000007 /* TailscaleViewController.h */,
+				AABB00172026120800000008 /* TailscaleViewController.m */,
 				FBD3495119FF36FB002D2A60 /* SWRevealViewController.h */,
 				FBD3495219FF36FB002D2A60 /* SWRevealViewController.m */,
 				FB89462419F646E200339C8A /* MainFrameViewController.h */,
@@ -771,6 +794,14 @@
 				AABB0001202611200000000C /* StreamModesResponse.m */,
 				AABB00082026112000000001 /* ManualVideoSettings.h */,
 				AABB00082026112000000002 /* ManualVideoSettings.m */,
+				AABB00162026120800000001 /* LockScreenProtocol.h */,
+				AABB00162026120800000002 /* LockScreenProtocol.m */,
+				AABB00162026120800000005 /* LockScreenClient.h */,
+				AABB00162026120800000006 /* LockScreenClient.m */,
+				AABB00172026120800000001 /* TailscaleState.h */,
+				AABB00172026120800000002 /* TailscaleState.m */,
+				AABB00172026120800000004 /* TailscaleManager.h */,
+				AABB00172026120800000005 /* TailscaleManager.m */,
 				FB89460F19F646E200339C8A /* HttpManager.h */,
 				FB89461019F646E200339C8A /* HttpManager.m */,
 				FB9AFD351A7E02DB00872C98 /* HttpRequest.h */,
@@ -856,6 +887,7 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = FB290D2019B2C406004C83CF /* Build configuration list for PBXNativeTarget "Moonlight" */;
 			buildPhases = (
+				AABB00172026120900000001 /* Fetch TsnetMobile.xcframework */,
 				FB290CEA19B2C406004C83CF /* Sources */,
 				FB290CEB19B2C406004C83CF /* Frameworks */,
 				FB290CEC19B2C406004C83CF /* Resources */,
@@ -976,6 +1008,28 @@
 		};
 /* End PBXResourcesBuildPhase section */
 
+/* Begin PBXShellScriptBuildPhase section */
+		AABB00172026120900000001 /* Fetch TsnetMobile.xcframework */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Fetch TsnetMobile.xcframework";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "\"${SRCROOT}/scripts/fetch-tsnet-mobile.sh\"\n";
+		};
+/* End PBXShellScriptBuildPhase section */
+
 /* Begin PBXSourcesBuildPhase section */
 		FB1A674F2132419700507771 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
@@ -983,6 +1037,8 @@
 			files = (
 				AABB0001202611200000000E /* StreamModesResponse.m in Sources */,
 				AABB00082026112000000004 /* ManualVideoSettings.m in Sources */,
+				AABB00162026120800000004 /* LockScreenProtocol.m in Sources */,
+				AABB00162026120800000008 /* LockScreenClient.m in Sources */,
 				AABB0001202611200000000F /* StreamTargetPreferences.m in Sources */,
 				9827E7A42514366900F25707 /* HapticContext.m in Sources */,
 				9897B6A62212732C00966419 /* Controller.m in Sources */,
@@ -1053,6 +1109,11 @@
 				AABB00062026112000000003 /* StreamSettingsContainerViewController.m in Sources */,
 				AABB00072026112000000003 /* StreamWorkspaceViewController.m in Sources */,
 				AABB00082026112000000003 /* ManualVideoSettings.m in Sources */,
+				AABB00162026120800000003 /* LockScreenProtocol.m in Sources */,
+				AABB00162026120800000007 /* LockScreenClient.m in Sources */,
+				AABB00172026120800000003 /* TailscaleState.m in Sources */,
+				AABB00172026120800000006 /* TailscaleManager.m in Sources */,
+				AABB00172026120800000009 /* TailscaleViewController.m in Sources */,
 				AABB00092026112000000003 /* ManualVideoController.m in Sources */,
 				AABB00032026112000000003 /* SettingsChoiceView.m in Sources */,
 				AABB00022026112000000003 /* SceneDelegate.m in Sources */,

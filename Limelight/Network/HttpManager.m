@@ -12,6 +12,9 @@
 #import "CryptoManager.h"
 #import "TemporaryApp.h"
 #import "ServerInfoResponse.h"
+#if !TARGET_OS_TV
+#import "TailscaleManager.h"
+#endif
 
 #include <libxml2/libxml/xmlreader.h>
 #include <string.h>
@@ -20,6 +23,7 @@
 
 #define SHORT_TIMEOUT_SEC 2
 #define NORMAL_TIMEOUT_SEC 5
+#define DERP_PROXY_TIMEOUT_SEC 12
 #define LONG_TIMEOUT_SEC 60
 #define EXTRA_LONG_TIMEOUT_SEC 180
 
@@ -192,7 +196,13 @@
 - (NSURLRequest*) createRequestFromString:(NSString*) urlString timeout:(int)timeout {
     NSURL* url = [[NSURL alloc] initWithString:urlString];
     NSMutableURLRequest* request = [NSMutableURLRequest requestWithURL:url];
-    [request setTimeoutInterval:timeout];
+    int effectiveTimeout = timeout;
+#if !TARGET_OS_TV
+    if ([TailscaleManager.sharedManager isProxiedLoopbackAddress:_urlSafeHostName] && effectiveTimeout < DERP_PROXY_TIMEOUT_SEC) {
+        effectiveTimeout = DERP_PROXY_TIMEOUT_SEC;
+    }
+#endif
+    [request setTimeoutInterval:effectiveTimeout];
     return request;
 }
 
@@ -264,10 +274,25 @@
     return [NSURLSession sessionWithConfiguration:configuration delegate:self delegateQueue:nil];
 }
 
+- (NSURL *)lockScreenBaseURL {
+    if (!_serverCert || ![self ensureHttpsUrlPopulated:YES]) return nil;
+    return [NSURL URLWithString:_baseHTTPSURL];
+}
+
+- (NSURLSession *)newLockScreenSession {
+    NSURLSessionConfiguration *configuration = NSURLSessionConfiguration.ephemeralSessionConfiguration;
+    configuration.URLCache = nil;
+    configuration.requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
+    configuration.timeoutIntervalForRequest = 15;
+    return [NSURLSession sessionWithConfiguration:configuration delegate:self delegateQueue:nil];
+}
+
 - (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task willPerformHTTPRedirection:(NSHTTPURLResponse *)response
     newRequest:(NSURLRequest *)request completionHandler:(void (^)(NSURLRequest *))completionHandler {
-    // File payloads stay on the paired endpoint, including redirects to HTTP.
-    completionHandler([task.originalRequest.URL.path hasPrefix:@"/sidelantern/v1/files"] ? nil : request);
+    // Keep paired SideLantern API payloads (files, lock-screen credentials) on the paired HTTPS endpoint.
+    NSString *path = task.originalRequest.URL.path;
+    BOOL blockRedirect = [path hasPrefix:@"/sidelantern/v1/files"] || [path hasPrefix:@"/sidelantern/v1/lock-screen"];
+    completionHandler(blockRedirect ? nil : request);
 }
 
 - (NSURLRequest *)newManualVideoRequestForSession:(NSString *)sessionIdentifier settings:(ManualVideoSettings *)settings {

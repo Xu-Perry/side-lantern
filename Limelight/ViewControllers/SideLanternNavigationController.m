@@ -14,7 +14,7 @@
 
     // Settings use a dark appearance. Keep the shared bar stable while each
     // content controller continues to choose its own interface style.
-    self.navigationBar.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    self.navigationBar.overrideUserInterfaceStyle = UIUserInterfaceStyleUnspecified;
     self.navigationBar.translucent = YES;
     self.navigationBar.backgroundColor = nil;
     self.navigationBar.barTintColor = nil;
@@ -48,6 +48,10 @@
     if (self.navigationBarHidden != hidden) {
         [self setNavigationBarHidden:hidden animated:NO];
     }
+}
+
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations {
+    return self.topViewController ? [self.topViewController supportedInterfaceOrientations] : [super supportedInterfaceOrientations];
 }
 
 @end

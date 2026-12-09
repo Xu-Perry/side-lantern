@@ -10,6 +10,8 @@
 @property (nonatomic, copy) void (^openSecondaryDisplay)(TemporaryHost *host, UIView *source);
 @property (nonatomic, copy) void (^openWirelessDisplay)(TemporaryHost *host, UIView *source);
 @property (nonatomic, copy) void (^openFiles)(TemporaryHost *host);
+@property (nonatomic, copy) void (^openAllApps)(TemporaryHost *host);
+@property (nonatomic, copy) void (^openRemoteAccess)(void);
 @property (nonatomic, copy) BOOL (^supportsFiles)(TemporaryHost *host);
 @property (nonatomic, copy) void (^backToHosts)(void);
 @property (nonatomic, copy) void (^didManageApps)(void);

@@ -26,6 +26,7 @@
 #import "TemporaryApp.h"
 #import "IdManager.h"
 #import "ConnectionHelper.h"
+#import "LockScreenClient.h"
 
 #if !TARGET_OS_TV
 #import "StreamModesResponse.h"
@@ -34,6 +35,8 @@
 #import "FileTransferClient.h"
 #import "FileTransferManager.h"
 #import "DeviceBrowserViewController.h"
+#import "TailscaleManager.h"
+#import "TailscaleViewController.h"
 #else
 #import <sys/utsname.h>
 #endif
@@ -51,6 +54,8 @@
     DiscoveryManager* _discMan;
     AppAssetManager* _appManager;
     StreamConfiguration* _streamConfig;
+    LockScreenClient* _lockScreenClient;
+    BOOL _lockScreenCheckInFlight;
     UIAlertController* _pairAlert;
     __weak UIAlertController *_appActionMenu;
     LoadingFrameViewController* _loadingFrame;
@@ -72,10 +77,10 @@ static NSMutableSet* hostList;
     // Needs to be synchronous to ensure the alert is shown before any potential
     // failure callback could be invoked.
     dispatch_sync(dispatch_get_main_queue(), ^{
-        self->_pairAlert = [UIAlertController alertControllerWithTitle:@"Pairing"
-                                                               message:[NSString stringWithFormat:@"Enter the following PIN on the host machine: %@\n\nIf your host PC is running Sunshine, navigate to the Sunshine web UI to enter the PIN.", PIN]
+        self->_pairAlert = [UIAlertController alertControllerWithTitle:NSLocalizedStringFromTable(@"pairing.title", @"Devices", nil)
+                                                               message:[NSString stringWithFormat:NSLocalizedStringFromTable(@"pairing.pin_message", @"Devices", nil), PIN]
                                                         preferredStyle:UIAlertControllerStyleAlert];
-        [self->_pairAlert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleDestructive handler:^(UIAlertAction* action) {
+        [self->_pairAlert addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"cancel", @"Devices", nil) style:UIAlertActionStyleDestructive handler:^(UIAlertAction* action) {
             self->_pairAlert = nil;
             [self->_discMan startDiscovery];
             [self hideLoadingFrame: ^{
@@ -87,11 +92,10 @@ static NSMutableSet* hostList;
 }
 
 - (void)displayPairingFailureDialog:(NSString *)message {
-    UIAlertController* failedDialog = [UIAlertController alertControllerWithTitle:@"Pairing Failed"
+    UIAlertController* failedDialog = [UIAlertController alertControllerWithTitle:NSLocalizedStringFromTable(@"pairing.failed_title", @"Devices", nil)
                                                                           message:message
                                                                    preferredStyle:UIAlertControllerStyleAlert];
-    [Utils addHelpOptionToDialog:failedDialog];
-    [failedDialog addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+    [failedDialog addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"done", @"Devices", nil) style:UIAlertActionStyleDefault handler:nil]];
     
     [_discMan startDiscovery];
     
@@ -145,9 +149,20 @@ static NSMutableSet* hostList;
 }
 
 - (void)openStreamSettingsForHost:(TemporaryHost *)host {
-    if (self.navigationController.topViewController != self) return;
+    UIViewController *presenter = [self activeViewController];
+    if (presenter == nil || presenter.presentedViewController != nil) return;
     SettingsViewController *settings = [self.storyboard instantiateViewControllerWithIdentifier:@"settingsFrame"];
-    [self.navigationController pushViewController:settings animated:YES];
+    UINavigationController *navigation = [[UINavigationController alloc] initWithRootViewController:settings];
+    navigation.modalPresentationStyle = UIModalPresentationPageSheet;
+    if (@available(iOS 15.0, *)) {
+        UISheetPresentationController *sheet = navigation.sheetPresentationController;
+        if (sheet != nil) {
+            sheet.detents = @[UISheetPresentationControllerDetent.largeDetent];
+            sheet.prefersGrabberVisible = YES;
+        }
+    }
+    navigation.presentationController.delegate = settings;
+    [presenter presentViewController:navigation animated:YES completion:nil];
 }
 
 - (void)openFileTransfersForHost:(TemporaryHost *)host {
@@ -155,6 +170,100 @@ static NSMutableSet* hostList;
     UINavigationController *navigation = [[UINavigationController alloc] initWithRootViewController:files];
     navigation.modalPresentationStyle = UIModalPresentationFullScreen;
     [[self activeViewController] presentViewController:navigation animated:YES completion:nil];
+}
+
+- (void)openRemoteAccess {
+    TailscaleViewController *controller = [[TailscaleViewController alloc] init];
+    __weak typeof(self) weakSelf = self;
+    controller.onSelectPeer = ^(TailscalePeer *peer, NSString *loopbackAddress) {
+        [weakSelf connectToTailscalePeer:peer loopbackAddress:loopbackAddress];
+    };
+    UINavigationController *navigation = [[UINavigationController alloc] initWithRootViewController:controller];
+    [[self activeViewController] presentViewController:navigation animated:YES completion:nil];
+}
+
+- (void)connectToTailscalePeer:(TailscalePeer *)peer loopbackAddress:(NSString *)loopbackAddress {
+    [self showLoadingFrame:^{
+        dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), ^{
+            HttpManager *http = [[HttpManager alloc] initWithAddress:loopbackAddress httpsPort:0 serverCert:nil];
+            ServerInfoResponse *serverInfo = [[ServerInfoResponse alloc] init];
+            [http executeRequestSynchronously:[HttpRequest requestForResponse:serverInfo
+                                                               withUrlRequest:[http newHttpServerInfoRequest:false]]];
+            if (![serverInfo isStatusOk]) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    [self hideLoadingFrame:^{
+                        UIAlertController *alert = [UIAlertController alertControllerWithTitle:NSLocalizedStringFromTable(@"tailscale.title", @"Devices", nil)
+                                                                                       message:NSLocalizedStringFromTable(@"tailscale.connect_failed", @"Devices", nil)
+                                                                                preferredStyle:UIAlertControllerStyleAlert];
+                        [alert addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"done", @"Devices", nil) style:UIAlertActionStyleDefault handler:nil]];
+                        [[self activeViewController] presentViewController:alert animated:YES completion:nil];
+                    }];
+                });
+                return;
+            }
+
+            NSString *uuid = [[serverInfo getStringTag:TAG_UNIQUE_ID] trim];
+            TemporaryHost *targetHost = nil;
+            @synchronized(hostList) {
+                for (TemporaryHost *candidate in hostList) {
+                    if (uuid.length > 0 && [candidate.uuid isEqualToString:uuid]) {
+                        targetHost = candidate;
+                        break;
+                    }
+                }
+            }
+
+            if (targetHost != nil) {
+                // Keep persisted LAN/WAN addresses intact; route this session through the active loopback proxy.
+                NSString *savedAddress = targetHost.address;
+                NSString *savedLocal = targetHost.localAddress;
+                NSString *savedExternal = targetHost.externalAddress;
+                targetHost.activeAddress = loopbackAddress;
+                [serverInfo populateHost:targetHost];
+                if (savedAddress.length > 0) targetHost.address = savedAddress;
+                if (savedLocal.length > 0) targetHost.localAddress = savedLocal;
+                if (savedExternal.length > 0) targetHost.externalAddress = savedExternal;
+                if (targetHost.serverCert != nil) {
+                    HttpManager *httpsMan = [[HttpManager alloc] initWithAddress:loopbackAddress httpsPort:targetHost.httpsPort serverCert:targetHost.serverCert];
+                    ServerInfoResponse *httpsInfo = [[ServerInfoResponse alloc] init];
+                    [httpsMan executeRequestSynchronously:[HttpRequest requestForResponse:httpsInfo
+                                                                           withUrlRequest:[httpsMan newServerInfoRequest:false]]];
+                    if ([httpsInfo isStatusOk]) {
+                        [httpsInfo populateHost:targetHost];
+                        if (savedAddress.length > 0) targetHost.address = savedAddress;
+                        if (savedLocal.length > 0) targetHost.localAddress = savedLocal;
+                        if (savedExternal.length > 0) targetHost.externalAddress = savedExternal;
+                    }
+                }
+                targetHost.activeAddress = loopbackAddress;
+                targetHost.state = StateOnline;
+            } else {
+                targetHost = [[TemporaryHost alloc] init];
+                targetHost.activeAddress = loopbackAddress;
+                targetHost.state = StateOnline;
+                [serverInfo populateHost:targetHost];
+                // Store Tailnet IP (not 127.0.0.1) so multiple Tailnet hosts do not collide in DiscoveryWorker.
+                targetHost.address = peer.ip;
+                targetHost.activeAddress = loopbackAddress;
+                @synchronized(hostList) {
+                    [hostList addObject:targetHost];
+                }
+                DataManager *dataMan = [[DataManager alloc] init];
+                [dataMan updateHost:targetHost];
+            }
+
+            if (targetHost.uuid.length > 0) {
+                [TailscaleManager.sharedManager setActiveTargetUuid:targetHost.uuid];
+            }
+
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [self updateHosts];
+                [self hideLoadingFrame:^{
+                    [self hostClicked:targetHost view:self.view];
+                }];
+            });
+        });
+    }];
 }
 
 - (void)openDesktopForHost:(TemporaryHost *)host source:(UIView *)source {
@@ -168,7 +277,7 @@ static NSMutableSet* hostList;
     [self prepareToStreamApp:app];
     _streamConfig.sideLanternMode = StreamModeIdentifierForTarget(target);
     _streamConfig.appName = NSLocalizedStringFromTable(target == StreamTargetSecondaryDisplay ? @"secondary_display" : @"wireless_display", @"Devices", nil);
-    [self performSegueWithIdentifier:@"createStreamFrame" sender:nil];
+    [self launchPreparedStream];
 }
 
 - (void)openDesktopForHost:(TemporaryHost *)host source:(UIView *)source target:(StreamTarget)target {
@@ -198,7 +307,15 @@ static NSMutableSet* hostList;
     _deviceBrowser.openSecondaryDisplay = ^(TemporaryHost *host, UIView *source) { [weakSelf openDesktopForHost:host source:source target:StreamTargetSecondaryDisplay]; };
     _deviceBrowser.openWirelessDisplay = ^(TemporaryHost *host, UIView *source) { [weakSelf openDesktopForHost:host source:source target:StreamTargetWirelessDisplay]; };
     _deviceBrowser.openFiles = ^(TemporaryHost *host) { [weakSelf openFileTransfersForHost:host]; };
+    _deviceBrowser.openAllApps = ^(TemporaryHost *host) {
+        MainFrameViewController *controller = weakSelf;
+        if (!controller || !host) return;
+        controller->_showHiddenApps = YES;
+        [controller->_deviceBrowser showHost:host allApps:YES];
+    };
+    _deviceBrowser.openRemoteAccess = ^{ [weakSelf openRemoteAccess]; };
     _deviceBrowser.backToHosts = ^{ [weakSelf showHostSelectionView]; };
+    [TailscaleManager.sharedManager startIfEnabled];
     _deviceBrowser.didManageApps = ^{ MainFrameViewController *controller = weakSelf; if (controller) controller->_showHiddenApps = NO; };
     _deviceBrowser.supportsFiles = ^BOOL(TemporaryHost *host) {
         if (host.state != StateOnline || host.pairState != PairStatePaired || !host.serverCert || !host.activeAddress) return NO;
@@ -587,89 +704,67 @@ static NSMutableSet* hostList;
             break;
     }
     
-    UIAlertController* longClickAlert = [UIAlertController alertControllerWithTitle:host.name message:message preferredStyle:UIAlertControllerStyleActionSheet];
-#if !TARGET_OS_TV
-    if (_selectedHost == host) {
-        [longClickAlert addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"settings", @"Devices", nil)
-            style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) { [self openStreamSettingsForHost:host]; }]];
-    }
-#endif
+    NSString *sheetMessage = nil;
     if (host.state != StateOnline) {
-        [longClickAlert addAction:[UIAlertAction actionWithTitle:@"Wake PC" style:UIAlertActionStyleDefault handler:^(UIAlertAction* action){
-            UIAlertController* wolAlert = [UIAlertController alertControllerWithTitle:@"Wake-On-LAN" message:@"" preferredStyle:UIAlertControllerStyleAlert];
-            [wolAlert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
-            if (host.mac == nil || [host.mac isEqualToString:@"00:00:00:00:00:00"]) {
-                wolAlert.message = @"Host MAC unknown, unable to send WOL Packet";
-            } else {
-                dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
-                    [WakeOnLanManager wakeHost:host];
-                });
-                wolAlert.message = @"Successfully sent wake-up request. It may take a few moments for the PC to wake. If it never wakes up, ensure it's properly configured for Wake-on-LAN.";
+        sheetMessage = NSLocalizedStringFromTable(@"devices.offline_message", @"Devices", nil);
+    }
+
+    UIAlertController* longClickAlert = [UIAlertController alertControllerWithTitle:host.name message:sheetMessage preferredStyle:UIAlertControllerStyleActionSheet];
+    if (host.state != StateOnline) {
+#if !TARGET_OS_TV
+        TailscaleState *tsState = TailscaleManager.sharedManager.state;
+        if (tsState.phase == TailscalePhaseRunning) {
+            TailscalePeer *matchedPeer = nil;
+            NSString *hostLower = host.name.lowercaseString ?: @"";
+            for (TailscalePeer *peer in tsState.peers) {
+                if (!peer.online || peer.ip.length == 0) continue;
+                if ([peer.ip isEqualToString:host.address] ||
+                    (hostLower.length > 0 && [peer.hostname.lowercaseString containsString:hostLower])) {
+                    matchedPeer = peer;
+                    break;
+                }
             }
-            [[self activeViewController] presentViewController:wolAlert animated:YES completion:nil];
-        }]];
-    }
-    else if (host.pairState == PairStatePaired) {
-        [longClickAlert addAction:[UIAlertAction actionWithTitle:@"View All Apps" style:UIAlertActionStyleDefault handler:^(UIAlertAction* action){
-            self->_showHiddenApps = YES;
-            [self hostClicked:host view:view];
-        }]];
-        
-#if !TARGET_OS_TV
-        FileTransferManager *transfers = FileTransferManagerForHost(host);
-        if (transfers.capabilities) {
-            [longClickAlert addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"title", @"FileTransfer", nil)
-                style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
-                [self openFileTransfersForHost:host];
-            }]];
-        }
-        if (host.isNvidiaServerSoftware) {
-            [longClickAlert addAction:[UIAlertAction actionWithTitle:@"NVIDIA GameStream End-of-Service" style:UIAlertActionStyleDefault handler:^(UIAlertAction* action){
-                [Utils launchUrl:@"https://github.com/moonlight-stream/moonlight-docs/wiki/NVIDIA-GameStream-End-Of-Service-Announcement-FAQ"];
-            }]];
-        }
-#endif
-    }
-    [longClickAlert addAction:[UIAlertAction actionWithTitle:@"Test Network" style:UIAlertActionStyleDefault handler:^(UIAlertAction* action) {
-        [self showLoadingFrame:^{
-            dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
-                // Perform the network test on a GCD worker thread. It may take a while.
-                unsigned int portTestResult = LiTestClientConnectivity(CONN_TEST_SERVER, 443, ML_PORT_FLAG_ALL);
-                dispatch_sync(dispatch_get_main_queue(), ^{
-                    [self hideLoadingFrame:^{
-                        NSString* message;
-                        
-                        if (portTestResult == 0) {
-                            message = @"This network does not appear to be blocking Moonlight. If you still have trouble connecting, check your PC's firewall settings.\n\nVisit the Moonlight Setup Guide on GitHub for additional setup help and troubleshooting steps.";
+            if (matchedPeer != nil) {
+                [longClickAlert addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"tailscale.connect_remote", @"Devices", nil)
+                                                                   style:UIAlertActionStyleDefault
+                                                                 handler:^(UIAlertAction *action) {
+                    [[TailscaleManager sharedManager] selectPeer:matchedPeer completion:^(NSString * _Nullable loopbackAddress, NSError * _Nullable error) {
+                        if (loopbackAddress.length > 0) {
+                            [self connectToTailscalePeer:matchedPeer loopbackAddress:loopbackAddress];
                         }
-                        else if (portTestResult == ML_TEST_RESULT_INCONCLUSIVE) {
-                            message = @"The network test could not be performed because none of Moonlight's connection testing servers were reachable. Check your Internet connection or try again later.";
-                        }
-                        else {
-                            char blockedPorts[512];
-                            LiStringifyPortFlags(portTestResult, "\n", blockedPorts, sizeof(blockedPorts));
-                            message = [NSString stringWithFormat:@"Your current network connection seems to be blocking Moonlight. Streaming may not work while connected to this network.\n\nThe following network ports were blocked:\n%s", blockedPorts];
-                        }
-                        
-                        UIAlertController* netTestAlert = [UIAlertController alertControllerWithTitle:@"Network Test Complete" message:message preferredStyle:UIAlertControllerStyleAlert];
-                        [netTestAlert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
-                        [[self activeViewController] presentViewController:netTestAlert animated:YES completion:nil];
                     }];
-                });
-            });
-        }];
-    }]];
-#if !TARGET_OS_TV
-    if (host.state != StateOnline) {
-        [longClickAlert addAction:[UIAlertAction actionWithTitle:@"NVIDIA GameStream End-of-Service" style:UIAlertActionStyleDefault handler:^(UIAlertAction* action){
-            [Utils launchUrl:@"https://github.com/moonlight-stream/moonlight-docs/wiki/NVIDIA-GameStream-End-Of-Service-Announcement-FAQ"];
-        }]];
-        [longClickAlert addAction:[UIAlertAction actionWithTitle:@"Connection Help" style:UIAlertActionStyleDefault handler:^(UIAlertAction* action){
-            [Utils launchUrl:@"https://github.com/moonlight-stream/moonlight-docs/wiki/Troubleshooting"];
-        }]];
-    }
+                }]];
+            } else {
+                BOOL hasOnlinePeer = NO;
+                for (TailscalePeer *peer in tsState.peers) {
+                    if (peer.online && peer.isSideLantern) { hasOnlinePeer = YES; break; }
+                }
+                if (hasOnlinePeer) {
+                    [longClickAlert addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"tailscale.connect_remote", @"Devices", nil)
+                                                                       style:UIAlertActionStyleDefault
+                                                                     handler:^(UIAlertAction *action) {
+                        [self openRemoteAccess];
+                    }]];
+                }
+            }
+        }
 #endif
-    [longClickAlert addAction:[UIAlertAction actionWithTitle:@"Remove Host" style:UIAlertActionStyleDestructive handler:^(UIAlertAction* action) {
+        [longClickAlert addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"devices.check_again", @"Devices", nil)
+                                                           style:UIAlertActionStyleDefault
+                                                         handler:^(UIAlertAction *action) {
+            [self->_discMan refreshDiscovery];
+        }]];
+    } else if (host.pairState == PairStatePaired) {
+#if !TARGET_OS_TV
+        [longClickAlert addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"lock_screen.remote_unlock", @"StreamTarget", nil)
+                                                           style:UIAlertActionStyleDefault
+                                                         handler:^(UIAlertAction *action) {
+            [self triggerRemoteUnlockForHost:host];
+        }]];
+#endif
+    }
+
+    [longClickAlert addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"devices.remove_host", @"Devices", nil) style:UIAlertActionStyleDestructive handler:^(UIAlertAction* action) {
         [self->_discMan removeHostFromDiscovery:host];
         DataManager* dataMan = [[DataManager alloc] init];
         [dataMan removeHost:host];
@@ -683,14 +778,96 @@ static NSMutableSet* hostList;
 #endif
         
     }]];
-    [longClickAlert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [longClickAlert addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"cancel", @"Devices", nil) style:UIAlertActionStyleCancel handler:nil]];
     
-    // these two lines are required for iPad support of UIAlertSheet
-    longClickAlert.popoverPresentationController.sourceView = view;
-    
-    longClickAlert.popoverPresentationController.sourceRect = CGRectMake(view.bounds.size.width / 2.0, view.bounds.size.height / 2.0, 1.0, 1.0); // center of the view
+    // Safe popover anchor for iPad and unfolded iPhoneDuo (Regular width).
+    UIView *anchor = (view != nil && view.window != nil) ? view : self.view;
+    longClickAlert.popoverPresentationController.sourceView = anchor;
+    longClickAlert.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(anchor.bounds), CGRectGetMidY(anchor.bounds), 1.0, 1.0);
     [[self activeViewController] presentViewController:longClickAlert animated:YES completion:nil];
 }
+
+#if !TARGET_OS_TV
+- (void)triggerRemoteUnlockForHost:(TemporaryHost *)host {
+    if (host == nil || host.activeAddress.length == 0 || host.serverCert.length == 0) return;
+    LockScreenClient *client = [[LockScreenClient alloc] initWithHost:host];
+    __weak typeof(self) weakSelf = self;
+    [self showLoadingFrame:^{
+        [client fetchStatusWithCompletion:^(LockScreenStatus *status) {
+            MainFrameViewController *strongSelf = weakSelf;
+            if (!strongSelf) return;
+            [strongSelf hideLoadingFrame:^{
+                if (!status.available) {
+                    UIAlertController *info = [UIAlertController alertControllerWithTitle:NSLocalizedStringFromTable(@"lock_screen.remote_unlock", @"StreamTarget", nil)
+                                                                                  message:NSLocalizedStringFromTable(@"lock_screen.error.unsupported_platform", @"StreamTarget", nil)
+                                                                           preferredStyle:UIAlertControllerStyleAlert];
+                    [info addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"done", @"Devices", nil) style:UIAlertActionStyleDefault handler:nil]];
+                    [[strongSelf activeViewController] presentViewController:info animated:YES completion:nil];
+                } else if (!status.locked) {
+                    UIAlertController *info = [UIAlertController alertControllerWithTitle:NSLocalizedStringFromTable(@"lock_screen.remote_unlock", @"StreamTarget", nil)
+                                                                                  message:NSLocalizedStringFromTable(@"lock_screen.already_unlocked", @"StreamTarget", nil)
+                                                                           preferredStyle:UIAlertControllerStyleAlert];
+                    [info addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"done", @"Devices", nil) style:UIAlertActionStyleDefault handler:nil]];
+                    [[strongSelf activeViewController] presentViewController:info animated:YES completion:nil];
+                } else if (!status.unlockSupported) {
+                    UIAlertController *info = [UIAlertController alertControllerWithTitle:NSLocalizedStringFromTable(@"lock_screen.title", @"StreamTarget", nil)
+                                                                                  message:NSLocalizedStringFromTable(@"lock_screen.unsupported", @"StreamTarget", nil)
+                                                                           preferredStyle:UIAlertControllerStyleAlert];
+                    [info addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"done", @"Devices", nil) style:UIAlertActionStyleDefault handler:nil]];
+                    [[strongSelf activeViewController] presentViewController:info animated:YES completion:nil];
+                } else {
+                    [strongSelf presentStandaloneUnlockPromptWithClient:client errorMessage:nil];
+                }
+            }];
+        }];
+    }];
+}
+
+- (void)presentStandaloneUnlockPromptWithClient:(LockScreenClient *)client errorMessage:(NSString *)errorMessage {
+    NSString *title = NSLocalizedStringFromTable(@"lock_screen.title", @"StreamTarget", nil);
+    NSString *message = errorMessage.length > 0 ? errorMessage : NSLocalizedStringFromTable(@"lock_screen.prompt", @"StreamTarget", nil);
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title message:message preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *textField) {
+        textField.secureTextEntry = YES;
+        textField.autocorrectionType = UITextAutocorrectionTypeNo;
+        textField.autocapitalizationType = UITextAutocapitalizationTypeNone;
+        textField.spellCheckingType = UITextSpellCheckingTypeNo;
+        textField.placeholder = NSLocalizedStringFromTable(@"lock_screen.password_placeholder", @"StreamTarget", nil);
+    }];
+    [alert addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"lock_screen.cancel", @"StreamTarget", nil) style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self) weakSelf = self;
+    __weak UIAlertController *weakAlert = alert;
+    UIAlertAction *unlockAction = [UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"lock_screen.unlock", @"StreamTarget", nil) style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        MainFrameViewController *strongSelf = weakSelf;
+        if (!strongSelf) return;
+        NSString *password = weakAlert.textFields.firstObject.text ?: @"";
+        if (password.length == 0) {
+            [strongSelf presentStandaloneUnlockPromptWithClient:client errorMessage:NSLocalizedStringFromTable(@"lock_screen.error.empty_password", @"StreamTarget", nil)];
+            return;
+        }
+        [strongSelf showLoadingFrame:^{
+            [client unlockWithPassword:password completion:^(LockScreenUnlockResult *result) {
+                MainFrameViewController *innerSelf = weakSelf;
+                if (!innerSelf) return;
+                [innerSelf hideLoadingFrame:^{
+                    if (result.unlocked) {
+                        UIAlertController *ok = [UIAlertController alertControllerWithTitle:NSLocalizedStringFromTable(@"lock_screen.remote_unlock", @"StreamTarget", nil)
+                                                                                    message:NSLocalizedStringFromTable(@"lock_screen.unlocked_success", @"StreamTarget", nil)
+                                                                             preferredStyle:UIAlertControllerStyleAlert];
+                        [ok addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"done", @"Devices", nil) style:UIAlertActionStyleDefault handler:nil]];
+                        [[innerSelf activeViewController] presentViewController:ok animated:YES completion:nil];
+                    } else {
+                        [innerSelf presentStandaloneUnlockPromptWithClient:client errorMessage:LockScreenUnlockErrorMessage(result)];
+                    }
+                }];
+            }];
+        }];
+    }];
+    [alert addAction:unlockAction];
+    alert.preferredAction = unlockAction;
+    [[self activeViewController] presentViewController:alert animated:YES completion:nil];
+}
+#endif
 
 - (void) addHostClicked {
     Log(LOG_D, @"Clicked add host");
@@ -873,18 +1050,9 @@ static NSMutableSet* hostList;
 
     TemporaryApp* currentApp = [self findRunningApp:app.host];
     
-    NSString* message;
-    
-    if (currentApp == nil || [app.id isEqualToString:currentApp.id]) {
-        if (app.hidden) {
-            message = @"Hidden";
-        }
-        else {
-            message = @"";
-        }
-    }
-    else {
-        message = [NSString stringWithFormat:@"%@ is currently running", currentApp.name];
+    NSString* message = nil;
+    if (currentApp != nil && ![app.id isEqualToString:currentApp.id]) {
+        message = [NSString stringWithFormat:NSLocalizedStringFromTable(@"app.running_message", @"Devices", nil), currentApp.name];
     }
     
     UIAlertController* alertController = [UIAlertController
@@ -892,8 +1060,13 @@ static NSMutableSet* hostList;
                                           message:message
                                           preferredStyle:UIAlertControllerStyleActionSheet];
     
+    NSString *launchTitle = currentApp == nil
+        ? NSLocalizedStringFromTable(@"app.launch", @"Devices", nil)
+        : ([app.id isEqualToString:currentApp.id]
+            ? NSLocalizedStringFromTable(@"app.resume", @"Devices", nil)
+            : NSLocalizedStringFromTable(@"app.resume_running", @"Devices", nil));
     [alertController addAction:[UIAlertAction
-                                actionWithTitle:currentApp == nil ? @"Launch App" : ([app.id isEqualToString:currentApp.id] ? @"Resume App" : @"Resume Running App") style:UIAlertActionStyleDefault handler:^(UIAlertAction* action){
+                                actionWithTitle:launchTitle style:UIAlertActionStyleDefault handler:^(UIAlertAction* action){
         if (currentApp != nil) {
             Log(LOG_I, @"Resuming application: %@", currentApp.name);
             [self prepareToStreamApp:currentApp];
@@ -903,12 +1076,14 @@ static NSMutableSet* hostList;
             [self prepareToStreamApp:app];
         }
 
-        [self performSegueWithIdentifier:@"createStreamFrame" sender:nil];
+        [self launchPreparedStream];
     }]];
     
     if (currentApp != nil) {
-        [alertController addAction:[UIAlertAction actionWithTitle:
-                                    [app.id isEqualToString:currentApp.id] ? @"Quit App" : @"Quit Running App and Start" style:UIAlertActionStyleDestructive handler:^(UIAlertAction* action){
+        NSString *quitTitle = [app.id isEqualToString:currentApp.id]
+            ? NSLocalizedStringFromTable(@"app.quit", @"Devices", nil)
+            : NSLocalizedStringFromTable(@"app.quit_and_start", @"Devices", nil);
+        [alertController addAction:[UIAlertAction actionWithTitle:quitTitle style:UIAlertActionStyleDestructive handler:^(UIAlertAction* action){
                                         Log(LOG_I, @"Quitting application: %@", currentApp.name);
                                         [self showLoadingFrame: ^{
                                             dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
@@ -938,11 +1113,10 @@ static NSMutableSet* hostList;
 
                                                 // If it fails, display an error and stop the current operation
                                                 if (quitResponse.statusCode != 200) {
-                                                    UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"Quitting App Failed"
-                                                                                                message:@"Failed to quit app. If this app was started by "
-                                                             "another device, you'll need to quit from that device."
+                                                    UIAlertController* alert = [UIAlertController alertControllerWithTitle:NSLocalizedStringFromTable(@"app.quit_failed_title", @"Devices", nil)
+                                                                                                message:NSLocalizedStringFromTable(@"app.quit_failed_message", @"Devices", nil)
                                                                                          preferredStyle:UIAlertControllerStyleAlert];
-                                                    [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+                                                    [alert addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"done", @"Devices", nil) style:UIAlertActionStyleDefault handler:nil]];
                                                     dispatch_async(dispatch_get_main_queue(), ^{
                                                         [self updateAppsForHost:app.host];
                                                         [self hideLoadingFrame: ^{
@@ -957,7 +1131,7 @@ static NSMutableSet* hostList;
                                                         if (![app.id isEqualToString:currentApp.id]) {
                                                             [self prepareToStreamApp:app];
                                                             [self hideLoadingFrame: ^{
-                                                                [self performSegueWithIdentifier:@"createStreamFrame" sender:nil];
+                                                                [self launchPreparedStream];
                                                             }];
                                                         }
                                                         else {
@@ -972,24 +1146,12 @@ static NSMutableSet* hostList;
                                     }]];
     }
 
-    if (currentApp == nil || ![app.id isEqualToString:currentApp.id] || app.hidden) {
-        [alertController addAction:[UIAlertAction actionWithTitle:app.hidden ? @"Show App" : @"Hide App"
-                                                            style:app.hidden ? UIAlertActionStyleDefault : UIAlertActionStyleDestructive
-                                                          handler:^(UIAlertAction* action) {
-            app.hidden = !app.hidden;
-            [self updateAppEntry:app forHost:app.host];
-            
-            // Don't call updateAppsForHost because that will nuke this
-            // app immediately if we're not showing hidden apps.
-        }]];
-    }
-    
-    [alertController addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [alertController addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"cancel", @"Devices", nil) style:UIAlertActionStyleCancel handler:nil]];
 
-    // these two lines are required for iPad support of UIAlertSheet
-    alertController.popoverPresentationController.sourceView = view;
-    
-    alertController.popoverPresentationController.sourceRect = CGRectMake(view.bounds.size.width / 2.0, view.bounds.size.height / 2.0, 1.0, 1.0); // center of the view
+    // Safe popover anchor for iPad and unfolded iPhoneDuo (Regular width).
+    UIView *anchor = (view != nil && view.window != nil) ? view : self.view;
+    alertController.popoverPresentationController.sourceView = anchor;
+    alertController.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(anchor.bounds), CGRectGetMidY(anchor.bounds), 1.0, 1.0);
     alertController.view.accessibilityIdentifier = @"app-action-menu";
     _appActionMenu = alertController;
     [presenter presentViewController:alertController animated:YES completion:nil];
@@ -1021,8 +1183,169 @@ static NSMutableSet* hostList;
         [self appLongClicked:app view:view];
     } else {
         [self prepareToStreamApp:app];
-        [self performSegueWithIdentifier:@"createStreamFrame" sender:nil];
+        [self launchPreparedStream];
     }
+}
+
+- (void)launchPreparedStream {
+    TemporaryHost *host = _streamConfig.settingsHost;
+    if (host == nil || host.activeAddress.length == 0 || host.serverCert.length == 0) {
+        [self performSegueWithIdentifier:@"createStreamFrame" sender:nil];
+        return;
+    }
+    if (_lockScreenCheckInFlight) {
+        return;
+    }
+    _lockScreenCheckInFlight = YES;
+    [_lockScreenClient cancel];
+    _lockScreenClient = [[LockScreenClient alloc] initWithHost:host];
+
+    __weak typeof(self) weakSelf = self;
+    [_lockScreenClient fetchStatusWithCompletion:^(LockScreenStatus *status) {
+        MainFrameViewController *strongSelf = weakSelf;
+        if (strongSelf == nil) {
+            return;
+        }
+        if (!status.available || !status.locked) {
+            strongSelf->_lockScreenCheckInFlight = NO;
+            strongSelf->_lockScreenClient = nil;
+            [strongSelf performSegueWithIdentifier:@"createStreamFrame" sender:nil];
+            return;
+        }
+        if (status.unlockSupported) {
+            [strongSelf presentLockScreenPasswordPromptWithMessage:nil];
+        } else {
+            [strongSelf presentLockScreenUnsupportedAlertWithMessage:nil];
+        }
+    }];
+}
+
+- (void)presentLockScreenPasswordPromptWithMessage:(NSString *)errorMessage {
+    NSString *title = NSLocalizedStringFromTable(@"lock_screen.title", @"StreamTarget", nil);
+    NSString *message = errorMessage.length > 0
+        ? errorMessage
+        : NSLocalizedStringFromTable(@"lock_screen.prompt", @"StreamTarget", nil);
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
+                                                                   message:message
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *textField) {
+        textField.secureTextEntry = YES;
+        textField.autocorrectionType = UITextAutocorrectionTypeNo;
+        textField.autocapitalizationType = UITextAutocapitalizationTypeNone;
+        textField.spellCheckingType = UITextSpellCheckingTypeNo;
+        textField.placeholder = NSLocalizedStringFromTable(@"lock_screen.password_placeholder", @"StreamTarget", nil);
+    }];
+
+    __weak typeof(self) weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"lock_screen.cancel", @"StreamTarget", nil)
+                                              style:UIAlertActionStyleCancel
+                                            handler:^(UIAlertAction *action) {
+        MainFrameViewController *strongSelf = weakSelf;
+        if (strongSelf == nil) {
+            return;
+        }
+        [strongSelf->_lockScreenClient cancel];
+        strongSelf->_lockScreenClient = nil;
+        strongSelf->_lockScreenCheckInFlight = NO;
+    }]];
+
+    __weak UIAlertController *weakAlert = alert;
+    UIAlertAction *unlockAction = [UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"lock_screen.unlock", @"StreamTarget", nil)
+                                                           style:UIAlertActionStyleDefault
+                                                         handler:^(UIAlertAction *action) {
+        MainFrameViewController *strongSelf = weakSelf;
+        if (strongSelf == nil) {
+            return;
+        }
+        NSString *password = weakAlert.textFields.firstObject.text ?: @"";
+        if (password.length == 0) {
+            [strongSelf presentLockScreenPasswordPromptWithMessage:NSLocalizedStringFromTable(@"lock_screen.error.empty_password", @"StreamTarget", nil)];
+            return;
+        }
+        [strongSelf submitLockScreenPassword:password];
+    }];
+    [alert addAction:unlockAction];
+    alert.preferredAction = unlockAction;
+
+    UIViewController *presenter = [self activeViewController];
+    if (presenter == nil) {
+        [_lockScreenClient cancel];
+        _lockScreenClient = nil;
+        _lockScreenCheckInFlight = NO;
+        return;
+    }
+    [presenter presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)submitLockScreenPassword:(NSString *)password {
+    LockScreenClient *client = _lockScreenClient;
+    if (client == nil) {
+        _lockScreenCheckInFlight = NO;
+        return;
+    }
+    __weak typeof(self) weakSelf = self;
+    [self showLoadingFrame:^{
+        [client unlockWithPassword:password completion:^(LockScreenUnlockResult *result) {
+            MainFrameViewController *strongSelf = weakSelf;
+            if (strongSelf == nil) {
+                return;
+            }
+            [strongSelf hideLoadingFrame:^{
+                if (result.unlocked) {
+                    strongSelf->_lockScreenCheckInFlight = NO;
+                    strongSelf->_lockScreenClient = nil;
+                    [strongSelf performSegueWithIdentifier:@"createStreamFrame" sender:nil];
+                } else if (result.httpStatusCode == 503 || [result.reason isEqualToString:@"screen_sharing_disabled"]) {
+                    [strongSelf presentLockScreenUnsupportedAlertWithMessage:LockScreenUnlockErrorMessage(result)];
+                } else {
+                    [strongSelf presentLockScreenPasswordPromptWithMessage:LockScreenUnlockErrorMessage(result)];
+                }
+            }];
+        }];
+    }];
+}
+
+- (void)presentLockScreenUnsupportedAlertWithMessage:(NSString *)customMessage {
+    NSString *title = NSLocalizedStringFromTable(@"lock_screen.title", @"StreamTarget", nil);
+    NSString *message = customMessage.length > 0
+        ? customMessage
+        : NSLocalizedStringFromTable(@"lock_screen.unsupported", @"StreamTarget", nil);
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
+                                                                   message:message
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    __weak typeof(self) weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"lock_screen.cancel", @"StreamTarget", nil)
+                                              style:UIAlertActionStyleCancel
+                                            handler:^(UIAlertAction *action) {
+        MainFrameViewController *strongSelf = weakSelf;
+        if (strongSelf == nil) {
+            return;
+        }
+        [strongSelf->_lockScreenClient cancel];
+        strongSelf->_lockScreenClient = nil;
+        strongSelf->_lockScreenCheckInFlight = NO;
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"lock_screen.continue_anyway", @"StreamTarget", nil)
+                                              style:UIAlertActionStyleDefault
+                                            handler:^(UIAlertAction *action) {
+        MainFrameViewController *strongSelf = weakSelf;
+        if (strongSelf == nil) {
+            return;
+        }
+        [strongSelf->_lockScreenClient cancel];
+        strongSelf->_lockScreenClient = nil;
+        strongSelf->_lockScreenCheckInFlight = NO;
+        [strongSelf performSegueWithIdentifier:@"createStreamFrame" sender:nil];
+    }]];
+
+    UIViewController *presenter = [self activeViewController];
+    if (presenter == nil) {
+        [_lockScreenClient cancel];
+        _lockScreenClient = nil;
+        _lockScreenCheckInFlight = NO;
+        return;
+    }
+    [presenter presentViewController:alert animated:YES completion:nil];
 }
 
 - (TemporaryApp*) findRunningApp:(TemporaryHost*)host {

@@ -35,6 +35,8 @@
 - (void) executeRequestSynchronously:(HttpRequest*)request;
 - (NSURL *)fileTransferBaseURL;
 - (NSURLSession *)newFileTransferSession;
+- (NSURL *)lockScreenBaseURL;
+- (NSURLSession *)newLockScreenSession;
 
 @end
 

@@ -23,9 +23,9 @@ static NSString *FTSize(uint64_t bytes) { return [NSByteCountFormatter stringFro
 }
 - (instancetype)initWithIcon:(NSString *)icon text:(NSString *)text {
     if ((self = [super init])) {
-        _circle = [[UIView alloc] init]; _circle.backgroundColor = UIColor.systemBackgroundColor; _circle.layer.cornerRadius = 36; _circle.userInteractionEnabled = NO;
+        _circle = [[UIView alloc] init]; _circle.backgroundColor = UIColor.secondarySystemGroupedBackgroundColor; _circle.layer.cornerRadius = 36; _circle.userInteractionEnabled = NO;
         _icon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:icon]]; _icon.contentMode = UIViewContentModeScaleAspectFit;
-        _icon.tintColor = UIColor.systemBlueColor; [_circle addSubview:_icon]; [self addSubview:_circle];
+        [_circle addSubview:_icon]; [self addSubview:_circle];
         _label = [[UILabel alloc] init]; _label.text = text; _label.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
         _label.textColor = UIColor.labelColor; _label.textAlignment = NSTextAlignmentCenter; _label.numberOfLines = 3;
         _label.adjustsFontForContentSizeCategory = YES; [self addSubview:_label];
@@ -55,7 +55,7 @@ static NSString *FTSize(uint64_t bytes) { return [NSByteCountFormatter stringFro
         _detail.textColor = UIColor.secondaryLabelColor; _detail.numberOfLines = 0; _detail.adjustsFontForContentSizeCategory = YES;
         _progress = [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleDefault];
         UIStackView *text = [[UIStackView alloc] initWithArrangedSubviews:@[_name, _detail, _progress]]; text.axis = UILayoutConstraintAxisVertical; text.spacing = 7;
-        _icon = [[UIImageView alloc] init]; _icon.contentMode = UIViewContentModeScaleAspectFit; _icon.tintColor = UIColor.systemBlueColor;
+        _icon = [[UIImageView alloc] init]; _icon.contentMode = UIViewContentModeScaleAspectFit;
         _direction = [[UIImageView alloc] init]; _direction.contentMode = UIViewContentModeScaleAspectFit;
         _buttons = [[UIStackView alloc] init]; _buttons.axis = UILayoutConstraintAxisHorizontal; _buttons.spacing = 2;
         for (UIView *view in @[_icon, text, _buttons, _direction]) { view.translatesAutoresizingMaskIntoConstraints = NO; [self.contentView addSubview:view]; }
@@ -111,24 +111,23 @@ static NSString *FTSize(uint64_t bytes) { return [NSByteCountFormatter stringFro
 }
 - (instancetype)initWithHost:(TemporaryHost *)host { return [self initWithHost:host manager:FileTransferManagerForHost(host)]; }
 - (instancetype)initWithHost:(TemporaryHost *)host manager:(FileTransferManager *)manager {
-    if ((self = [super initWithStyle:UITableViewStylePlain])) { _host = host; _manager = manager; _active = @[]; _history = @[]; } return self;
+    if ((self = [super initWithStyle:UITableViewStyleInsetGrouped])) { _host = host; _manager = manager; _active = @[]; _history = @[]; } return self;
 }
 - (void)viewDidLoad {
-    [super viewDidLoad]; self.title = _host.name; self.view.backgroundColor = UIColor.systemBackgroundColor;
+    [super viewDidLoad]; self.title = _host.name; self.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
     self.view.accessibilityIdentifier = @"file-transfer-page"; self.edgesForExtendedLayout = UIRectEdgeNone;
     self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"xmark"] style:UIBarButtonItemStylePlain target:self action:@selector(close)];
     self.navigationItem.leftBarButtonItem.accessibilityLabel = FTText(@"close");
     if (@available(iOS 26.0, *)) self.navigationItem.leftBarButtonItem.hidesSharedBackground = YES;
     UINavigationBarAppearance *appearance = [[UINavigationBarAppearance alloc] init]; [appearance configureWithOpaqueBackground];
-    appearance.backgroundColor = UIColor.systemBackgroundColor; appearance.titleTextAttributes = @{NSForegroundColorAttributeName:UIColor.labelColor};
+    appearance.backgroundColor = UIColor.systemGroupedBackgroundColor; appearance.titleTextAttributes = @{NSForegroundColorAttributeName:UIColor.labelColor};
     self.navigationController.navigationBar.standardAppearance = appearance;
     self.navigationController.navigationBar.scrollEdgeAppearance = appearance;
     self.navigationController.navigationBar.compactAppearance = appearance;
-    self.navigationController.navigationBar.tintColor = UIColor.labelColor;
     self.tableView.rowHeight = UITableViewAutomaticDimension; self.tableView.estimatedRowHeight = 90;
     self.tableView.separatorInset = UIEdgeInsetsMake(0, 64, 0, 16);
     [self.tableView registerClass:FileTransferTaskCell.class forCellReuseIdentifier:@"transfer"];
-    _header = [[UIView alloc] init]; _header.backgroundColor = UIColor.secondarySystemBackgroundColor;
+    _header = [[UIView alloc] init]; _header.backgroundColor = UIColor.systemGroupedBackgroundColor;
     _photos = [[FileTransferActionControl alloc] initWithIcon:@"photo.on.rectangle" text:FTText(@"send_photos")];
     _files = [[FileTransferActionControl alloc] initWithIcon:@"folder.fill" text:FTText(@"send_files")];
     _browse = [[FileTransferActionControl alloc] initWithIcon:@"desktopcomputer" text:FTText(@"browse")];
@@ -189,7 +188,7 @@ static NSString *FTSize(uint64_t bytes) { return [NSByteCountFormatter stringFro
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section { return section == 0 ? _active.count : MAX(1, _history.count); }
 - (CGFloat)tableView:(UITableView *)tableView heightForHeaderInSection:(NSInteger)section { return section == 0 ? 56 : 106; }
 - (UIView *)tableView:(UITableView *)tableView viewForHeaderInSection:(NSInteger)section {
-    UIView *header = [[UIView alloc] init]; header.backgroundColor = UIColor.systemBackgroundColor;
+    UIView *header = [[UIView alloc] init]; header.backgroundColor = UIColor.systemGroupedBackgroundColor;
     UILabel *title = [[UILabel alloc] init]; title.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline]; title.textColor = UIColor.secondaryLabelColor;
     title.text = [NSString stringWithFormat:FTText(section == 0 ? @"active_count" : @"history_count"), (unsigned long)(section == 0 ? _active.count : _history.count)];
     title.translatesAutoresizingMaskIntoConstraints = NO; [header addSubview:title];

@@ -8,6 +8,9 @@
 
 #import "Connection.h"
 #import "Utils.h"
+#if !TARGET_OS_TV
+#import "TailscaleManager.h"
+#endif
 
 #import <VideoToolbox/VideoToolbox.h>
 
@@ -451,8 +454,12 @@ void ClSetControllerLED(uint16_t controllerNumber, uint8_t r, uint8_t g, uint8_t
     // need to check for that here.
     _streamConfig.encryptionFlags = ENCFLG_ALL;
     
-    if ([Utils isActiveNetworkVPN]) {
-        // Force remote streaming mode when a VPN is connected
+    BOOL isEmbeddedTailscaleProxy = NO;
+#if !TARGET_OS_TV
+    isEmbeddedTailscaleProxy = [TailscaleManager.sharedManager isProxiedLoopbackAddress:config.host];
+#endif
+    if ([Utils isActiveNetworkVPN] || isEmbeddedTailscaleProxy) {
+        // Force remote streaming mode and 1024B packet size when over VPN or embedded Tailscale (1280B MTU)
         _streamConfig.streamingRemotely = STREAM_CFG_REMOTE;
         _streamConfig.packetSize = 1024;
     }
