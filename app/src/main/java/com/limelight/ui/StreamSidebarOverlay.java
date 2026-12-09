@@ -33,7 +33,7 @@ import java.util.Locale;
  * SideLantern in-stream right-edge sidebar overlay.
  * Features:
  * - Full-screen transparent dismiss mask (consumes touches outside panel)
- * - Right vertical 76dp dark function rail (Stream Settings, Keyboard toggle, Shortcuts, Desktop placeholder)
+ * - Right vertical 76dp dark function rail (Stream Settings, Keyboard toggle, Shortcuts, Show Desktop action)
  * - Top session bar with active section title and red Exit Stream button
  * - Stream Settings tab showing ONLY live hot-switchable items (no descriptions):
  *   Resolution / FPS / Bitrate (when manual video available), Touch Mode, On-Screen Controls (Touchpad only),
@@ -57,7 +57,6 @@ public class StreamSidebarOverlay extends FrameLayout {
 
     private static final int TAB_STREAM = 0;
     private static final int TAB_SHORTCUTS = 2;
-    private static final int TAB_DESKTOP = 3;
 
     private static final int[][] RESOLUTION_PRESETS = new int[][]{
             {640, 360},
@@ -91,7 +90,6 @@ public class StreamSidebarOverlay extends FrameLayout {
     // Content tabs
     private final ScrollView streamScrollView;
     private final KeyboardShortcutsPanel shortcutsPanel;
-    private final LinearLayout desktopPlaceholder;
 
     // Rail buttons
     private final LinearLayout railStreamBtn;
@@ -112,6 +110,7 @@ public class StreamSidebarOverlay extends FrameLayout {
     private final LinearLayout statsRow;
 
     private int activeTab = TAB_STREAM;
+    private String hostPlatform;
     private boolean keyboardVisible = false;
     private boolean manualVideoAvailable = false;
     private int currentWidth = 1920;
@@ -369,27 +368,6 @@ public class StreamSidebarOverlay extends FrameLayout {
         contentStack.addView(shortcutsPanel, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        // Tab 3: Desktop placeholder
-        desktopPlaceholder = new LinearLayout(context);
-        desktopPlaceholder.setOrientation(LinearLayout.VERTICAL);
-        desktopPlaceholder.setGravity(Gravity.CENTER);
-        desktopPlaceholder.setPadding(dp(24), dp(24), dp(24), dp(24));
-        TextView dtTitle = new TextView(context);
-        dtTitle.setText(R.string.sl_sidebar_desktop);
-        dtTitle.setTextColor(SideLanternTheme.textPrimary(context));
-        dtTitle.setTextSize(18);
-        dtTitle.setTypeface(null, Typeface.BOLD);
-        desktopPlaceholder.addView(dtTitle);
-        TextView dtSub = new TextView(context);
-        dtSub.setText(R.string.sl_sidebar_pending);
-        dtSub.setTextColor(SideLanternTheme.textSecondary(context));
-        dtSub.setTextSize(14);
-        dtSub.setPadding(0, dp(8), 0, 0);
-        desktopPlaceholder.addView(dtSub);
-        desktopPlaceholder.setVisibility(GONE);
-        contentStack.addView(desktopPlaceholder, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-
         // Divider between content and function rail (horizontal in portrait, vertical in landscape)
         railDivider = new View(context);
         railDivider.setBackgroundColor(SideLanternTheme.divider(context));
@@ -412,7 +390,11 @@ public class StreamSidebarOverlay extends FrameLayout {
             }
         });
         railShortcutsBtn = makeRailButton("⌘", context.getString(R.string.sl_sidebar_shortcuts), () -> selectTab(TAB_SHORTCUTS));
-        railDesktopBtn = makeRailButton("🖥", context.getString(R.string.sl_sidebar_desktop), () -> selectTab(TAB_DESKTOP));
+        railDesktopBtn = makeRailButton("🖥", context.getString(R.string.sl_sidebar_desktop), () -> {
+            if (callbacks != null) {
+                callbacks.onTriggerShortcut(KeyboardShortcut.showDesktopShortcut(context, hostPlatform));
+            }
+        });
 
         rail.addView(railStreamBtn);
         rail.addView(railKeyboardBtn);
@@ -428,6 +410,11 @@ public class StreamSidebarOverlay extends FrameLayout {
 
     public void setCallbacks(Callbacks callbacks) {
         this.callbacks = callbacks;
+    }
+
+    public void setHostPlatform(String hostPlatform) {
+        this.hostPlatform = hostPlatform;
+        shortcutsPanel.setHostPlatform(hostPlatform);
     }
 
     public boolean isOpen() {
@@ -634,13 +621,10 @@ public class StreamSidebarOverlay extends FrameLayout {
         activeTab = tab;
         streamScrollView.setVisibility(tab == TAB_STREAM ? VISIBLE : GONE);
         shortcutsPanel.setVisibility(tab == TAB_SHORTCUTS ? VISIBLE : GONE);
-        desktopPlaceholder.setVisibility(tab == TAB_DESKTOP ? VISIBLE : GONE);
         if (tab == TAB_STREAM) {
             headerTitle.setText(R.string.sl_settings_title);
-        } else if (tab == TAB_SHORTCUTS) {
-            headerTitle.setText(R.string.sl_sidebar_shortcuts);
         } else {
-            headerTitle.setText(R.string.sl_sidebar_desktop);
+            headerTitle.setText(R.string.sl_sidebar_shortcuts);
         }
         refreshRailHighlights();
     }
@@ -649,7 +633,7 @@ public class StreamSidebarOverlay extends FrameLayout {
         applyRailButtonStyle(railStreamBtn, activeTab == TAB_STREAM);
         applyRailButtonStyle(railKeyboardBtn, keyboardVisible);
         applyRailButtonStyle(railShortcutsBtn, activeTab == TAB_SHORTCUTS);
-        applyRailButtonStyle(railDesktopBtn, activeTab == TAB_DESKTOP);
+        applyRailButtonStyle(railDesktopBtn, false);
     }
 
     private void applyRailButtonStyle(LinearLayout btn, boolean active) {

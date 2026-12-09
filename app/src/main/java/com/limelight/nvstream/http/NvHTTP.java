@@ -393,6 +393,11 @@ public class NvHTTP {
         // The MJOLNIR codename was used by GFE but never by any third-party server
         details.nvidiaServer = getXmlString(serverInfo, "state", true).contains("MJOLNIR");
 
+        String hostPlatform = getXmlString(serverInfo, "HostPlatform", false);
+        if (hostPlatform != null && !hostPlatform.trim().isEmpty()) {
+            details.hostPlatform = hostPlatform.trim().toLowerCase(java.util.Locale.US);
+        }
+
         // We could reach it so it's online
         details.state = ComputerDetails.State.ONLINE;
 

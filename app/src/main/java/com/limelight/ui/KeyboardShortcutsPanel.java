@@ -34,6 +34,7 @@ public class KeyboardShortcutsPanel extends FrameLayout implements KeyboardShort
 
     private final KeyboardShortcutStore store;
     private Callbacks callbacks;
+    private String hostPlatform;
 
     private final LinearLayout listRoot;
     private final LinearLayout listItemsContainer;
@@ -79,6 +80,11 @@ public class KeyboardShortcutsPanel extends FrameLayout implements KeyboardShort
         this.callbacks = callbacks;
     }
 
+    public void setHostPlatform(String hostPlatform) {
+        this.hostPlatform = hostPlatform;
+        reloadList();
+    }
+
     @Override
     protected void onAttachedToWindow() {
         super.onAttachedToWindow();
@@ -102,7 +108,7 @@ public class KeyboardShortcutsPanel extends FrameLayout implements KeyboardShort
         Context ctx = getContext();
 
         addSectionHeader(ctx.getString(R.string.sl_shortcut_common));
-        for (KeyboardShortcut sc : KeyboardShortcut.builtInShortcuts(ctx)) {
+        for (KeyboardShortcut sc : KeyboardShortcut.builtInShortcuts(ctx, hostPlatform)) {
             listItemsContainer.addView(createShortcutRow(sc, false));
         }
 
@@ -153,7 +159,7 @@ public class KeyboardShortcutsPanel extends FrameLayout implements KeyboardShort
         row.addView(nameTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         TextView comboTv = new TextView(ctx);
-        comboTv.setText(sc.getCombination());
+        comboTv.setText(sc.getCombination(KeyboardShortcut.isMacOsHost(hostPlatform)));
         comboTv.setTextColor(SideLanternTheme.textSecondary(ctx));
         comboTv.setTextSize(12);
         comboTv.setPadding(dp(8), 0, dp(4), 0);
@@ -194,8 +200,9 @@ public class KeyboardShortcutsPanel extends FrameLayout implements KeyboardShort
         if (callbacks != null) callbacks.onEditingStarted();
 
         final Context ctx = getContext();
+        final boolean macOs = KeyboardShortcut.isMacOsHost(hostPlatform);
         final int[] chosenKeyCode = new int[]{existing != null ? existing.keyCode : 'A'};
-        final int[] chosenModifiers = new int[]{existing != null ? existing.modifiers : KeyboardShortcut.MOD_CTRL};
+        final int[] chosenModifiers = new int[]{existing != null ? existing.modifiers : (macOs ? KeyboardShortcut.MOD_WIN : KeyboardShortcut.MOD_CTRL)};
 
         LinearLayout editor = new LinearLayout(ctx);
         editor.setOrientation(LinearLayout.VERTICAL);
@@ -240,7 +247,7 @@ public class KeyboardShortcutsPanel extends FrameLayout implements KeyboardShort
         form.setPadding(dp(14), dp(8), dp(14), dp(24));
 
         TextView previewLabel = new TextView(ctx);
-        previewLabel.setText(KeyboardShortcut.formatCombination(chosenKeyCode[0], chosenModifiers[0]));
+        previewLabel.setText(KeyboardShortcut.formatCombination(chosenKeyCode[0], chosenModifiers[0], macOs));
         previewLabel.setTextColor(SideLanternTheme.textPrimary(ctx));
         previewLabel.setTextSize(18);
         previewLabel.setTypeface(null, Typeface.BOLD);
@@ -280,7 +287,12 @@ public class KeyboardShortcutsPanel extends FrameLayout implements KeyboardShort
         form.addView(makeFieldLabel(ctx.getString(R.string.sl_shortcut_editor_modifiers)));
         LinearLayout modRow = new LinearLayout(ctx);
         modRow.setOrientation(LinearLayout.HORIZONTAL);
-        Object[][] mods = new Object[][]{
+        Object[][] mods = macOs ? new Object[][]{
+                {"⌃", KeyboardShortcut.MOD_CTRL},
+                {"⌥", KeyboardShortcut.MOD_ALT},
+                {"⇧", KeyboardShortcut.MOD_SHIFT},
+                {"⌘", KeyboardShortcut.MOD_WIN}
+        } : new Object[][]{
                 {"Ctrl", KeyboardShortcut.MOD_CTRL},
                 {"Alt", KeyboardShortcut.MOD_ALT},
                 {"Shift", KeyboardShortcut.MOD_SHIFT},
@@ -306,7 +318,7 @@ public class KeyboardShortcutsPanel extends FrameLayout implements KeyboardShort
             btn.setOnClickListener(v -> {
                 chosenModifiers[0] ^= flag;
                 refreshMod.run();
-                previewLabel.setText(KeyboardShortcut.formatCombination(chosenKeyCode[0], chosenModifiers[0]));
+                previewLabel.setText(KeyboardShortcut.formatCombination(chosenKeyCode[0], chosenModifiers[0], macOs));
             });
             LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
             if (i > 0) mlp.leftMargin = dp(6);
@@ -335,7 +347,7 @@ public class KeyboardShortcutsPanel extends FrameLayout implements KeyboardShort
                     .setSingleChoiceItems(titles, selectedIdx, (dialog, which) -> {
                         chosenKeyCode[0] = choices.get(which).keyCode;
                         keyBtn.setText(choices.get(which).title);
-                        previewLabel.setText(KeyboardShortcut.formatCombination(chosenKeyCode[0], chosenModifiers[0]));
+                        previewLabel.setText(KeyboardShortcut.formatCombination(chosenKeyCode[0], chosenModifiers[0], macOs));
                         dialog.dismiss();
                     })
                     .setNegativeButton(R.string.sl_cancel, null)

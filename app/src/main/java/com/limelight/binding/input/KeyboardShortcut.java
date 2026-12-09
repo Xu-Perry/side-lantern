@@ -126,17 +126,38 @@ public final class KeyboardShortcut {
         return null;
     }
 
+    public static boolean isMacOsHost(String hostPlatform) {
+        return "macos".equalsIgnoreCase(hostPlatform);
+    }
+
     public String getCombination() {
-        return formatCombination(keyCode, modifiers);
+        return formatCombination(keyCode, modifiers, false);
+    }
+
+    public String getCombination(boolean macOs) {
+        return formatCombination(keyCode, modifiers, macOs);
     }
 
     public static String formatCombination(int keyCode, int modifiers) {
+        return formatCombination(keyCode, modifiers, false);
+    }
+
+    public static String formatCombination(int keyCode, int modifiers, boolean macOs) {
+        String title = titleForKeyCode(keyCode);
+        if (macOs) {
+            StringBuilder sb = new StringBuilder();
+            if ((modifiers & MOD_CTRL) != 0) sb.append("⌃");
+            if ((modifiers & MOD_ALT) != 0) sb.append("⌥");
+            if ((modifiers & MOD_SHIFT) != 0) sb.append("⇧");
+            if ((modifiers & MOD_WIN) != 0) sb.append("⌘");
+            if (title != null) sb.append(title);
+            return sb.toString();
+        }
         List<String> parts = new ArrayList<>();
         if ((modifiers & MOD_CTRL) != 0) parts.add("Ctrl");
         if ((modifiers & MOD_ALT) != 0) parts.add("Alt");
         if ((modifiers & MOD_SHIFT) != 0) parts.add("Shift");
         if ((modifiers & MOD_WIN) != 0) parts.add("Win");
-        String title = titleForKeyCode(keyCode);
         if (title != null) parts.add(title);
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < parts.size(); i++) {
@@ -203,8 +224,34 @@ public final class KeyboardShortcut {
         return create((String) idObj, (String) nameObj, kc, mod);
     }
 
+    public static KeyboardShortcut showDesktopShortcut(Context context) {
+        return showDesktopShortcut(context, null);
+    }
+
+    public static KeyboardShortcut showDesktopShortcut(Context context, String hostPlatform) {
+        String label = context != null ? context.getString(R.string.sl_shortcut_show_desktop) : "show_desktop";
+        if (isMacOsHost(hostPlatform)) {
+            return create("builtin.show_desktop", label, 0x7A, 0);
+        }
+        return create("builtin.show_desktop", label, 0x44, MOD_WIN);
+    }
+
     public static List<KeyboardShortcut> builtInShortcuts(Context context) {
-        Object[][] defs = new Object[][]{
+        return builtInShortcuts(context, null);
+    }
+
+    public static List<KeyboardShortcut> builtInShortcuts(Context context, String hostPlatform) {
+        boolean macOs = isMacOsHost(hostPlatform);
+        Object[][] defs = macOs ? new Object[][]{
+                {"copy", R.string.sl_shortcut_copy, 0x43, MOD_WIN},
+                {"paste", R.string.sl_shortcut_paste, 0x56, MOD_WIN},
+                {"cut", R.string.sl_shortcut_cut, 0x58, MOD_WIN},
+                {"undo", R.string.sl_shortcut_undo, 0x5A, MOD_WIN},
+                {"select_all", R.string.sl_shortcut_select_all, 0x41, MOD_WIN},
+                {"switch_app", R.string.sl_shortcut_switch_app, 0x09, MOD_WIN},
+                {"show_desktop", R.string.sl_shortcut_show_desktop, 0x7A, 0},
+                {"task_manager", R.string.sl_shortcut_force_quit, 0x1B, MOD_ALT | MOD_WIN}
+        } : new Object[][]{
                 {"copy", R.string.sl_shortcut_copy, 0x43, MOD_CTRL},
                 {"paste", R.string.sl_shortcut_paste, 0x56, MOD_CTRL},
                 {"cut", R.string.sl_shortcut_cut, 0x58, MOD_CTRL},

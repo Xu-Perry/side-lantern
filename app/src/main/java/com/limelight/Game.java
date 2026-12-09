@@ -201,11 +201,13 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     public static final String EXTRA_SERVER_CERT = "ServerCert";
     public static final String EXTRA_SIDELANTERN_MODE = "SideLanternMode";
     public static final String EXTRA_RESUME_ANY_SESSION = "ResumeAnySession";
+    public static final String EXTRA_HOST_PLATFORM = "HostPlatform";
 
     // SideLantern connection metadata & live controls
     private String hostAddress;
     private int hostPort;
     private String hostUniqueId;
+    private String hostPlatform;
     private X509Certificate hostServerCert;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private ManualVideoController manualVideoController;
@@ -373,6 +375,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         byte[] derCertData = Game.this.getIntent().getByteArrayExtra(EXTRA_SERVER_CERT);
         String sideLanternMode = Game.this.getIntent().getStringExtra(EXTRA_SIDELANTERN_MODE);
         boolean resumeAnySession = Game.this.getIntent().getBooleanExtra(EXTRA_RESUME_ANY_SESSION, false);
+        hostPlatform = Game.this.getIntent().getStringExtra(EXTRA_HOST_PLATFORM);
 
         hostAddress = host;
         hostPort = port;
@@ -2973,6 +2976,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
         // Right-edge sidebar overlay
         sidebarOverlay = new StreamSidebarOverlay(this, shortcutStore);
+        sidebarOverlay.setHostPlatform(hostPlatform);
         sidebarOverlay.updateControlState(
                 prefConfig.touchMode,
                 prefConfig.onscreenController,

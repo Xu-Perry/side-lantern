@@ -74,6 +74,9 @@ public class ServerHelper {
         if (sideLanternMode != null) {
             intent.putExtra(Game.EXTRA_SIDELANTERN_MODE, sideLanternMode);
         }
+        if (computer.hostPlatform != null && !computer.hostPlatform.isEmpty()) {
+            intent.putExtra(Game.EXTRA_HOST_PLATFORM, computer.hostPlatform);
+        }
         intent.putExtra(Game.EXTRA_RESUME_ANY_SESSION, resumeAnyRunningSession);
         try {
             if (computer.serverCert != null) {

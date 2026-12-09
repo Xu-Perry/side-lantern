@@ -75,7 +75,7 @@
     <string name="sl_sidebar_stream">Stream</string>
     <string name="sl_sidebar_keyboard">Keyboard</string>
     <string name="sl_sidebar_shortcuts">Shortcuts</string>
-    <string name="sl_sidebar_desktop">Desktop</string>
+    <string name="sl_sidebar_desktop">Show Desktop</string>
     <string name="sl_sidebar_pending">Coming soon</string>
     <string name="sl_sidebar_exit_stream">Exit Stream</string>
     <string name="sl_sidebar_rotate_screen">Rotate Screen</string>
@@ -176,6 +176,7 @@
     <string name="sl_shortcut_switch_app">Switch app</string>
     <string name="sl_shortcut_show_desktop">Show desktop</string>
     <string name="sl_shortcut_task_manager">Task Manager</string>
+    <string name="sl_shortcut_force_quit">Force Quit</string>
     <string name="sl_shortcut_add">Add shortcut</string>
     <string name="sl_shortcut_common">Common shortcuts</string>
     <string name="sl_shortcut_custom">My shortcuts</string>

@@ -73,6 +73,10 @@ public final class LockScreenPrompt {
                         PlatformBinding.getCryptoProvider(parent));
                 client = new LockScreenClient(httpConn);
                 status = client.getStatus();
+                if ((computer.hostPlatform == null || computer.hostPlatform.isEmpty())
+                        && status.platform != null && !status.platform.isEmpty()) {
+                    computer.hostPlatform = status.platform.trim().toLowerCase(java.util.Locale.US);
+                }
             } catch (IOException ignored) {
                 // Fall back to launching directly on error.
             }
@@ -124,6 +128,10 @@ public final class LockScreenPrompt {
                         PlatformBinding.getCryptoProvider(parent));
                 client = new LockScreenClient(httpConn);
                 status = client.getStatus();
+                if ((computer.hostPlatform == null || computer.hostPlatform.isEmpty())
+                        && status.platform != null && !status.platform.isEmpty()) {
+                    computer.hostPlatform = status.platform.trim().toLowerCase(java.util.Locale.US);
+                }
             } catch (IOException ignored) {
                 // Handled below via status.supported == false.
             }

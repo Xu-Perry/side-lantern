@@ -176,6 +176,7 @@
     <string name="sl_shortcut_switch_app">切换应用</string>
     <string name="sl_shortcut_show_desktop">显示桌面</string>
     <string name="sl_shortcut_task_manager">任务管理器</string>
+    <string name="sl_shortcut_force_quit">强制退出</string>
     <string name="sl_shortcut_add">新增快捷键</string>
     <string name="sl_shortcut_common">常用快捷键</string>
     <string name="sl_shortcut_custom">我的快捷键</string>
