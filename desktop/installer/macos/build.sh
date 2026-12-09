@@ -9,7 +9,7 @@ ELECTRON_APP="$DESKTOP_DIR/node_modules/electron/dist/Electron.app"
 ENGINE_APP="$REPO_DIR/cmake-build-sidelantern/Sunshine.app"
 TSNET_BIN="$DESKTOP_DIR/native/tsnet/bin/side-lantern-tsnet"
 OUTPUT_DIR="$DESKTOP_DIR/dist/macos"
-SIGN_IDENTITY=""
+SIGN_IDENTITY="${SIGN_IDENTITY:-}"
 SKIP_CODESIGN=0
 NOTARIZE_PROFILE=""
 CREATE_DMG=1
@@ -21,7 +21,7 @@ Usage: build.sh [options]
   --engine-app <path>       Path to built Sunshine.app (default: cmake-build-sidelantern/Sunshine.app)
   --tsnet-bin <path>        Path to side-lantern-tsnet (default: desktop/native/tsnet/bin/side-lantern-tsnet)
   --output-dir <path>       Output directory (default: desktop/dist/macos)
-  --sign-identity <id>      Developer ID Application identity for hardened runtime signing
+  --sign-identity <id>      Signing identity (or set SIGN_IDENTITY env; auto-detects Developer ID / Apple Development by default)
   --skip-codesign           Use ad-hoc signing (-) for local Apple Silicon testing
   --notarize-profile <name> Keychain profile name for `xcrun notarytool submit` (requires --sign-identity)
   --no-dmg                  Build SideLantern.app only without creating a .dmg
@@ -293,12 +293,42 @@ plist_set "NSLocalNetworkUsageDescription" "string" "SideLantern advertises itse
 /usr/libexec/PlistBuddy -c "Add :NSBonjourServices array" "$PLIST"
 /usr/libexec/PlistBuddy -c "Add :NSBonjourServices:0 string _nvstream._tcp" "$PLIST"
 
+detect_sign_identity() {
+  local identities
+  identities="$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/^[[:space:]]*[0-9][0-9]*)[[:space:]]*[0-9A-Fa-f]*[[:space:]]*"\([^"]*\)".*/\1/p' || true)"
+  [[ -n "$identities" ]] || return 0
+
+  local match=""
+  match="$(printf '%s\n' "$identities" | grep -m1 '^Developer ID Application:' || true)"
+  if [[ -n "$match" ]]; then
+    printf '%s\n' "$match"
+    return 0
+  fi
+
+  match="$(printf '%s\n' "$identities" | grep '^Apple Development:' | grep -v 'Created via API' | head -n1 || true)"
+  if [[ -n "$match" ]]; then
+    printf '%s\n' "$match"
+    return 0
+  fi
+
+  match="$(printf '%s\n' "$identities" | grep -m1 '^Apple Development:' || true)"
+  if [[ -n "$match" ]]; then
+    printf '%s\n' "$match"
+    return 0
+  fi
+}
+
 codesign_item() {
   local path="$1"
   local entitlements="${2:-}"
   local args=(--force --sign "${SIGN_IDENTITY:--}")
   if [[ "$SIGN_IDENTITY" != "-" ]]; then
-    args+=(--options runtime --timestamp)
+    args+=(--options runtime)
+    if [[ "$SIGN_IDENTITY" == "Developer ID Application:"* ]]; then
+      args+=(--timestamp)
+    else
+      args+=(--timestamp=none)
+    fi
   fi
   if [[ -n "$entitlements" ]]; then
     args+=(--entitlements "$entitlements")
@@ -306,11 +336,19 @@ codesign_item() {
   codesign "${args[@]}" "$path"
 }
 
-if [[ "$SKIP_CODESIGN" -eq 1 || -z "$SIGN_IDENTITY" ]]; then
+if [[ "$SKIP_CODESIGN" -eq 1 ]]; then
   SIGN_IDENTITY="-"
-  echo "Signing SideLantern.app with ad-hoc signature..."
+  echo "Signing SideLantern.app with ad-hoc signature (--skip-codesign)..."
 else
-  echo "Signing SideLantern.app with Developer ID identity: $SIGN_IDENTITY..."
+  if [[ -z "$SIGN_IDENTITY" ]]; then
+    SIGN_IDENTITY="$(detect_sign_identity)"
+  fi
+  if [[ -z "$SIGN_IDENTITY" || "$SIGN_IDENTITY" == "-" ]]; then
+    SIGN_IDENTITY="-"
+    echo "No valid codesigning identity found; signing SideLantern.app with ad-hoc signature..."
+  else
+    echo "Signing SideLantern.app with identity: $SIGN_IDENTITY..."
+  fi
 fi
 
 for dylib in "$FRAMEWORKS_DIR"/*.dylib; do
@@ -346,7 +384,11 @@ if [[ "$CREATE_DMG" -eq 1 ]]; then
   ln -s /Applications "$DMG_STAGE/Applications"
   hdiutil create -volname "SideLantern" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_PATH" >/dev/null
   if [[ "$SIGN_IDENTITY" != "-" ]]; then
-    codesign --force --timestamp --sign "$SIGN_IDENTITY" "$DMG_PATH"
+    if [[ "$SIGN_IDENTITY" == "Developer ID Application:"* ]]; then
+      codesign --force --timestamp --sign "$SIGN_IDENTITY" "$DMG_PATH"
+    else
+      codesign --force --timestamp=none --sign "$SIGN_IDENTITY" "$DMG_PATH"
+    fi
     if [[ -n "$NOTARIZE_PROFILE" ]]; then
       echo "Submitting DMG for notarization ($NOTARIZE_PROFILE)..."
       xcrun notarytool submit "$DMG_PATH" --keychain-profile "$NOTARIZE_PROFILE" --wait

@@ -13,10 +13,23 @@ else()
             MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
             MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}")
 
+    # Sync non-web common assets into the build tree on every build so edits
+    # (such as replacing desktop.png) are picked up without a manual reconfigure.
+    file(GLOB _common_asset_files CONFIGURE_DEPENDS "${SUNSHINE_SOURCE_ASSETS_DIR}/common/assets/*")
+    set(_copy_common_assets_commands)
+    foreach(_asset_file IN LISTS _common_asset_files)
+        if(NOT IS_DIRECTORY "${_asset_file}")
+            list(APPEND _copy_common_assets_commands
+                    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_asset_file}" "${CMAKE_BINARY_DIR}/assets")
+        endif()
+    endforeach()
+
     # Populate bundle resources in the build tree for local runs.
     set(_bundle_resources_dir "$<TARGET_FILE_DIR:sunshine>/../Resources")
     add_custom_command(TARGET sunshine POST_BUILD
             COMMENT "Copying bundle resources to build tree"
+            COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_BINARY_DIR}/assets"
+            ${_copy_common_assets_commands}
             COMMAND "${CMAKE_COMMAND}" -E make_directory "${_bundle_resources_dir}"
             COMMAND "${CMAKE_COMMAND}" -E copy_directory "${CMAKE_BINARY_DIR}/assets" "${_bundle_resources_dir}/assets"
             COMMAND "${CMAKE_COMMAND}" -E copy_directory "${SUNSHINE_SOURCE_ASSETS_DIR}/macos/assets" "${_bundle_resources_dir}/assets"
