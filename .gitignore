@@ -4,3 +4,5 @@
 .DS_Store
 Build
 DerivedData
+Frameworks/TsnetMobile.xcframework
+Frameworks/.tsnet-mobile-sha256
