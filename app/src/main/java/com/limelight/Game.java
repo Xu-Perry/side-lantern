@@ -2989,6 +2989,14 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             }
 
             @Override
+            public void onRotateScreen() {
+                boolean isLandscape = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
+                setRequestedOrientation(isLandscape
+                        ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                        : ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+            }
+
+            @Override
             public void onToggleKeyboard() {
                 if (softKeyboardVisible) {
                     hideSoftKeyboard();

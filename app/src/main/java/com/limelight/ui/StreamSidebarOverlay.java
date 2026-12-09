@@ -2,8 +2,10 @@ package com.limelight.ui;
 
 import android.app.AlertDialog;
 import android.content.Context;
+import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
@@ -41,6 +43,7 @@ public class StreamSidebarOverlay extends FrameLayout {
     public interface Callbacks {
         void onDismissed();
         void onExitStream();
+        void onRotateScreen();
         void onToggleKeyboard();
         void onResolutionSelected(int width, int height);
         void onFrameRateSelected(int fps);
@@ -78,6 +81,10 @@ public class StreamSidebarOverlay extends FrameLayout {
 
     private Callbacks callbacks;
     private final LinearLayout panelContainer;
+    private final LinearLayout contentColumn;
+    private final LinearLayout grabberContainer;
+    private final View railDivider;
+    private final LinearLayout rail;
     private final TextView headerTitle;
     private final TextView exitButton;
 
@@ -115,6 +122,8 @@ public class StreamSidebarOverlay extends FrameLayout {
     private boolean oscEnabled = false;
     private boolean statsEnabled = false;
     private boolean updatingSeekBar = false;
+    private int navBottomInset = 0;
+    private int imeBottomInset = 0;
 
     public StreamSidebarOverlay(Context context, KeyboardShortcutStore shortcutStore) {
         super(context);
@@ -128,43 +137,95 @@ public class StreamSidebarOverlay extends FrameLayout {
         addView(dismissMask, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        // Right-edge dark panel
+        // Adaptive SideLantern panel (Bottom Sheet in portrait, Right-Edge Drawer in landscape)
         panelContainer = new LinearLayout(context);
         panelContainer.setOrientation(LinearLayout.HORIZONTAL);
-        panelContainer.setBackground(SideLanternTheme.roundedRectBordered(
-                Color.BLACK, 0xFF404040, dp(1), 0));
         panelContainer.setClickable(true);
+        panelContainer.setClipToOutline(true);
         FrameLayout.LayoutParams panelLp = new FrameLayout.LayoutParams(
                 dp(420), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.END);
         addView(panelContainer, panelLp);
 
-        // Left content column
-        LinearLayout contentColumn = new LinearLayout(context);
+        // Primary content column
+        contentColumn = new LinearLayout(context);
         contentColumn.setOrientation(LinearLayout.VERTICAL);
         panelContainer.addView(contentColumn, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
 
-        // Top session action bar (Title + Red Exit Stream button)
+        // Grabber pill (shown only in portrait bottom-sheet mode)
+        grabberContainer = new LinearLayout(context);
+        grabberContainer.setOrientation(LinearLayout.HORIZONTAL);
+        grabberContainer.setGravity(Gravity.CENTER);
+        grabberContainer.setBackgroundColor(SideLanternTheme.surface(context));
+        grabberContainer.setPadding(0, dp(8), 0, dp(2));
+        View grabberPill = new View(context);
+        grabberPill.setBackground(SideLanternTheme.roundedRect(
+                SideLanternTheme.withAlpha(SideLanternTheme.textSecondary(context), 0x66), dp(2)));
+        grabberContainer.addView(grabberPill, new LinearLayout.LayoutParams(dp(38), dp(4)));
+        grabberContainer.setVisibility(GONE);
+        contentColumn.addView(grabberContainer, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // Top header bar (clean title only)
         LinearLayout topBar = new LinearLayout(context);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
-        topBar.setPadding(dp(16), dp(10), dp(12), dp(10));
+        topBar.setBackgroundColor(SideLanternTheme.surface(context));
+        topBar.setPadding(dp(16), dp(12), dp(16), dp(12));
 
         headerTitle = new TextView(context);
-        headerTitle.setTextColor(Color.WHITE);
+        headerTitle.setTextColor(SideLanternTheme.textPrimary(context));
         headerTitle.setTextSize(17);
         headerTitle.setTypeface(null, Typeface.BOLD);
         topBar.addView(headerTitle, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        contentColumn.addView(topBar, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        View topDivider = new View(context);
+        topDivider.setBackgroundColor(SideLanternTheme.divider(context));
+        contentColumn.addView(topDivider, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
+
+        // Dedicated 2-button quick action row above settings content: Rotate Screen | Exit Stream
+        LinearLayout quickActionRow = new LinearLayout(context);
+        quickActionRow.setOrientation(LinearLayout.HORIZONTAL);
+        quickActionRow.setGravity(Gravity.CENTER_VERTICAL);
+        quickActionRow.setPadding(dp(16), dp(10), dp(16), dp(10));
+
+        TextView rotateButton = new TextView(context);
+        rotateButton.setText(R.string.sl_sidebar_rotate_screen);
+        rotateButton.setTextColor(SideLanternTheme.textPrimary(context));
+        rotateButton.setTextSize(13);
+        rotateButton.setTypeface(null, Typeface.BOLD);
+        rotateButton.setGravity(Gravity.CENTER);
+        rotateButton.setSingleLine(true);
+        rotateButton.setPadding(dp(10), dp(10), dp(10), dp(10));
+        rotateButton.setBackground(SideLanternTheme.roundedRectBordered(
+                SideLanternTheme.surface(context), SideLanternTheme.divider(context), dp(1), dp(10)));
+        rotateButton.setOnClickListener(v -> {
+            if (callbacks != null) {
+                callbacks.onRotateScreen();
+            }
+        });
+        LinearLayout.LayoutParams rotateLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        rotateLp.rightMargin = dp(8);
+        quickActionRow.addView(rotateButton, rotateLp);
+
+        int dangerColor = SideLanternTheme.dangerRed(context);
         exitButton = new TextView(context);
         exitButton.setText(R.string.sl_sidebar_exit_stream);
-        exitButton.setTextColor(Color.WHITE);
+        exitButton.setTextColor(dangerColor);
         exitButton.setTextSize(13);
         exitButton.setTypeface(null, Typeface.BOLD);
         exitButton.setGravity(Gravity.CENTER);
-        exitButton.setPadding(dp(12), dp(8), dp(12), dp(8));
-        exitButton.setBackground(SideLanternTheme.roundedRect(SideLanternTheme.DANGER_RED, dp(8)));
+        exitButton.setSingleLine(true);
+        exitButton.setPadding(dp(10), dp(10), dp(10), dp(10));
+        exitButton.setBackground(SideLanternTheme.roundedRectBordered(
+                SideLanternTheme.withAlpha(dangerColor, 0x22),
+                SideLanternTheme.withAlpha(dangerColor, 0x55),
+                dp(1), dp(10)));
         exitButton.setOnClickListener(v -> {
             exitButton.setEnabled(false);
             exitButton.setAlpha(0.5f);
@@ -172,13 +233,16 @@ public class StreamSidebarOverlay extends FrameLayout {
                 callbacks.onExitStream();
             }
         });
-        topBar.addView(exitButton);
-        contentColumn.addView(topBar, new LinearLayout.LayoutParams(
+        quickActionRow.addView(exitButton, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        // Actions row sits directly under the grabber, above the section title (iOS order)
+        contentColumn.addView(quickActionRow, 1, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        View topDivider = new View(context);
-        topDivider.setBackgroundColor(0xFF262626);
-        contentColumn.addView(topDivider, new LinearLayout.LayoutParams(
+        View actionDivider = new View(context);
+        actionDivider.setBackgroundColor(SideLanternTheme.divider(context));
+        contentColumn.addView(actionDivider, 2, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
 
         // Content stack
@@ -192,10 +256,12 @@ public class StreamSidebarOverlay extends FrameLayout {
         settingsBody.setOrientation(LinearLayout.VERTICAL);
         settingsBody.setPadding(dp(16), dp(12), dp(16), dp(24));
 
+        int goldColor = SideLanternTheme.accentGold(context);
         statusNoticeView = new TextView(context);
         statusNoticeView.setTextSize(12);
-        statusNoticeView.setTextColor(0xFFFFD60A);
-        statusNoticeView.setBackground(SideLanternTheme.roundedRect(0x26FFD60A, dp(8)));
+        statusNoticeView.setTextColor(goldColor);
+        statusNoticeView.setBackground(SideLanternTheme.roundedRect(
+                SideLanternTheme.withAlpha(goldColor, 0x26), dp(8)));
         statusNoticeView.setPadding(dp(10), dp(8), dp(10), dp(8));
         statusNoticeView.setVisibility(GONE);
         LinearLayout.LayoutParams noticeLp = new LinearLayout.LayoutParams(
@@ -224,6 +290,9 @@ public class StreamSidebarOverlay extends FrameLayout {
         bitrateSeekBar = new SeekBar(context);
         bitrateSeekBar.setMax(BITRATE_STEPS.length - 1);
         bitrateSeekBar.setProgress(findClosestBitrateIndex(currentBitrateBudgetKbps));
+        ColorStateList accentTint = ColorStateList.valueOf(SideLanternTheme.accent(context));
+        bitrateSeekBar.setProgressTintList(accentTint);
+        bitrateSeekBar.setThumbTintList(accentTint);
         bitrateSeekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
             public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
@@ -307,13 +376,13 @@ public class StreamSidebarOverlay extends FrameLayout {
         desktopPlaceholder.setPadding(dp(24), dp(24), dp(24), dp(24));
         TextView dtTitle = new TextView(context);
         dtTitle.setText(R.string.sl_sidebar_desktop);
-        dtTitle.setTextColor(Color.WHITE);
+        dtTitle.setTextColor(SideLanternTheme.textPrimary(context));
         dtTitle.setTextSize(18);
         dtTitle.setTypeface(null, Typeface.BOLD);
         desktopPlaceholder.addView(dtTitle);
         TextView dtSub = new TextView(context);
         dtSub.setText(R.string.sl_sidebar_pending);
-        dtSub.setTextColor(0xFF8E8E93);
+        dtSub.setTextColor(SideLanternTheme.textSecondary(context));
         dtSub.setTextSize(14);
         dtSub.setPadding(0, dp(8), 0, 0);
         desktopPlaceholder.addView(dtSub);
@@ -321,16 +390,16 @@ public class StreamSidebarOverlay extends FrameLayout {
         contentStack.addView(desktopPlaceholder, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        // Divider between content and right function rail
-        View railDivider = new View(context);
-        railDivider.setBackgroundColor(0xFF262626);
+        // Divider between content and function rail (horizontal in portrait, vertical in landscape)
+        railDivider = new View(context);
+        railDivider.setBackgroundColor(SideLanternTheme.divider(context));
         panelContainer.addView(railDivider, new LinearLayout.LayoutParams(
                 dp(1), ViewGroup.LayoutParams.MATCH_PARENT));
 
-        // Right vertical function rail (76dp)
-        LinearLayout rail = new LinearLayout(context);
+        // Function rail (bottom tab bar in portrait, right vertical rail in landscape)
+        rail = new LinearLayout(context);
         rail.setOrientation(LinearLayout.VERTICAL);
-        rail.setBackgroundColor(0xFF121212);
+        rail.setBackgroundColor(SideLanternTheme.surface(context));
         rail.setPadding(dp(6), dp(14), dp(6), dp(14));
         rail.setGravity(Gravity.CENTER_HORIZONTAL);
         panelContainer.addView(rail, new LinearLayout.LayoutParams(
@@ -354,6 +423,7 @@ public class StreamSidebarOverlay extends FrameLayout {
         rebuildFpsRow();
         rebuildControlToggles();
         selectTab(TAB_STREAM);
+        updatePanelWidth();
     }
 
     public void setCallbacks(Callbacks callbacks) {
@@ -385,16 +455,112 @@ public class StreamSidebarOverlay extends FrameLayout {
         exitButton.setAlpha(1f);
     }
 
+    @Override
+    protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+        super.onSizeChanged(w, h, oldw, oldh);
+        if (w > 0 && h > 0) {
+            post(() -> updatePanelLayout(w, h));
+        }
+    }
+
+    @Override
+    public android.view.WindowInsets onApplyWindowInsets(android.view.WindowInsets insets) {
+        int nav;
+        int ime = 0;
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            nav = insets.getInsets(android.view.WindowInsets.Type.navigationBars()).bottom;
+            ime = insets.getInsets(android.view.WindowInsets.Type.ime()).bottom;
+        } else {
+            nav = insets.getStableInsetBottom();
+            int sys = insets.getSystemWindowInsetBottom();
+            ime = sys > nav ? sys : 0;
+        }
+        if (nav != navBottomInset || ime != imeBottomInset) {
+            navBottomInset = nav;
+            imeBottomInset = ime;
+            updatePanelWidth();
+        }
+        return super.onApplyWindowInsets(insets);
+    }
+
     public void updatePanelWidth() {
         int parentW = getWidth();
-        if (parentW <= 0) {
+        int parentH = getHeight();
+        if (parentW <= 0 || parentH <= 0) {
             parentW = getResources().getDisplayMetrics().widthPixels;
+            parentH = getResources().getDisplayMetrics().heightPixels;
         }
-        int desiredWidth = Math.min(dp(420), parentW);
-        ViewGroup.LayoutParams lp = panelContainer.getLayoutParams();
-        if (lp != null && lp.width != desiredWidth) {
-            lp.width = desiredWidth;
-            panelContainer.setLayoutParams(lp);
+        updatePanelLayout(parentW, parentH);
+    }
+
+    private void updatePanelLayout(int parentW, int parentH) {
+        Context ctx = getContext();
+        boolean portrait = parentW < parentH;
+        LinearLayout[] railButtons = new LinearLayout[]{
+                railStreamBtn, railKeyboardBtn, railShortcutsBtn, railDesktopBtn
+        };
+
+        if (portrait) {
+            // Lift the sheet above the IME; otherwise pad the bottom bar by the nav-bar inset.
+            int bottomLift = imeBottomInset > 0 ? imeBottomInset : 0;
+            int bottomPad = imeBottomInset > 0 ? 0 : navBottomInset;
+            int available = Math.max(dp(160), parentH - bottomLift - dp(24));
+            int desiredHeight = Math.min(available, Math.max(dp(420), Math.round(parentH * 0.68f)) + bottomPad);
+            panelContainer.setOrientation(LinearLayout.VERTICAL);
+            GradientDrawable sheetBg = new GradientDrawable();
+            sheetBg.setColor(SideLanternTheme.background(ctx));
+            float r = dp(18);
+            sheetBg.setCornerRadii(new float[]{r, r, r, r, 0f, 0f, 0f, 0f});
+            sheetBg.setStroke(dp(1), SideLanternTheme.divider(ctx));
+            panelContainer.setBackground(sheetBg);
+            FrameLayout.LayoutParams sheetLp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, desiredHeight, Gravity.BOTTOM);
+            sheetLp.bottomMargin = bottomLift;
+            panelContainer.setLayoutParams(sheetLp);
+
+            grabberContainer.setVisibility(VISIBLE);
+            contentColumn.setLayoutParams(new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+            railDivider.setLayoutParams(new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
+            rail.setOrientation(LinearLayout.HORIZONTAL);
+            rail.setGravity(Gravity.CENTER_VERTICAL);
+            rail.setPadding(dp(8), dp(8), dp(8), dp(8) + bottomPad); // 44 + 8 + 8 = 60dp + inset
+            rail.setLayoutParams(new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            for (LinearLayout btn : railButtons) {
+                LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                btn.setLayoutParams(blp);
+                btn.setMinimumHeight(dp(44));
+                btn.setPadding(dp(4), dp(2), dp(4), dp(2));
+            }
+        } else {
+            int desiredWidth = Math.min(dp(420), parentW);
+            panelContainer.setOrientation(LinearLayout.HORIZONTAL);
+            panelContainer.setBackground(SideLanternTheme.roundedRectBordered(
+                    SideLanternTheme.background(ctx), SideLanternTheme.divider(ctx), dp(1), 0));
+            panelContainer.setLayoutParams(new FrameLayout.LayoutParams(
+                    desiredWidth, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.END));
+
+            grabberContainer.setVisibility(GONE);
+            contentColumn.setLayoutParams(new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+            railDivider.setLayoutParams(new LinearLayout.LayoutParams(
+                    dp(1), ViewGroup.LayoutParams.MATCH_PARENT));
+            rail.setOrientation(LinearLayout.VERTICAL);
+            rail.setGravity(Gravity.CENTER_HORIZONTAL);
+            rail.setPadding(dp(6), dp(14), dp(6), dp(14));
+            rail.setLayoutParams(new LinearLayout.LayoutParams(
+                    dp(76), ViewGroup.LayoutParams.MATCH_PARENT));
+            for (LinearLayout btn : railButtons) {
+                LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                blp.bottomMargin = dp(8);
+                btn.setLayoutParams(blp);
+                btn.setMinimumHeight(0);
+                btn.setPadding(dp(4), dp(10), dp(4), dp(10));
+            }
         }
     }
 
@@ -428,10 +594,13 @@ public class StreamSidebarOverlay extends FrameLayout {
             updatingSeekBar = false;
         }
 
+        int goldColor = SideLanternTheme.accentGold(getContext());
+        int dangerColor = SideLanternTheme.dangerRed(getContext());
         if (state == ManualVideoController.State.APPLYING || state == ManualVideoController.State.LOADING) {
             statusNoticeView.setText(R.string.sl_manual_compact_applying);
-            statusNoticeView.setTextColor(0xFFFFD60A);
-            statusNoticeView.setBackground(SideLanternTheme.roundedRect(0x26FFD60A, dp(8)));
+            statusNoticeView.setTextColor(goldColor);
+            statusNoticeView.setBackground(SideLanternTheme.roundedRect(
+                    SideLanternTheme.withAlpha(goldColor, 0x26), dp(8)));
             statusNoticeView.setVisibility(available ? VISIBLE : GONE);
         } else if (state == ManualVideoController.State.FAILED) {
             String detail = getContext().getString(ManualVideoSettings.getErrorMessageResId(errorReason));
@@ -439,13 +608,15 @@ public class StreamSidebarOverlay extends FrameLayout {
                     ? getContext().getString(R.string.sl_manual_compact_unconfirmed)
                     : getContext().getString(R.string.sl_manual_compact_failed);
             statusNoticeView.setText(prefix + " — " + detail);
-            statusNoticeView.setTextColor(SideLanternTheme.DANGER_RED);
-            statusNoticeView.setBackground(SideLanternTheme.roundedRect(0x26FF453A, dp(8)));
+            statusNoticeView.setTextColor(dangerColor);
+            statusNoticeView.setBackground(SideLanternTheme.roundedRect(
+                    SideLanternTheme.withAlpha(dangerColor, 0x26), dp(8)));
             statusNoticeView.setVisibility(VISIBLE);
         } else if ("unconfirmed".equals(errorReason)) {
             statusNoticeView.setText(R.string.sl_manual_compact_unconfirmed);
-            statusNoticeView.setTextColor(0xFFFF9F0A);
-            statusNoticeView.setBackground(SideLanternTheme.roundedRect(0x26FF9F0A, dp(8)));
+            statusNoticeView.setTextColor(goldColor);
+            statusNoticeView.setBackground(SideLanternTheme.roundedRect(
+                    SideLanternTheme.withAlpha(goldColor, 0x26), dp(8)));
             statusNoticeView.setVisibility(VISIBLE);
         } else {
             statusNoticeView.setVisibility(GONE);
@@ -482,8 +653,18 @@ public class StreamSidebarOverlay extends FrameLayout {
     }
 
     private void applyRailButtonStyle(LinearLayout btn, boolean active) {
+        Context ctx = getContext();
+        int fg = active
+                ? (SideLanternTheme.isDarkMode(ctx) ? 0xFF0E1210 : Color.WHITE)
+                : SideLanternTheme.textPrimary(ctx);
         btn.setBackground(SideLanternTheme.roundedRect(
-                active ? SideLanternTheme.ACCENT_PURPLE : Color.TRANSPARENT, dp(10)));
+                active ? SideLanternTheme.accent(ctx) : Color.TRANSPARENT, dp(10)));
+        for (int i = 0; i < btn.getChildCount(); i++) {
+            View child = btn.getChildAt(i);
+            if (child instanceof TextView) {
+                ((TextView) child).setTextColor(fg);
+            }
+        }
     }
 
     private LinearLayout makeRailButton(String glyph, String label, Runnable onClick) {
@@ -496,19 +677,23 @@ public class StreamSidebarOverlay extends FrameLayout {
         lp.bottomMargin = dp(8);
         btn.setLayoutParams(lp);
 
+        int primary = SideLanternTheme.textPrimary(getContext());
         TextView iconTv = new TextView(getContext());
         iconTv.setText(glyph);
-        iconTv.setTextColor(Color.WHITE);
+        iconTv.setTextColor(primary);
         iconTv.setTextSize(18);
+        iconTv.setIncludeFontPadding(false);
         iconTv.setGravity(Gravity.CENTER);
         btn.addView(iconTv);
 
         TextView labelTv = new TextView(getContext());
         labelTv.setText(label);
-        labelTv.setTextColor(Color.WHITE);
+        labelTv.setTextColor(primary);
         labelTv.setTextSize(11);
         labelTv.setGravity(Gravity.CENTER);
-        labelTv.setPadding(0, dp(3), 0, 0);
+        labelTv.setPadding(0, dp(2), 0, 0);
+        labelTv.setSingleLine(true);
+        labelTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
         btn.addView(labelTv);
 
         btn.setOnClickListener(v -> onClick.run());
@@ -692,7 +877,7 @@ public class StreamSidebarOverlay extends FrameLayout {
     private TextView makeSectionLabel(String text) {
         TextView tv = new TextView(getContext());
         tv.setText(text);
-        tv.setTextColor(0xFFD1D5DB);
+        tv.setTextColor(SideLanternTheme.textSecondary(getContext()));
         tv.setTextSize(13);
         tv.setTypeface(null, Typeface.BOLD);
         tv.setPadding(0, dp(14), 0, dp(8));
@@ -700,16 +885,18 @@ public class StreamSidebarOverlay extends FrameLayout {
     }
 
     private TextView makeOptionChip(String text, boolean selected) {
-        TextView tv = new TextView(getContext());
+        Context ctx = getContext();
+        int onAccent = SideLanternTheme.isDarkMode(ctx) ? 0xFF0E1210 : Color.WHITE;
+        TextView tv = new TextView(ctx);
         tv.setText(text);
-        tv.setTextColor(Color.WHITE);
+        tv.setTextColor(selected ? onAccent : SideLanternTheme.textPrimary(ctx));
         tv.setTextSize(13);
         tv.setTypeface(null, selected ? Typeface.BOLD : Typeface.NORMAL);
         tv.setGravity(Gravity.CENTER);
         tv.setSingleLine(true);
         tv.setPadding(dp(6), dp(10), dp(6), dp(10));
         tv.setBackground(SideLanternTheme.roundedRect(
-                selected ? SideLanternTheme.ACCENT_PURPLE : 0xFF1F1F23, dp(8)));
+                selected ? SideLanternTheme.accent(ctx) : SideLanternTheme.surface(ctx), dp(8)));
         return tv;
     }
 
