@@ -465,3 +465,65 @@ TEST_F(ClientAuthorizationTest, ConcurrentStateChangesRemainConsistent) {
   ASSERT_TRUE(nvhttp::set_client_enabled(uuid, false));
   EXPECT_FALSE(nvhttp::test_support::authorize_client_certificate(credentials.x509));
 }
+
+TEST_F(ClientAuthorizationTest, ServerInfoExposesHostPlatform) {
+  const auto server_credentials = crypto::gen_creds("Sunshine test host", 2048);
+  const auto client_credentials = test_utils::certificates::generate_ca_credentials("Sunshine serverinfo client");
+  const auto client_id = nvhttp::test_support::add_client("client", client_credentials.x509, true);
+  ASSERT_FALSE(client_id.empty());
+
+  const auto directory = fs::path {SUNSHINE_TEST_BIN_DIR} / "nvhttp_serverinfo_platform_test";
+  std::error_code ec;
+  fs::remove_all(directory, ec);
+  ASSERT_TRUE(fs::create_directories(directory));
+  auto cleanup_directory = util::fail_guard([&directory] {
+    std::error_code remove_error;
+    fs::remove_all(directory, remove_error);
+  });
+
+  const auto write_pem = [&directory](const char *name, const std::string &content) {
+    const auto path = directory / name;
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out << content;
+    return path.string();
+  };
+
+  const auto server_cert = write_pem("server.cert", server_credentials.x509);
+  const auto server_key = write_pem("server.key", server_credentials.pkey);
+  const auto client_cert = write_pem("client.cert", client_credentials.x509);
+  const auto client_key = write_pem("client.key", client_credentials.pkey);
+
+  std::shared_ptr<SimpleWeb::ScopeRunner> handler_scope;
+  auto server = nvhttp::test_support::make_https_server(server_cert, server_key, handler_scope, true);
+  server->config.address = "127.0.0.1";
+  server->config.port = 0;
+
+  std::promise<unsigned short> port_promise;
+  auto port_future = port_promise.get_future();
+  std::thread server_thread([&server, &port_promise] {
+    server->start([&port_promise](unsigned short bound_port) {
+      port_promise.set_value(bound_port);
+    });
+  });
+  auto stop_server = util::fail_guard([&server, &server_thread] {
+    server->stop();
+    if (server_thread.joinable()) {
+      server_thread.join();
+    }
+  });
+
+  const auto port = port_future.get();
+  SimpleWeb::Client<SimpleWeb::HTTPS> client("127.0.0.1:" + std::to_string(port), false, client_cert, client_key);
+  const auto response = client.request("GET", "/serverinfo?uniqueid=0123456789ABCDEF");
+  ASSERT_NE(response, nullptr);
+  const std::string body(std::istreambuf_iterator<char>(response->content), {});
+
+#ifdef __APPLE__
+  constexpr auto expected_platform = "<HostPlatform>macos</HostPlatform>";
+#elif defined(_WIN32)
+  constexpr auto expected_platform = "<HostPlatform>windows</HostPlatform>";
+#else
+  constexpr auto expected_platform = "<HostPlatform>linux</HostPlatform>";
+#endif
+  EXPECT_NE(body.find(expected_platform), std::string::npos) << body;
+}

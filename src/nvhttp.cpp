@@ -89,6 +89,21 @@ namespace nvhttp {
     }
 
     /**
+     * @brief Return the canonical host operating system identifier advertised to clients.
+     *
+     * @return `"macos"`, `"windows"`, or `"linux"`.
+     */
+    constexpr std::string_view host_platform_name() {
+#ifdef __APPLE__
+      return "macos";
+#elif defined(_WIN32)
+      return "windows";
+#else
+      return "linux";
+#endif
+    }
+
+    /**
      * @brief Normalize a DNS hostname or HTTP Host header host component.
      *
      * @param host Raw hostname or IP literal without port.
@@ -1535,6 +1550,7 @@ namespace nvhttp {
     tree.put("root.PairStatus", pair_status);
     tree.put("root.currentgame", current_appid);
     tree.put("root.state", current_appid > 0 ? "SUNSHINE_SERVER_BUSY" : "SUNSHINE_SERVER_FREE");
+    tree.put("root.HostPlatform", std::string {host_platform_name()});
 
     std::ostringstream data;
 
@@ -2612,6 +2628,7 @@ namespace nvhttp {
           response->write(SimpleWeb::StatusCode::client_error_unauthorized);
         };
         register_stream_routes(*server);
+        server->resource["^/serverinfo$"]["GET"] = serverinfo<SunshineHTTPS>;
   #ifdef _WIN32
         if (!file_transfer_settings.empty()) {
           register_file_routes(*server, std::make_shared<file_transfer::service>(file_transfer_settings));
