@@ -1,6 +1,8 @@
 #import "StreamSettingsContainerViewController.h"
 #import "SettingsViewController.h"
 #import "KeyboardShortcutsViewController.h"
+#import "KeyboardShortcut.h"
+#import "TemporaryHost.h"
 
 static NSString *SidebarText(NSString *key) {
     return NSLocalizedStringFromTable(key, @"StreamTarget", nil);
@@ -349,29 +351,6 @@ static void SetPanelFramePreservingTransform(UIView *panel, CGRect frame) {
 }
 @end
 
-@interface StreamSettingsPlaceholderViewController : UIViewController
-@end
-
-@implementation StreamSettingsPlaceholderViewController
-- (void)viewDidLoad {
-    [super viewDidLoad];
-    UILabel *label = [[UILabel alloc] init];
-    label.font = [UIFont preferredFontForTextStyle:UIFontTextStyleTitle3];
-    label.adjustsFontForContentSizeCategory = YES;
-    label.textColor = UIColor.secondaryLabelColor;
-    label.textAlignment = NSTextAlignmentCenter;
-    label.numberOfLines = 0;
-    label.text = [NSString stringWithFormat:@"%@\n%@", self.title, SidebarText(@"sidebar.pending")];
-    label.accessibilityIdentifier = @"sidebar-pending";
-    label.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.view addSubview:label];
-    [NSLayoutConstraint activateConstraints:@[
-        [label.centerYAnchor constraintEqualToAnchor:self.view.centerYAnchor],
-        [label.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:20],
-        [label.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-20]]];
-}
-@end
-
 @interface StreamSettingsContainerViewController () <UIGestureRecognizerDelegate>
 @end
 
@@ -514,19 +493,21 @@ static void SetPanelFramePreservingTransform(UIView *panel, CGRect frame) {
     _settings.videoSettingsChanged = ^(ManualVideoSettings *settings, ManualVideoFields fields) {
         if (weakSelf.videoSettingsChanged) weakSelf.videoSettingsChanged(settings, fields);
     };
-    KeyboardShortcutsViewController *shortcuts = [[KeyboardShortcutsViewController alloc] init];
+    KeyboardShortcutsViewController *shortcuts = [[KeyboardShortcutsViewController alloc] initWithHostPlatform:_host.hostPlatform];
     shortcuts.title = SidebarText(@"sidebar.shortcuts");
     shortcuts.shortcutHandler = ^(KeyboardShortcut *shortcut) { if (weakSelf.keyboardShortcutHandler) weakSelf.keyboardShortcutHandler(shortcut); };
     shortcuts.editingHandler = ^{ if (weakSelf.shortcutEditingHandler) weakSelf.shortcutEditingHandler(); };
-    StreamSettingsPlaceholderViewController *desktop = [[StreamSettingsPlaceholderViewController alloc] init];
-    desktop.title = SidebarText(@"sidebar.desktop");
-    _pages = @{@0:_settings, @2:shortcuts, @3:desktop};
+    _pages = @{@0:_settings, @2:shortcuts};
     [self selectSection:0];
     [self applyBottomSheetAppearance];
 }
 
 - (void)selectSection:(NSInteger)index {
     if (index == 1) { if (self.keyboardToggleHandler) self.keyboardToggleHandler(); return; }
+    if (index == 3) {
+        if (self.keyboardShortcutHandler) self.keyboardShortcutHandler([KeyboardShortcut showDesktopShortcutForHostPlatform:_host.hostPlatform]);
+        return;
+    }
     if (index == 2 && self.keyboardVisible && CGRectGetMinY(self.view.keyboardLayoutGuide.layoutFrame) - _sidebarFrame.origin.y < 160) {
         if (self.keyboardToggleHandler) self.keyboardToggleHandler();
     }
@@ -543,7 +524,7 @@ static void SetPanelFramePreservingTransform(UIView *panel, CGRect frame) {
     [self addChildViewController:page];
     [_contentHost addSubview:page.view];
     page.view.clipsToBounds = YES;
-    page.view.accessibilityIdentifier = index == 0 ? @"sidebar-stream-settings" : index == 2 ? @"sidebar-shortcuts" : @"sidebar-placeholder";
+    page.view.accessibilityIdentifier = index == 0 ? @"sidebar-stream-settings" : @"sidebar-shortcuts";
     PinSidebarView(page.view, _contentHost);
     [page didMoveToParentViewController:self];
     _contentController = page;

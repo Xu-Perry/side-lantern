@@ -10,6 +10,7 @@ static void PinShortcutView(UIView *view, UIView *parent) {
 
 @interface KeyboardShortcutEditorViewController : UIViewController <UITextFieldDelegate>
 @property (nonatomic, strong) KeyboardShortcut *shortcut;
+@property (nonatomic) BOOL macOSHost;
 @property (nonatomic, copy) void (^completion)(KeyboardShortcut *shortcut, BOOL remove);
 @end
 
@@ -85,8 +86,11 @@ static void PinShortcutView(UIView *view, UIView *parent) {
     [form addArrangedSubview:_nameField];
     [form addArrangedSubview:[self label:ShortcutText(@"editor.modifiers")]];
     NSMutableArray *buttons = [NSMutableArray array];
-    NSArray *modifierItems = @[@[@"Ctrl", @(KeyboardShortcutControl)], @[@"Alt", @(KeyboardShortcutAlt)],
-        @[@"Shift", @(KeyboardShortcutShift)], @[@"Win", @(KeyboardShortcutWindows)]];
+    NSArray *modifierItems = self.macOSHost
+        ? @[@[@"⌃", @(KeyboardShortcutControl)], @[@"⌥", @(KeyboardShortcutAlt)],
+            @[@"⇧", @(KeyboardShortcutShift)], @[@"⌘", @(KeyboardShortcutWindows)]]
+        : @[@[@"Ctrl", @(KeyboardShortcutControl)], @[@"Alt", @(KeyboardShortcutAlt)],
+            @[@"Shift", @(KeyboardShortcutShift)], @[@"Win", @(KeyboardShortcutWindows)]];
     for (NSArray *item in modifierItems) {
         UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem]; button.tag = [item[1] integerValue];
         UIButtonConfiguration *configuration = [UIButtonConfiguration tintedButtonConfiguration]; configuration.title = item[0];
@@ -139,7 +143,7 @@ static void PinShortcutView(UIView *view, UIView *parent) {
         button.configuration = configuration;
         button.accessibilityTraits = UIAccessibilityTraitButton | (selected ? UIAccessibilityTraitSelected : 0);
     }
-    _combinationLabel.text = [[KeyboardShortcut alloc] initWithIdentifier:@"preview" name:@"" keyCode:_keyCode modifiers:_modifiers].combination;
+    _combinationLabel.text = [[[KeyboardShortcut alloc] initWithIdentifier:@"preview" name:@"" keyCode:_keyCode modifiers:_modifiers] combinationForMacOS:self.macOSHost];
     UIButtonConfiguration *configuration = _keyButton.configuration;
     configuration.title = [[KeyboardShortcut titleForKeyCode:_keyCode] stringByAppendingString:@"  ▾"]; _keyButton.configuration = configuration;
     NSMutableArray *actions = [NSMutableArray array]; __weak typeof(self) weakSelf = self;
@@ -173,10 +177,16 @@ static void PinShortcutView(UIView *view, UIView *parent) {
     UIButton *_addButton;
     KeyboardShortcutEditorViewController *_editor;
 }
+- (instancetype)initWithHostPlatform:(NSString *)hostPlatform {
+    if ((self = [super initWithNibName:nil bundle:nil])) {
+        _hostPlatform = [hostPlatform copy];
+    }
+    return self;
+}
 - (void)viewDidLoad {
     [super viewDidLoad]; self.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
     self.view.accessibilityIdentifier = @"sidebar-shortcuts";
-    _store = [[KeyboardShortcutStore alloc] init]; _builtIn = KeyboardShortcut.builtInShortcuts;
+    _store = [[KeyboardShortcutStore alloc] init]; _builtIn = [KeyboardShortcut builtInShortcutsForHostPlatform:self.hostPlatform];
     _addButton = [UIButton buttonWithType:UIButtonTypeSystem]; _addButton.translatesAutoresizingMaskIntoConstraints = NO;
     UIButtonConfiguration *configuration = [UIButtonConfiguration tintedButtonConfiguration];
     configuration.title = ShortcutText(@"list.add"); configuration.image = [UIImage systemImageNamed:@"plus"];
@@ -209,12 +219,14 @@ static void PinShortcutView(UIView *view, UIView *parent) {
     UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"shortcut"];
     if (!cell) cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:@"shortcut"];
     KeyboardShortcut *shortcut = [self shortcutAtIndexPath:indexPath];
+    BOOL macOS = [KeyboardShortcut isMacOSHostPlatform:self.hostPlatform];
+    NSString *combination = [shortcut combinationForMacOS:macOS];
     cell.textLabel.text = shortcut.name; cell.textLabel.numberOfLines = 2;
     cell.textLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
-    cell.detailTextLabel.text = shortcut.combination; cell.detailTextLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleCaption1];
+    cell.detailTextLabel.text = combination; cell.detailTextLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleCaption1];
     cell.detailTextLabel.adjustsFontSizeToFitWidth = YES; cell.detailTextLabel.minimumScaleFactor = 0.7;
     cell.accessibilityIdentifier = [@"shortcut-row-" stringByAppendingString:shortcut.identifier];
-    cell.accessibilityLabel = [NSString stringWithFormat:@"%@, %@", shortcut.name, shortcut.combination];
+    cell.accessibilityLabel = [NSString stringWithFormat:@"%@, %@", shortcut.name, combination];
     cell.accessibilityTraits = UIAccessibilityTraitButton;
     cell.accessoryView = nil;
     if (indexPath.section == 1) {
@@ -241,6 +253,7 @@ static void PinShortcutView(UIView *view, UIView *parent) {
     if (_editor) return;
     if (self.editingHandler) self.editingHandler();
     _editor = [[KeyboardShortcutEditorViewController alloc] init]; _editor.shortcut = shortcut;
+    _editor.macOSHost = [KeyboardShortcut isMacOSHostPlatform:self.hostPlatform];
     __weak typeof(self) weakSelf = self;
     _editor.completion = ^(KeyboardShortcut *updated, BOOL remove) {
         KeyboardShortcutsViewController *controller = weakSelf; if (!controller) return;

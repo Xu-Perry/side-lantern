@@ -7,6 +7,7 @@
 "shortcut.switch_app" = "Switch app";
 "shortcut.show_desktop" = "Show desktop";
 "shortcut.task_manager" = "Task Manager";
+"shortcut.force_quit" = "Force Quit";
 "list.add" = "Add shortcut";
 "list.common" = "Common shortcuts";
 "list.custom" = "My shortcuts";

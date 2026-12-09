@@ -70,7 +70,7 @@
 "sidebar.stream" = "Stream";
 "sidebar.keyboard" = "Keyboard";
 "sidebar.shortcuts" = "Shortcuts";
-"sidebar.desktop" = "Desktop";
+"sidebar.desktop" = "Show Desktop";
 "sidebar.pending" = "Coming soon";
 "sidebar.exit_stream" = "Exit Stream";
 "sidebar.rotate_screen" = "Rotate Screen";

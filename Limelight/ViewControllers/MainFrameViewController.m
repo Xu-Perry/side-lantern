@@ -796,6 +796,9 @@ static NSMutableSet* hostList;
         [client fetchStatusWithCompletion:^(LockScreenStatus *status) {
             MainFrameViewController *strongSelf = weakSelf;
             if (!strongSelf) return;
+            if (host.hostPlatform.length == 0 && status.platform.length > 0) {
+                host.hostPlatform = status.platform.lowercaseString;
+            }
             [strongSelf hideLoadingFrame:^{
                 if (!status.available) {
                     UIAlertController *info = [UIAlertController alertControllerWithTitle:NSLocalizedStringFromTable(@"lock_screen.remote_unlock", @"StreamTarget", nil)
@@ -1205,6 +1208,9 @@ static NSMutableSet* hostList;
         MainFrameViewController *strongSelf = weakSelf;
         if (strongSelf == nil) {
             return;
+        }
+        if (host.hostPlatform.length == 0 && status.platform.length > 0) {
+            host.hostPlatform = status.platform.lowercaseString;
         }
         if (!status.available || !status.locked) {
             strongSelf->_lockScreenCheckInFlight = NO;

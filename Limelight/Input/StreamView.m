@@ -81,6 +81,7 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
     __weak UIView *_separateControlsView;
     ControllerSupport *_controlsSupport;
     KeyboardShortcutBar *_keyboardToolbar;
+    NSString *_hostPlatform;
     NSMutableSet *_activeTouchInput;
     NSMutableSet *_cancelledTouchInput;
     CGRect _lastTouchBounds;
@@ -92,6 +93,9 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
                   config:(StreamConfiguration*)streamConfig {
     self->interactionDelegate = interactionDelegate;
     self->streamAspectRatio = (float)streamConfig.width / (float)streamConfig.height;
+#if !TARGET_OS_TV
+    _hostPlatform = [streamConfig.settingsHost.hostPlatform copy];
+#endif
     
     TemporarySettings* settings = [[[DataManager alloc] init] getSettings];
     
@@ -548,7 +552,7 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
 - (void)showKeyboard {
     if (self.keyboardVisible || !keyInputField) return;
     if (!_keyboardToolbar) {
-        _keyboardToolbar = [[KeyboardShortcutBar alloc] initWithShortcutStore:[[KeyboardShortcutStore alloc] init]];
+        _keyboardToolbar = [[KeyboardShortcutBar alloc] initWithShortcutStore:[[KeyboardShortcutStore alloc] init] hostPlatform:_hostPlatform];
         __weak typeof(self) weakSelf = self;
         _keyboardToolbar.dismissHandler = ^{ [weakSelf hideKeyboard]; };
         _keyboardToolbar.shortcutHandler = ^(KeyboardShortcut *shortcut) { [weakSelf sendKeyboardShortcut:shortcut]; };

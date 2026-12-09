@@ -18,15 +18,20 @@ FOUNDATION_EXPORT NSNotificationName const KeyboardShortcutsDidChangeNotificatio
 @property (nonatomic, readonly) NSDictionary *dictionaryRepresentation;
 @property (nonatomic, readonly) NSArray<NSDictionary *> *keyEvents;
 - (instancetype)initWithIdentifier:(NSString *)identifier name:(NSString *)name keyCode:(unsigned short)keyCode modifiers:(KeyboardShortcutModifiers)modifiers;
+- (NSString *)combinationForMacOS:(BOOL)macOS;
++ (BOOL)isMacOSHostPlatform:(nullable NSString *)hostPlatform;
 + (instancetype)shortcutFromDictionary:(NSDictionary *)dictionary;
 + (NSArray<NSDictionary *> *)keyChoices;
 + (NSString *)titleForKeyCode:(unsigned short)keyCode;
 + (NSArray<KeyboardShortcut *> *)builtInShortcuts;
++ (NSArray<KeyboardShortcut *> *)builtInShortcutsForHostPlatform:(nullable NSString *)hostPlatform;
++ (KeyboardShortcut *)showDesktopShortcutForHostPlatform:(nullable NSString *)hostPlatform;
 @end
 
 @interface KeyboardShortcutStore : NSObject
 @property (nonatomic, readonly) NSArray<KeyboardShortcut *> *customShortcuts;
 @property (nonatomic, readonly) NSArray<KeyboardShortcut *> *allShortcuts;
+- (NSArray<KeyboardShortcut *> *)allShortcutsForHostPlatform:(nullable NSString *)hostPlatform;
 - (instancetype)initWithDefaults:(NSUserDefaults *)defaults;
 - (void)saveShortcut:(KeyboardShortcut *)shortcut;
 - (void)removeShortcutWithIdentifier:(NSString *)identifier;

@@ -41,8 +41,24 @@ static NSString *const ShortcutDefaultsKey = @"SideLantern.KeyboardShortcuts.v1"
     return nil;
 }
 
++ (BOOL)isMacOSHostPlatform:(NSString *)hostPlatform {
+    return hostPlatform.length > 0 && [hostPlatform.lowercaseString isEqualToString:@"macos"];
+}
+
 - (NSString *)combination {
+    return [self combinationForMacOS:NO];
+}
+
+- (NSString *)combinationForMacOS:(BOOL)macOS {
     NSMutableArray *parts = [NSMutableArray array];
+    if (macOS) {
+        if (_modifiers & KeyboardShortcutControl) [parts addObject:@"⌃"];
+        if (_modifiers & KeyboardShortcutAlt) [parts addObject:@"⌥"];
+        if (_modifiers & KeyboardShortcutShift) [parts addObject:@"⇧"];
+        if (_modifiers & KeyboardShortcutWindows) [parts addObject:@"⌘"];
+        [parts addObject:[KeyboardShortcut titleForKeyCode:_keyCode]];
+        return [parts componentsJoinedByString:@""];
+    }
     if (_modifiers & KeyboardShortcutControl) [parts addObject:@"Ctrl"];
     if (_modifiers & KeyboardShortcutAlt) [parts addObject:@"Alt"];
     if (_modifiers & KeyboardShortcutShift) [parts addObject:@"Shift"];
@@ -90,16 +106,49 @@ static NSString *const ShortcutDefaultsKey = @"SideLantern.KeyboardShortcuts.v1"
 }
 
 + (NSArray<KeyboardShortcut *> *)builtInShortcuts {
-    NSArray *definitions = @[@[@"copy", @"C", @0x43, @2], @[@"paste", @"V", @0x56, @2], @[@"cut", @"X", @0x58, @2],
-        @[@"undo", @"Z", @0x5A, @2], @[@"select_all", @"A", @0x41, @2], @[@"switch_app", @"Tab", @0x09, @4],
-        @[@"show_desktop", @"D", @0x44, @8], @[@"task_manager", @"Esc", @0x1B, @3]];
+    return [self builtInShortcutsForHostPlatform:nil];
+}
+
++ (NSArray<KeyboardShortcut *> *)builtInShortcutsForHostPlatform:(NSString *)hostPlatform {
+    BOOL macOS = [self isMacOSHostPlatform:hostPlatform];
+    // Each entry: @[identifierSuffix, localizationKey, keyCode, modifiers]
+    NSArray *definitions = macOS
+        ? @[@[@"copy", @"shortcut.copy", @0x43, @(KeyboardShortcutWindows)],
+            @[@"paste", @"shortcut.paste", @0x56, @(KeyboardShortcutWindows)],
+            @[@"cut", @"shortcut.cut", @0x58, @(KeyboardShortcutWindows)],
+            @[@"undo", @"shortcut.undo", @0x5A, @(KeyboardShortcutWindows)],
+            @[@"select_all", @"shortcut.select_all", @0x41, @(KeyboardShortcutWindows)],
+            @[@"switch_app", @"shortcut.switch_app", @0x09, @(KeyboardShortcutWindows)],
+            @[@"show_desktop", @"shortcut.show_desktop", @0x7A, @0],
+            @[@"task_manager", @"shortcut.force_quit", @0x1B, @(KeyboardShortcutAlt | KeyboardShortcutWindows)]]
+        : @[@[@"copy", @"shortcut.copy", @0x43, @(KeyboardShortcutControl)],
+            @[@"paste", @"shortcut.paste", @0x56, @(KeyboardShortcutControl)],
+            @[@"cut", @"shortcut.cut", @0x58, @(KeyboardShortcutControl)],
+            @[@"undo", @"shortcut.undo", @0x5A, @(KeyboardShortcutControl)],
+            @[@"select_all", @"shortcut.select_all", @0x41, @(KeyboardShortcutControl)],
+            @[@"switch_app", @"shortcut.switch_app", @0x09, @(KeyboardShortcutAlt)],
+            @[@"show_desktop", @"shortcut.show_desktop", @0x44, @(KeyboardShortcutWindows)],
+            @[@"task_manager", @"shortcut.task_manager", @0x1B, @(KeyboardShortcutControl | KeyboardShortcutShift)]];
     NSMutableArray *shortcuts = [NSMutableArray array];
     for (NSArray *item in definitions) {
-        NSString *name = NSLocalizedStringFromTable([@"shortcut." stringByAppendingString:item[0]], @"KeyboardShortcuts", nil);
+        NSString *name = NSLocalizedStringFromTable(item[1], @"KeyboardShortcuts", nil);
         [shortcuts addObject:[[self alloc] initWithIdentifier:[@"builtin." stringByAppendingString:item[0]] name:name
             keyCode:[item[2] unsignedShortValue] modifiers:[item[3] unsignedIntegerValue]]];
     }
     return shortcuts;
+}
+
++ (KeyboardShortcut *)showDesktopShortcutForHostPlatform:(NSString *)hostPlatform {
+    for (KeyboardShortcut *shortcut in [self builtInShortcutsForHostPlatform:hostPlatform]) {
+        if ([shortcut.identifier isEqualToString:@"builtin.show_desktop"]) {
+            return shortcut;
+        }
+    }
+    BOOL macOS = [self isMacOSHostPlatform:hostPlatform];
+    return [[self alloc] initWithIdentifier:@"builtin.show_desktop"
+                                       name:NSLocalizedStringFromTable(@"shortcut.show_desktop", @"KeyboardShortcuts", nil)
+                                    keyCode:(macOS ? 0x7A : 0x44)
+                                  modifiers:(macOS ? 0 : KeyboardShortcutWindows)];
 }
 @end
 
@@ -123,7 +172,10 @@ static NSString *const ShortcutDefaultsKey = @"SideLantern.KeyboardShortcuts.v1"
     }
     return shortcuts;
 }
-- (NSArray<KeyboardShortcut *> *)allShortcuts { return [KeyboardShortcut.builtInShortcuts arrayByAddingObjectsFromArray:self.customShortcuts]; }
+- (NSArray<KeyboardShortcut *> *)allShortcuts { return [self allShortcutsForHostPlatform:nil]; }
+- (NSArray<KeyboardShortcut *> *)allShortcutsForHostPlatform:(NSString *)hostPlatform {
+    return [[KeyboardShortcut builtInShortcutsForHostPlatform:hostPlatform] arrayByAddingObjectsFromArray:self.customShortcuts];
+}
 - (void)writeShortcuts:(NSArray<KeyboardShortcut *> *)shortcuts {
     NSMutableArray *values = [NSMutableArray array];
     for (KeyboardShortcut *shortcut in shortcuts) [values addObject:shortcut.dictionaryRepresentation];

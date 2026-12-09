@@ -16,8 +16,12 @@
 }
 
 - (instancetype)initWithShortcutStore:(KeyboardShortcutStore *)store {
+    return [self initWithShortcutStore:store hostPlatform:nil];
+}
+
+- (instancetype)initWithShortcutStore:(KeyboardShortcutStore *)store hostPlatform:(NSString *)hostPlatform {
     if ((self = [super initWithFrame:CGRectMake(0, 0, 0, 52)])) {
-        _store = store; self.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+        _store = store; _hostPlatform = [hostPlatform copy]; self.autoresizingMask = UIViewAutoresizingFlexibleWidth;
         self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
         self.accessibilityIdentifier = @"keyboard-shortcut-toolbar";
         self.backgroundColor = UIColor.secondarySystemBackgroundColor;
@@ -85,9 +89,14 @@
 - (void)reloadShortcuts {
     for (UIView *view in [_keys.arrangedSubviews copy]) { [_keys removeArrangedSubview:view]; [view removeFromSuperview]; }
     _modifierButtons = [NSMutableDictionary dictionary];
-    NSArray *keys = @[@[@"Win", @0x5B, @(KeyboardShortcutWindows)], @[@"Esc", @0x1B, @0],
-        @[@"Tab", @0x09, @0], @[@"Ctrl", @0xA2, @(KeyboardShortcutControl)],
-        @[@"Alt", @0xA4, @(KeyboardShortcutAlt)], @[@"Shift", @0xA0, @(KeyboardShortcutShift)], @[@"Del", @0x2E, @0]];
+    BOOL macOS = [KeyboardShortcut isMacOSHostPlatform:self.hostPlatform];
+    NSArray *keys = macOS
+        ? @[@[@"⌘", @0x5B, @(KeyboardShortcutWindows)], @[@"Esc", @0x1B, @0],
+            @[@"Tab", @0x09, @0], @[@"⌃", @0xA2, @(KeyboardShortcutControl)],
+            @[@"⌥", @0xA4, @(KeyboardShortcutAlt)], @[@"⇧", @0xA0, @(KeyboardShortcutShift)], @[@"Del", @0x2E, @0]]
+        : @[@[@"Win", @0x5B, @(KeyboardShortcutWindows)], @[@"Esc", @0x1B, @0],
+            @[@"Tab", @0x09, @0], @[@"Ctrl", @0xA2, @(KeyboardShortcutControl)],
+            @[@"Alt", @0xA4, @(KeyboardShortcutAlt)], @[@"Shift", @0xA0, @(KeyboardShortcutShift)], @[@"Del", @0x2E, @0]];
     __weak typeof(self) weakSelf = self;
     for (NSArray *key in keys) {
         UIButton *button = [self buttonWithTitle:key[0]];
@@ -97,10 +106,10 @@
         if (toggle) _modifierButtons[key[2]] = button;
         [_keys addArrangedSubview:button];
     }
-    for (KeyboardShortcut *shortcut in _store.allShortcuts) {
+    for (KeyboardShortcut *shortcut in [_store allShortcutsForHostPlatform:self.hostPlatform]) {
         UIButton *button = [self buttonWithTitle:shortcut.name];
         button.accessibilityIdentifier = [@"keyboard-shortcut-" stringByAppendingString:shortcut.identifier];
-        button.accessibilityLabel = [NSString stringWithFormat:@"%@, %@", shortcut.name, shortcut.combination];
+        button.accessibilityLabel = [NSString stringWithFormat:@"%@, %@", shortcut.name, [shortcut combinationForMacOS:macOS]];
         [button addAction:[UIAction actionWithHandler:^(UIAction *action) { if (weakSelf.shortcutHandler) weakSelf.shortcutHandler(shortcut); }] forControlEvents:UIControlEventTouchUpInside];
         [_keys addArrangedSubview:button];
     }

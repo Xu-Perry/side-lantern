@@ -99,6 +99,11 @@
     if (serverCodecModeString != nil) {
         host.serverCodecModeSupport = [[serverCodecModeString trim] intValue];
     }
+
+    NSString *hostPlatform = [[self getStringTag:@"HostPlatform"] trim];
+    if (hostPlatform.length > 0) {
+        host.hostPlatform = hostPlatform.lowercaseString;
+    }
 }
 
 @end
