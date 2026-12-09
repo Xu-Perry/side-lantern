@@ -74,6 +74,28 @@ namespace nvhttp {
   constexpr auto PAIRING_SESSION_TIMEOUT = std::chrono::minutes {5};
 
   /**
+   * @brief Runtime configuration for embedded Tailscale remote-access advertising.
+   */
+  struct remote_access_config_t {
+    std::string tailscale_ip;  ///< Tailscale IPv4 address advertised to proxied Tailscale clients.
+    std::string magic_dns;  ///< Optional Tailscale MagicDNS hostname.
+  };
+
+  /**
+   * @brief Update the runtime Tailscale addresses recognized for proxied GameStream requests.
+   *
+   * @param config Tailscale IPv4 and MagicDNS configuration, or empty strings to clear.
+   */
+  void set_remote_access(remote_access_config_t config);
+
+  /**
+   * @brief Read the currently registered runtime Tailscale configuration.
+   *
+   * @return Current Tailscale remote-access configuration.
+   */
+  remote_access_config_t get_remote_access();
+
+  /**
    * @brief Start the nvhttp server.
    * @examples
    * nvhttp::start();

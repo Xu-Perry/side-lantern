@@ -1511,13 +1511,21 @@ namespace video {
 
   static encoder_t *chosen_encoder;
 
-  bool supports_manual_video_settings() {
-#ifdef _WIN32
-    return chosen_encoder && (chosen_encoder->flags & PARALLEL_ENCODING) && !(chosen_encoder->flags & FIXED_GOP_SIZE);
+  namespace {
+    bool encoder_supports_manual_video_settings(const encoder_t &encoder) {
+#if defined(_WIN32) || defined(__APPLE__)
+      return (encoder.flags & PARALLEL_ENCODING) && !(encoder.flags & FIXED_GOP_SIZE);
 #else
-    return false;
+      (void) encoder;
+      return false;
 #endif
+    }
+  }  // namespace
+
+  bool supports_manual_video_settings() {
+    return chosen_encoder && encoder_supports_manual_video_settings(*chosen_encoder);
   }
+
   int active_hevc_mode;  ///< HEVC mode selected by the most recent encoder probe.
   int active_av1_mode;  ///< AV1 mode selected by the most recent encoder probe.
   bool last_encoder_probe_supported_ref_frames_invalidation = false;  ///< Whether the last probe found reference-frame invalidation support.
@@ -1580,6 +1588,10 @@ namespace video {
 
 #ifdef SUNSHINE_TESTS
   namespace test_support {
+    bool supports_manual_video_settings(const encoder_t &encoder) {
+      return encoder_supports_manual_video_settings(encoder);
+    }
+
     std::shared_ptr<const std::string> publish_capture_output(std::string name) {
       return video::publish_capture_output(std::move(name));
     }
@@ -2650,7 +2662,9 @@ namespace video {
         encoder_teardown_thread.detach();
       }
     };
-    auto fail_guard = util::fail_guard([&] { release_encoder(std::move(session)); });
+    auto fail_guard = util::fail_guard([&] {
+      release_encoder(std::move(session));
+    });
 
     const auto frame_wait = [&](int fps) {
       const auto minimum = (config::video.minimum_fps_target > 0.0) ? config::video.minimum_fps_target : (fps / 2);

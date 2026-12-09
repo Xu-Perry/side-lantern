@@ -185,3 +185,14 @@ TEST(RtspDescribeTest, SurroundParamsCompensateClientRotationForEveryStreamConfi
     EXPECT_EQ(advertised[x], expected[x].second) << "stream config " << expected[x].first;
   }
 }
+
+TEST(RtspPacketsizeTest, ClampsTailscaleToMtuSafeCeilingWithoutLoweringSmallerLimits) {
+  using rtsp_stream::TAILSCALE_MAX_PACKETSIZE;
+  using rtsp_stream::test_support::clamp_packetsize;
+
+  EXPECT_EQ(clamp_packetsize(1392, 0, false), 1392);
+  EXPECT_EQ(clamp_packetsize(1392, 0, true), TAILSCALE_MAX_PACKETSIZE);
+  EXPECT_EQ(clamp_packetsize(1024, 0, true), 1024);
+  EXPECT_EQ(clamp_packetsize(1392, 1000, true), 1000);
+  EXPECT_EQ(clamp_packetsize(1392, 1300, true), TAILSCALE_MAX_PACKETSIZE);
+}

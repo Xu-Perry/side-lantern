@@ -14,6 +14,7 @@
 
 // standard includes
 #include <algorithm>
+#include <cstdlib>
 #include <future>
 #include <memory>
 
@@ -43,12 +44,36 @@
 #include "src/entry_handler.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
+#include "src/thread_safe.h"
 
 using namespace std::literals;
 namespace fs = std::filesystem;
 namespace bp = boost::process::v1;
 
 namespace platf {
+
+  void init_background_application() {
+    @autoreleasepool {
+      [NSApplication sharedApplication];
+      [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
+      [NSApp finishLaunching];
+    }
+  }
+
+  void run_background_event_loop(safe::event_t<bool> &shutdown_event) {
+    // AppKit dispatches WindowServer's display changes, including CGVirtualDisplay mode updates.
+    while (!shutdown_event.view(0ms)) {
+      @autoreleasepool {
+        NSEvent *event = [NSApp nextEventMatchingMask:NSEventMaskAny
+                                            untilDate:[NSDate dateWithTimeIntervalSinceNow:0.1]
+                                               inMode:NSDefaultRunLoopMode
+                                              dequeue:YES];
+        if (event) {
+          [NSApp sendEvent:event];
+        }
+      }
+    }
+  }
 
 // Even though the following two functions are available starting in macOS 10.15, they weren't
 // actually in the Mac SDK until Xcode 12.2, the first to include the SDK for macOS 11
@@ -90,14 +115,27 @@ namespace platf {
     }
 
     /**
+     * @brief Access UserNotifications only from a process with its own identified bundle.
+     *
+     * @return The notification center, or nil for an unbundled process such as the embedded engine.
+     */
+    UNUserNotificationCenter *notification_center() {
+      if ([NSBundle mainBundle].bundleIdentifier.length == 0) {
+        return nil;
+      }
+      return [UNUserNotificationCenter currentNotificationCenter];
+    }
+
+    /**
      * @brief Query notification authorization without holding a callback stack frame alive.
      *
+     * @param center Notification center for the current bundle.
      * @return Authorization state name for the Web UI.
      */
-    std::string notification_status() {
+    std::string notification_status(UNUserNotificationCenter *center) {
       auto result = std::make_shared<std::promise<UNAuthorizationStatus>>();
       auto future = result->get_future();
-      [[UNUserNotificationCenter currentNotificationCenter] getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *settings) {
+      [center getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *settings) {
         result->set_value(settings.authorizationStatus);
       }];
       if (future.wait_for(2s) != std::future_status::ready) {
@@ -206,6 +244,10 @@ namespace platf {
     return major_version >= 15;
   }
 
+  bool uses_external_permission_guide(const char *setting) {
+    return setting && std::string_view {setting} == "1";
+  }
+
   bool should_request_startup_system_audio_permission(bool has_custom_sink, bool previously_requested) {
     return !has_custom_sink && !previously_requested;
   }
@@ -245,7 +287,9 @@ namespace platf {
     if (supports_local_network_privacy(static_cast<int>([[NSProcessInfo processInfo] operatingSystemVersion].majorVersion))) {
       statuses.push_back({"local_network", "on_use", true, false, true});
     }
-    statuses.push_back({"notifications", notification_status(), false, true, true});
+    if (auto *center = notification_center()) {
+      statuses.push_back({"notifications", notification_status(center), false, true, true});
+    }
     return statuses;
   }
 
@@ -279,11 +323,15 @@ namespace platf {
       return authorization == AVAuthorizationStatusAuthorized || open_privacy_settings(@"Privacy_Microphone");
     }
     if (id == "notifications") {
-      if (notification_status() == "denied") {
+      auto *center = notification_center();
+      if (!center) {
+        return false;
+      }
+      if (notification_status(center) == "denied") {
         return [[NSWorkspace sharedWorkspace] openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.notifications"]] == YES;
       }
-      [[UNUserNotificationCenter currentNotificationCenter] requestAuthorizationWithOptions:(UNAuthorizationOptionAlert | UNAuthorizationOptionSound)
-                                                                          completionHandler:^(BOOL, NSError *) {}];
+      [center requestAuthorizationWithOptions:(UNAuthorizationOptionAlert | UNAuthorizationOptionSound)
+                            completionHandler:^(BOOL, NSError *) {}];
       return true;
     }
     if (id == "system_audio") {
@@ -296,6 +344,9 @@ namespace platf {
     if (id == "local_network") {
       if (!supports_local_network_privacy(static_cast<int>([[NSProcessInfo processInfo] operatingSystemVersion].majorVersion))) {
         return false;
+      }
+      if (open_privacy_settings(@"Privacy_LocalNetwork")) {
+        return true;
       }
       return [[NSWorkspace sharedWorkspace] openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension"]] == YES;
     }
@@ -332,7 +383,14 @@ namespace platf {
    * @brief Check whether screen capture allowed.
    */
   bool is_screen_capture_allowed() {
-    return screen_capture_allowed;
+    if (screen_capture_allowed.load()) {
+      return true;
+    }
+    if (screen_recording_granted()) {
+      screen_capture_allowed = true;
+      return true;
+    }
+    return false;
   }
 
   std::unique_ptr<deinit_t> init() {
@@ -346,9 +404,23 @@ namespace platf {
     return std::make_unique<deinit_t>();
   }
 
+  /**
+   * @brief Return the configuration directory for the Sunshine engine.
+   *
+   * Uses `SIDELANTERN_ENGINE_CONFIG_DIR` when it specifies an absolute path so
+   * SideLantern can isolate its host profile from `~/.config/sunshine`.
+   *
+   * @return Path to the engine configuration directory.
+   */
   fs::path appdata() {
+    if (const char *configured = std::getenv("SIDELANTERN_ENGINE_CONFIG_DIR"); configured && *configured) {
+      if (fs::path directory {configured}; directory.is_absolute()) {
+        return directory;
+      }
+    }
+
     const char *homedir;
-    if ((homedir = getenv("HOME")) == nullptr) {
+    if ((homedir = std::getenv("HOME")) == nullptr) {
       homedir = getpwuid(geteuid())->pw_dir;
     }
 

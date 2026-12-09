@@ -136,22 +136,33 @@ TEST_F(ClientAuthorizationTest, InterleavedHttpsRequestsUseTheirOwnPairedIdentit
 #ifdef _WIN32
   file_transfer_settings = directory / "file-transfer.json";
   std::ofstream {file_transfer_settings} << nlohmann::json {
-    {"inbox", directory.generic_string()}, {"devices", nlohmann::json::array({first_id, second_id})}
+    {"inbox", directory.generic_string()},
+    {"devices", nlohmann::json::array({first_id, second_id})}
   };
 #endif
   auto server = nvhttp::test_support::make_https_server(
-    (directory / "host.cert").string(), (directory / "host.key").string(), scope, true, file_transfer_settings
+    (directory / "host.cert").string(),
+    (directory / "host.key").string(),
+    scope,
+    true,
+    file_transfer_settings
   );
   server->io_service = std::make_shared<boost::asio::io_context>();
   server->config.address = "127.0.0.1";
   server->config.port = 0;
   unsigned short port = 0;
-  server->start([&](const unsigned short assigned) { port = assigned; });
+  server->start([&](const unsigned short assigned) {
+    port = assigned;
+  });
   // With an external io_context, the listener's readiness callback runs when the test polls it.
   ASSERT_EQ(server->io_service->poll_one(), 1);
   ASSERT_NE(port, 0);
-  std::jthread worker {[&] { server->io_service->run(); }};
-  auto stop = util::fail_guard([&] { server->stop(); });
+  std::jthread worker {[&] {
+    server->io_service->run();
+  }};
+  auto stop = util::fail_guard([&] {
+    server->stop();
+  });
 
   const auto address = "127.0.0.1:" + std::to_string(port);
   SimpleWeb::Client<SimpleWeb::HTTPS> first {address, false, (directory / "first.cert").string(), (directory / "first.key").string()};
@@ -168,8 +179,7 @@ TEST_F(ClientAuthorizationTest, InterleavedHttpsRequestsUseTheirOwnPairedIdentit
   EXPECT_FALSE(file_capabilities.at("roots").empty());
   EXPECT_EQ(file_capabilities.at("roots").front().at("kind"), "drive");
   const auto file_name = "tls-test-" + first_id + ".bin";
-  const auto upload = first.request("POST", upload_path, nlohmann::json {{"name", file_name}, {"size", 2}}.dump(),
-                                    {{"Content-Type", "application/json"}});
+  const auto upload = first.request("POST", upload_path, nlohmann::json {{"name", file_name}, {"size", 2}}.dump(), {{"Content-Type", "application/json"}});
   ASSERT_EQ(upload->status_code, "201 Created");
   const auto id = nlohmann::json::parse(upload->content.string()).at("id").get<std::string>();
   const auto owned_path = std::string(upload_path) + "?id=" + id;
@@ -212,9 +222,15 @@ TEST_F(ClientAuthorizationTest, InterleavedHttpsRequestsUseTheirOwnPairedIdentit
   const auto modes = request_mode("/sidelantern/v1/stream-modes").second;
   EXPECT_NE(modes.find("version=\"1\""), std::string::npos);
   EXPECT_NE(modes.find("join_current=\"0\""), std::string::npos);
+#if defined(_WIN32) || defined(__APPLE__)
+  EXPECT_NE(modes.find("manual_video_version=\"1\""), std::string::npos);
+#endif
   for (const auto *id : {"primary", "secondary", "extend"}) {
     EXPECT_NE(modes.find(std::string {"id=\""} + id + '"'), std::string::npos);
   }
+#ifdef __APPLE__
+  EXPECT_NE(modes.find("<mode id=\"secondary\" available=\"0\" reason=\"unsupported_platform\"/>"), std::string::npos);
+#endif
   for (const auto *path : {"/launch?sidelantern_mode=invalid", "/resume?sidelantern_mode=invalid"}) {
     const auto rejected = request_mode(path).second;
     EXPECT_NE(rejected.find("status_code=\"400\""), std::string::npos);
@@ -224,7 +240,9 @@ TEST_F(ClientAuthorizationTest, InterleavedHttpsRequestsUseTheirOwnPairedIdentit
     auto layout = std::make_shared<platf::deinit_t>();
     const std::weak_ptr<platf::deinit_t> lifetime = layout;
     auto active = rtsp_stream::test_support::insert_session(first_id, "Virtual display client", true, {}, {"virtual", std::move(layout)});
-    auto clear = util::fail_guard([&] { rtsp_stream::test_support::remove_session(active); });
+    auto clear = util::fail_guard([&] {
+      rtsp_stream::test_support::remove_session(active);
+    });
     const auto playing = request_mode("/sidelantern/v1/stream-modes").second;
     EXPECT_NE(playing.find("join_current=\"1\""), std::string::npos);
     for (const auto *id : {"primary", "secondary", "extend"}) {
@@ -239,7 +257,9 @@ TEST_F(ClientAuthorizationTest, InterleavedHttpsRequestsUseTheirOwnPairedIdentit
     auto ticket = rtsp_stream::test_support::pending_launch();
     ASSERT_TRUE(ticket) << joined;
     const auto ticket_id = ticket->id;
-    auto clear_ticket = util::fail_guard([ticket_id] { rtsp_stream::launch_session_clear(ticket_id); });
+    auto clear_ticket = util::fail_guard([ticket_id] {
+      rtsp_stream::launch_session_clear(ticket_id);
+    });
     EXPECT_NE(joined.find("status_code=\"200\""), std::string::npos);
     EXPECT_EQ(ticket->required_display_id, "virtual");
     EXPECT_EQ(ticket->display_claim, lifetime.lock());
@@ -251,6 +271,61 @@ TEST_F(ClientAuthorizationTest, InterleavedHttpsRequestsUseTheirOwnPairedIdentit
     rtsp_stream::launch_session_clear(ticket_id);
     clear_ticket.disable();
     EXPECT_TRUE(lifetime.expired());
+
+    nvhttp::set_remote_access({"100.64.0.10", "macbook.tailnet.ts.net"});
+    auto clear_remote_access = util::fail_guard([] {
+      nvhttp::set_remote_access({});
+    });
+    auto ts_session = rtsp_stream::test_support::insert_session(first_id, "Virtual display client", true, {}, {"virtual", std::make_shared<platf::deinit_t>()});
+    auto clear_ts_session = util::fail_guard([&] {
+      rtsp_stream::test_support::remove_session(ts_session);
+    });
+    const auto request_with_host = [&](const std::string &host_header) {
+      boost::asio::io_context io;
+      boost::asio::ssl::context ctx {boost::asio::ssl::context::tlsv12_client};
+      ctx.use_certificate_chain_file((directory / "second.cert").string());
+      ctx.use_private_key_file((directory / "second.key").string(), boost::asio::ssl::context::pem);
+      ctx.set_verify_mode(boost::asio::ssl::verify_none);
+
+      boost::asio::ssl::stream<boost::asio::ip::tcp::socket> stream {io, ctx};
+      boost::asio::ip::tcp::endpoint endpoint {boost::asio::ip::make_address_v4("127.0.0.1"), port};
+      stream.lowest_layer().connect(endpoint);
+      stream.handshake(boost::asio::ssl::stream_base::client);
+
+      const std::string raw_request =
+        "GET /launch?sidelantern_mode=primary&appid=0&localAudioPlayMode=1&rikeyid=1&rikey=46464646464646464646464646464646 HTTP/1.1\r\n"
+        "Host: " +
+        host_header +
+        "\r\n"
+        "Connection: close\r\n\r\n";
+      boost::asio::write(stream, boost::asio::buffer(raw_request));
+
+      std::string raw_response;
+      boost::system::error_code ec;
+      boost::asio::read(stream, boost::asio::dynamic_buffer(raw_response), ec);
+      return raw_response;
+    };
+
+    const auto by_ip = request_with_host("100.64.0.10:47984");
+    auto ts_ip_ticket = rtsp_stream::test_support::pending_launch();
+    ASSERT_TRUE(ts_ip_ticket) << by_ip;
+    EXPECT_NE(by_ip.find("100.64.0.10:"), std::string::npos);
+    EXPECT_TRUE(ts_ip_ticket->via_tailscale);
+    rtsp_stream::launch_session_clear(ts_ip_ticket->id);
+
+    const auto by_dns = request_with_host("MACBOOK.tailnet.ts.net.:47984");
+    auto ts_dns_ticket = rtsp_stream::test_support::pending_launch();
+    ASSERT_TRUE(ts_dns_ticket) << by_dns;
+    EXPECT_NE(by_dns.find("100.64.0.10:"), std::string::npos);
+    EXPECT_TRUE(ts_dns_ticket->via_tailscale);
+    rtsp_stream::launch_session_clear(ts_dns_ticket->id);
+
+    const auto by_local = request_with_host("127.0.0.1:47984");
+    auto local_ticket = rtsp_stream::test_support::pending_launch();
+    ASSERT_TRUE(local_ticket) << by_local;
+    EXPECT_NE(by_local.find("127.0.0.1:"), std::string::npos);
+    EXPECT_FALSE(local_ticket->via_tailscale);
+    rtsp_stream::launch_session_clear(local_ticket->id);
   }
   EXPECT_EQ(request_mode("/sidelantern/v1/stream-modes", "first").first, "401 Unauthorized");
   const std::string manual_path = "/sidelantern/v1/manual-video";
@@ -258,12 +333,16 @@ TEST_F(ClientAuthorizationTest, InterleavedHttpsRequestsUseTheirOwnPairedIdentit
   const auto settings = std::make_shared<video::manual_video_settings_t>(video::video_settings_t {1920, 1080, 60, 12000});
   {
     auto other = rtsp_stream::test_support::insert_session(first_id, "Another client", true, settings);
-    auto clear = util::fail_guard([&] { rtsp_stream::test_support::remove_session(other); });
+    auto clear = util::fail_guard([&] {
+      rtsp_stream::test_support::remove_session(other);
+    });
     EXPECT_NE(request_mode(manual_path).second.find("no_manual_video_session"), std::string::npos);
   }
   {
     auto active = rtsp_stream::test_support::insert_session(second_id, "Manual client", true, settings);
-    auto clear = util::fail_guard([&] { rtsp_stream::test_support::remove_session(active); });
+    auto clear = util::fail_guard([&] {
+      rtsp_stream::test_support::remove_session(active);
+    });
     const auto args = "&width=1280&height=720&fps=30&bitrate_kbps=7000";
     EXPECT_EQ(request_mode(manual_path, "first").first, "401 Unauthorized");
     EXPECT_NE(request_mode(manual_path + "?session_id=41" + args, "second", "POST").second.find("stale_session"), std::string::npos);

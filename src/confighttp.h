@@ -107,6 +107,34 @@ namespace confighttp {
   void getDisplays(const resp_https_t &response, const req_https_t &request);
 
   /**
+   * @brief Query the SideLantern-managed virtual display status and supported modes.
+   * @param response HTTP response object to populate.
+   * @param request HTTP request data from the client.
+   */
+  void getVirtualDisplay(const resp_https_t &response, const req_https_t &request);
+
+  /**
+   * @brief Enable, disable, or update the mode of the SideLantern-managed virtual display.
+   * @param response HTTP response object to populate.
+   * @param request HTTP request data from the client.
+   */
+  void setVirtualDisplay(const resp_https_t &response, const req_https_t &request);
+
+  /**
+   * @brief Query the runtime Tailscale remote-access addresses registered with the host.
+   * @param response HTTP response object to populate.
+   * @param request HTTP request data from the client.
+   */
+  void getRemoteAccess(const resp_https_t &response, const req_https_t &request);
+
+  /**
+   * @brief Register or clear runtime Tailscale remote-access addresses on the host.
+   * @param response HTTP response object to populate.
+   * @param request HTTP request data from the client.
+   */
+  void setRemoteAccess(const resp_https_t &response, const req_https_t &request);
+
+  /**
    * @brief List authenticated pairing requests awaiting operator approval.
    *
    * @param response HTTP response object to populate.

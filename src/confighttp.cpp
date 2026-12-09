@@ -21,6 +21,7 @@
 
 // lib includes
 #include <boost/algorithm/string.hpp>
+#include <boost/asio/ip/address_v4.hpp>
 #include <boost/asio/ssl/context.hpp>
 #include <boost/filesystem.hpp>
 #include <lizardbyte/common/env.h>
@@ -39,6 +40,7 @@
   #include <Windows.h>
 #elif defined(__APPLE__)
   #include "platform/macos/misc.h"
+  #include "platform/macos/virtual_display.h"
 
   #include <CoreFoundation/CoreFoundation.h>
 #endif
@@ -1463,6 +1465,227 @@ namespace confighttp {
     send_response(response, {{"status", true}, {"displays", std::move(displays)}});
   }
 
+  namespace {
+    /**
+     * @brief Build a JSON payload describing the SideLantern virtual display status.
+     * @return Virtual display status JSON object.
+     */
+    nlohmann::json virtual_display_status_json() {
+#ifdef __APPLE__
+      const auto current = platf::macos::virtual_display::status();
+      auto modes = nlohmann::json::array();
+      for (const auto &mode : current.modes) {
+        modes.push_back({
+          {"width", mode.width},
+          {"height", mode.height},
+          {"refreshRate", mode.refresh_rate},
+        });
+      }
+      nlohmann::json active_mode = nullptr;
+      if (current.current_mode) {
+        active_mode = {
+          {"width", current.current_mode->width},
+          {"height", current.current_mode->height},
+          {"refreshRate", current.current_mode->refresh_rate},
+        };
+      }
+      return {
+        {"status", true},
+        {"available", current.available},
+        {"controllable", current.available},
+        {"detected", current.available},
+        {"enabled", current.enabled},
+        {"output_id", std::string {platf::macos::virtual_display::VIRTUAL_DISPLAY_ID}},
+        {"display_name", current.enabled && current.display_id != 0 ? std::to_string(current.display_id) : std::string {}},
+        {"mode", std::move(active_mode)},
+        {"modes", std::move(modes)},
+      };
+#else
+      return {
+        {"status", true},
+        {"available", false},
+        {"controllable", false},
+        {"detected", false},
+        {"enabled", false},
+        {"modes", nlohmann::json::array()},
+      };
+#endif
+    }
+  }  // namespace
+
+  /**
+   * @brief Query SideLantern virtual display availability, state, and supported modes.
+   * @api_examples{/api/virtual-display|:| GET|:| null}
+   */
+  void getVirtualDisplay(const resp_https_t &response, const req_https_t &request) {
+    if (!authenticate(response, request)) {
+      return;
+    }
+
+    send_response(response, virtual_display_status_json());
+  }
+
+  /**
+   * @brief Enable, disable, or change the resolution/refresh rate of the SideLantern virtual display.
+   * @api_examples{/api/virtual-display|:| POST|:| {"enabled":true,"width":1920,"height":1080,"refreshRate":60}}
+   */
+  void setVirtualDisplay(const resp_https_t &response, const req_https_t &request) {
+    if (!authenticate(response, request)) {
+      return;
+    }
+    const auto client_id = get_client_id(request);
+    if (!validate_csrf_token(response, request, client_id)) {
+      return;
+    }
+    if (!check_content_type(response, request, "application/json")) {
+      return;
+    }
+
+#ifdef __APPLE__
+    try {
+      const auto input = nlohmann::json::parse(request->content.string());
+      if (!input.is_object() || !input.contains("enabled") || !input["enabled"].is_boolean()) {
+        bad_request(response, "Boolean enabled field is required");
+        return;
+      }
+
+      const bool enabled = input["enabled"].get<bool>();
+      if (!enabled) {
+        const auto active_id = platf::macos::virtual_display::active_display_id();
+        const auto capture_output = video::active_capture_output();
+        const bool in_use = active_id && !rtsp_stream::active_sessions().empty() &&
+                            (capture_output == std::to_string(*active_id) ||
+                             display_device::stream_display_claimed() ||
+                             config::video.output_name == platf::macos::virtual_display::VIRTUAL_DISPLAY_ID);
+        if (in_use) {
+          SimpleWeb::CaseInsensitiveMultimap headers;
+          headers.emplace("Content-Type", "application/json");
+          headers.emplace("X-Frame-Options", "DENY");
+          headers.emplace("Content-Security-Policy", "frame-ancestors 'none';");
+          response->write(
+            SimpleWeb::StatusCode::client_error_conflict,
+            nlohmann::json {{"status", false}, {"error", "stream_active"}}.dump(),
+            headers
+          );
+          return;
+        }
+        platf::macos::virtual_display::disable();
+        send_response(response, virtual_display_status_json());
+        return;
+      }
+
+      std::optional<platf::macos::virtual_display::mode_t> requested_mode;
+      if (input.contains("width") || input.contains("height") || input.contains("refreshRate")) {
+        if (!input.contains("width") || !input.contains("height") || !input["width"].is_number_unsigned() || !input["height"].is_number_unsigned() || (input.contains("refreshRate") && !input["refreshRate"].is_number_unsigned())) {
+          bad_request(response, "Invalid virtual display mode");
+          return;
+        }
+        requested_mode = platf::macos::virtual_display::mode_t {
+          input["width"].get<unsigned int>(),
+          input["height"].get<unsigned int>(),
+          input.contains("refreshRate") ? input["refreshRate"].get<unsigned int>() : platf::macos::virtual_display::DEFAULT_MODE.refresh_rate,
+        };
+      } else if (const auto existing = platf::macos::virtual_display::status().current_mode) {
+        requested_mode = existing;
+      }
+
+      if (!platf::macos::virtual_display::enable(requested_mode)) {
+        bad_request(response, "Failed to apply virtual display configuration");
+        return;
+      }
+      send_response(response, virtual_display_status_json());
+    } catch (const nlohmann::json::exception &) {
+      bad_request(response, "Invalid virtual display request");
+    }
+#else
+    bad_request(response, "Virtual display control is not supported on this platform");
+#endif
+  }
+
+  namespace {
+    bool is_valid_magic_dns(std::string_view value) {
+      if (value.size() > 253) {
+        return false;
+      }
+      return std::ranges::all_of(value, [](const unsigned char ch) {
+        return std::isalnum(ch) || ch == '.' || ch == '-';
+      });
+    }
+
+    nlohmann::json remote_access_status_json(const nvhttp::remote_access_config_t &cfg) {
+      return nlohmann::json {
+        {"status", true},
+        {"tailscaleIp", cfg.tailscale_ip},
+        {"magicDns", cfg.magic_dns},
+      };
+    }
+  }  // namespace
+
+  /**
+   * @brief Query registered runtime Tailscale remote-access addresses.
+   * @api_examples{/api/remote-access|:| GET|:| null}
+   */
+  void getRemoteAccess(const resp_https_t &response, const req_https_t &request) {
+    if (!authenticate(response, request)) {
+      return;
+    }
+
+    send_response(response, remote_access_status_json(nvhttp::get_remote_access()));
+  }
+
+  /**
+   * @brief Update registered runtime Tailscale remote-access addresses.
+   * @api_examples{/api/remote-access|:| POST|:| {"tailscaleIp":"100.64.0.10","magicDns":"macbook.tailnet.ts.net"}}
+   */
+  void setRemoteAccess(const resp_https_t &response, const req_https_t &request) {
+    if (!authenticate(response, request)) {
+      return;
+    }
+    const auto client_id = get_client_id(request);
+    if (!validate_csrf_token(response, request, client_id)) {
+      return;
+    }
+    if (!check_content_type(response, request, "application/json")) {
+      return;
+    }
+
+    try {
+      const auto input = nlohmann::json::parse(request->content.string());
+      if (!input.is_object()) {
+        bad_request(response, "JSON object is required");
+        return;
+      }
+      if ((input.contains("tailscaleIp") && !input["tailscaleIp"].is_string()) || (input.contains("magicDns") && !input["magicDns"].is_string())) {
+        bad_request(response, "tailscaleIp and magicDns must be strings");
+        return;
+      }
+
+      nvhttp::remote_access_config_t next;
+      next.tailscale_ip = input.value("tailscaleIp", std::string {});
+      next.magic_dns = input.value("magicDns", std::string {});
+
+      if (!next.tailscale_ip.empty()) {
+        boost::system::error_code ec;
+        const auto parsed = boost::asio::ip::make_address_v4(next.tailscale_ip, ec);
+        if (ec) {
+          bad_request(response, "Invalid Tailscale IPv4 address");
+          return;
+        }
+        next.tailscale_ip = parsed.to_string();
+      }
+
+      if (!next.magic_dns.empty() && !is_valid_magic_dns(next.magic_dns)) {
+        bad_request(response, "Invalid MagicDNS hostname");
+        return;
+      }
+
+      nvhttp::set_remote_access(next);
+      send_response(response, remote_access_status_json(nvhttp::get_remote_access()));
+    } catch (const nlohmann::json::exception &) {
+      bad_request(response, "Invalid remote access request");
+    }
+  }
+
   /**
    * @brief Enable or disable a client.
    * @param response The HTTP response object.
@@ -2625,6 +2848,10 @@ namespace confighttp {
     server.resource["^/api/clients/list$"]["GET"] = getClients;
     server.resource["^/api/sessions$"]["GET"] = getActiveSessions;
     server.resource["^/api/displays$"]["GET"] = getDisplays;
+    server.resource["^/api/virtual-display$"]["GET"] = getVirtualDisplay;
+    server.resource["^/api/virtual-display$"]["POST"] = setVirtualDisplay;
+    server.resource["^/api/remote-access$"]["GET"] = getRemoteAccess;
+    server.resource["^/api/remote-access$"]["POST"] = setRemoteAccess;
     server.resource["^/api/clients/unpair$"]["POST"] = unpair;
     server.resource["^/api/clients/unpair-all$"]["POST"] = unpairAll;
     server.resource["^/api/clients/update$"]["POST"] = updateClient;

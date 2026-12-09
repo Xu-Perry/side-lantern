@@ -127,6 +127,20 @@ API_AVAILABLE(macos(14.0))
  */
 - (void)setFrameWidth:(int)frameWidth frameHeight:(int)frameHeight;
 /**
+ * @brief Update the capture output dimensions and frame rate, reconfiguring a running stream when active.
+ *
+ * @param frameWidth Output frame width in pixels.
+ * @param frameHeight Output frame height in pixels.
+ * @param frameRate Requested capture frame rate in Hz, or non-positive to keep the current rate.
+ */
+- (void)setFrameWidth:(int)frameWidth frameHeight:(int)frameHeight frameRate:(int)frameRate;
+/**
+ * @brief Set the preferred pixel format before capture starts without overriding a live stream's fallback format.
+ *
+ * @param pixelFormat CoreVideo pixel format type to request when configuring the stream.
+ */
+- (void)setPreferredPixelFormat:(OSType)pixelFormat;
+/**
  * @brief Create, configure, and start the capture stream.
  *
  * When a 10-bit capture format is rejected by the runtime, capture falls back to

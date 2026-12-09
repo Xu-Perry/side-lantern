@@ -45,7 +45,16 @@ namespace video {
   std::string active_capture_output();
 
 #ifdef SUNSHINE_TESTS
+  struct encoder_t;
+
   namespace test_support {
+    /**
+     * @brief Check whether a given encoder satisfies live manual video requirements on this platform.
+     * @param encoder Encoder descriptor to inspect.
+     * @return True when live manual video switching is supported for `encoder`.
+     */
+    bool supports_manual_video_settings(const encoder_t &encoder);
+
     /**
      * @brief Publish a sample through the production capture-output snapshot.
      * @param name Sample platform output name.
@@ -69,7 +78,6 @@ namespace video {
     );
   }  // namespace test_support
 #endif
-
 
   /**
    * @brief Encoding configuration requested by a remote client.

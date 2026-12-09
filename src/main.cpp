@@ -6,6 +6,7 @@
 #include <cerrno>
 #include <codecvt>
 #include <csignal>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -41,6 +42,9 @@
 #include "main.h"
 #include "nvhttp.h"
 #include "platform/permissions.h"
+#ifdef __APPLE__
+  #include "platform/macos/misc.h"
+#endif
 #include "process.h"
 #include "system_tray.h"
 #include "upnp.h"
@@ -157,9 +161,14 @@ void mainThreadLoop(const std::shared_ptr<safe::event_t<bool>> &shutdown_event) 
 #endif
 
   if (!run_loop) {
+#ifdef __APPLE__
+    BOOST_LOG(info) << "Starting macOS background event loop"sv;
+    platf::run_background_event_loop(*shutdown_event);
+#else
     BOOST_LOG(info) << "No main thread features enabled, skipping event loop"sv;
     // Wait for shutdown
     shutdown_event->view();
+#endif
     return;
   }
 
@@ -445,9 +454,16 @@ int main(int argc, char *argv[]) {
 
   // Capture the pre-request state so access granted during this launch causes
   // one clean restart after every verifiable required permission is available.
-  const bool permission_restart_needed = !platf::required_permissions_granted(platf::get_permission_statuses());
 #ifdef __APPLE__
-  platf::request_startup_permissions(tray_is_enabled && config::sunshine.system_tray);
+  const bool external_permission_guide = platf::uses_external_permission_guide(std::getenv("SIDELANTERN_MANUAL_PERMISSIONS"));
+#else
+  constexpr bool external_permission_guide = false;
+#endif
+  const bool permission_restart_needed = !external_permission_guide && !platf::required_permissions_granted(platf::get_permission_statuses());
+#ifdef __APPLE__
+  if (!external_permission_guide) {
+    platf::request_startup_permissions(tray_is_enabled && config::sunshine.system_tray);
+  }
 #endif
 
   auto proc_deinit_guard = proc::init();
@@ -492,6 +508,12 @@ int main(int argc, char *argv[]) {
     return lifetime::desired_exit_code;
   }
 
+#ifdef __APPLE__
+  if (!tray_is_enabled || !config::sunshine.system_tray) {
+    platf::init_background_application();
+  }
+#endif
+
   std::jthread httpThread {nvhttp::start};
   std::jthread configThread {confighttp::start};
   std::jthread rtspThread {rtsp_stream::start};
@@ -524,7 +546,7 @@ int main(int argc, char *argv[]) {
 
 #ifdef __APPLE__
   std::jthread macos_audio_permission_requester;
-  if (!permission_restart_needed) {
+  if (!external_permission_guide && !permission_restart_needed) {
     macos_audio_permission_requester = std::jthread([]() {
       platf::request_startup_system_audio_permission();
     });

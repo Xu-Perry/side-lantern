@@ -393,7 +393,7 @@ namespace platf {
       auto *capture = av_capture;
       return vt::make_encode_device(
         pix_fmt,
-        [capture](int width, int height) {
+        [capture](int width, int height, int /*frame_rate*/) {
           [capture setFrameWidth:width frameHeight:height];
         },
         [capture](int pixel_format) {
@@ -467,11 +467,11 @@ namespace platf {
       auto *capture = sc_capture;
       return vt::make_encode_device(
         pix_fmt,
-        [capture](int width, int height) {
-          [capture setFrameWidth:width frameHeight:height];
+        [capture](int width, int height, int frame_rate) {
+          [capture setFrameWidth:width frameHeight:height frameRate:frame_rate];
         },
         [capture](int pixel_format) {
-          capture.pixelFormat = pixel_format;
+          [capture setPreferredPixelFormat:pixel_format];
         }
       );
     }

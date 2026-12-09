@@ -7,6 +7,9 @@
   // test includes
   #include "../../../tests_common.h"
 
+  // standard includes
+  #include <algorithm>
+
   // local includes
   #include "src/platform/macos/misc.h"
 
@@ -61,10 +64,27 @@ TEST(MacosPermissionsTest, LocalNetworkPrivacyStartsWithMacOS15) {
   EXPECT_TRUE(platf::supports_local_network_privacy(27));
 }
 
+TEST(MacosPermissionsTest, DesktopGuideRequiresExplicitOptIn) {
+  EXPECT_FALSE(platf::uses_external_permission_guide(nullptr));
+  EXPECT_FALSE(platf::uses_external_permission_guide("0"));
+  EXPECT_TRUE(platf::uses_external_permission_guide("1"));
+}
+
 TEST(MacosPermissionsTest, StartupSystemAudioProbeRunsOnlyOnce) {
   EXPECT_TRUE(platf::should_request_startup_system_audio_permission(false, false));
   EXPECT_FALSE(platf::should_request_startup_system_audio_permission(false, true));
   EXPECT_FALSE(platf::should_request_startup_system_audio_permission(true, false));
   EXPECT_FALSE(platf::should_request_startup_system_audio_permission(true, true));
+}
+
+TEST(MacosPermissionsTest, UnbundledProcessOmitsNotifications) {
+  const auto statuses = platf::get_permission_statuses();
+  EXPECT_TRUE(std::ranges::any_of(statuses, [](const auto &permission) {
+    return permission.id == "screen_recording";
+  }));
+  EXPECT_FALSE(std::ranges::any_of(statuses, [](const auto &permission) {
+    return permission.id == "notifications";
+  }));
+  EXPECT_FALSE(platf::request_permission("notifications"));
 }
 #endif

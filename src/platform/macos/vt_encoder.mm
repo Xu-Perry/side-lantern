@@ -41,6 +41,13 @@ namespace {
         VTCompressionSessionInvalidate(session);
         CFRelease(session);
       }
+      if (transfer_session) {
+        VTPixelTransferSessionInvalidate(transfer_session);
+        CFRelease(transfer_session);
+      }
+      if (scaled_pool) {
+        CVPixelBufferPoolRelease(scaled_pool);
+      }
     }
 
     /**
@@ -134,10 +141,20 @@ namespace {
         return {};
       }
 
+      CVPixelBufferRef encode_input = pixel_buffer;
+      CVPixelBufferRef scaled_input = nullptr;
+      auto release_scaled = util::fail_guard([&scaled_input] {
+        if (scaled_input) {
+          CVPixelBufferRelease(scaled_input);
+        }
+      });
+
       if (CVPixelBufferGetWidth(pixel_buffer) != (size_t) width || CVPixelBufferGetHeight(pixel_buffer) != (size_t) height) {
-        BOOST_LOG(error) << "VideoToolbox captured frame is "sv << CVPixelBufferGetWidth(pixel_buffer) << 'x' << CVPixelBufferGetHeight(pixel_buffer)
-                         << " but the session expects "sv << width << 'x' << height;
-        return {};
+        scaled_input = scale_pixel_buffer(pixel_buffer);
+        if (!scaled_input) {
+          return {};
+        }
+        encode_input = scaled_input;
       }
 
       {
@@ -156,7 +173,7 @@ namespace {
         CFDictionarySetValue(options, kVTEncodeFrameOptionKey_ForceKeyFrame, kCFBooleanTrue);
         frame_options = options;
       }
-      const auto encode_status = VTCompressionSessionEncodeFrame(session, pixel_buffer, CMTimeMake(frame_index, framerate), kCMTimeInvalid, frame_options, nullptr, nullptr);
+      const auto encode_status = VTCompressionSessionEncodeFrame(session, encode_input, CMTimeMake(frame_index, framerate), kCMTimeInvalid, frame_options, nullptr, nullptr);
       if (frame_options) {
         CFRelease(frame_options);
       }
@@ -327,7 +344,85 @@ namespace {
       set_property(kVTCompressionPropertyKey_YCbCrMatrix, matrix, "YCbCrMatrix"sv);
     }
 
+    /**
+     * @brief Scale a pixel buffer to the session's target dimensions using VTPixelTransferSession.
+     *
+     * Used while capture reconfiguration or encoder priming delivers frames whose size differs
+     * from the newly created compression session.
+     *
+     * @param source Captured pixel buffer to scale.
+     * @return Retained destination pixel buffer owned by the caller, or null on failure.
+     */
+    CVPixelBufferRef scale_pixel_buffer(CVPixelBufferRef source) {
+      if (!transfer_session) {
+        const auto create_status = VTPixelTransferSessionCreate(kCFAllocatorDefault, &transfer_session);
+        if (create_status != noErr || !transfer_session) {
+          BOOST_LOG(error) << "VTPixelTransferSessionCreate failed: "sv << create_status;
+          transfer_session = nullptr;
+          return nullptr;
+        }
+        const auto mode_status = VTSessionSetProperty(transfer_session, kVTPixelTransferPropertyKey_ScalingMode, kVTScalingMode_Letterbox);
+        if (mode_status != noErr) {
+          BOOST_LOG(warning) << "VideoToolbox rejected VTPixelTransfer ScalingMode: "sv << mode_status;
+        }
+      }
+
+      const OSType source_format = CVPixelBufferGetPixelFormatType(source);
+      if (!scaled_pool || scaled_pool_format != source_format) {
+        if (scaled_pool) {
+          CVPixelBufferPoolRelease(scaled_pool);
+          scaled_pool = nullptr;
+          scaled_pool_format = 0;
+        }
+
+        CFNumberRef pool_width = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &width);
+        CFNumberRef pool_height = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &height);
+        CFNumberRef pool_format = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &source_format);
+        CFDictionaryRef io_surface_props = CFDictionaryCreate(kCFAllocatorDefault, nullptr, nullptr, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+        CFMutableDictionaryRef pool_attrs = CFDictionaryCreateMutable(kCFAllocatorDefault, 4, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+
+        CFDictionarySetValue(pool_attrs, kCVPixelBufferWidthKey, pool_width);
+        CFDictionarySetValue(pool_attrs, kCVPixelBufferHeightKey, pool_height);
+        CFDictionarySetValue(pool_attrs, kCVPixelBufferPixelFormatTypeKey, pool_format);
+        CFDictionarySetValue(pool_attrs, kCVPixelBufferIOSurfacePropertiesKey, io_surface_props);
+
+        const auto pool_status = CVPixelBufferPoolCreate(kCFAllocatorDefault, nullptr, pool_attrs, &scaled_pool);
+
+        CFRelease(pool_attrs);
+        CFRelease(io_surface_props);
+        CFRelease(pool_format);
+        CFRelease(pool_height);
+        CFRelease(pool_width);
+
+        if (pool_status != kCVReturnSuccess || !scaled_pool) {
+          BOOST_LOG(error) << "CVPixelBufferPoolCreate failed for VideoToolbox scaling: "sv << pool_status;
+          scaled_pool = nullptr;
+          return nullptr;
+        }
+        scaled_pool_format = source_format;
+      }
+
+      CVPixelBufferRef destination = nullptr;
+      const auto alloc_status = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, scaled_pool, &destination);
+      if (alloc_status != kCVReturnSuccess || !destination) {
+        BOOST_LOG(error) << "CVPixelBufferPoolCreatePixelBuffer failed: "sv << alloc_status;
+        return nullptr;
+      }
+
+      const auto transfer_status = VTPixelTransferSessionTransferImage(transfer_session, source, destination);
+      if (transfer_status != noErr) {
+        BOOST_LOG(error) << "VTPixelTransferSessionTransferImage failed: "sv << transfer_status;
+        CVPixelBufferRelease(destination);
+        return nullptr;
+      }
+
+      return destination;
+    }
+
     VTCompressionSessionRef session = nullptr;
+    VTPixelTransferSessionRef transfer_session = nullptr;  ///< Lazily initialized scaler for transient capture/session size mismatches.
+    CVPixelBufferPoolRef scaled_pool = nullptr;  ///< Reusable pixel buffer pool matching session dimensions.
+    OSType scaled_pool_format = 0;  ///< Pixel format configured for scaled_pool.
     int width = 0;
     int height = 0;
     int framerate = 60;
@@ -353,14 +448,16 @@ namespace {
      * @brief Bind the device to the capture display and select the capture pixel format.
      *
      * @param pix_fmt Sunshine pixel format to capture and encode.
-     * @param resolution_fn Callback that resizes the capture output.
+     * @param capture_config_fn Callback that configures the capture output dimensions and frame rate.
      * @param pixel_format_fn Callback that selects the capture pixel format.
      * @return 0 on success.
      */
-    int init(platf::pix_fmt_e pix_fmt, platf::vt::resolution_fn_t resolution_fn, const platf::vt::pixel_format_fn_t &pixel_format_fn) {
-      this->resolution_fn = std::move(resolution_fn);
+    int init(platf::pix_fmt_e pix_fmt, platf::vt::capture_config_fn_t capture_config_fn, const platf::vt::pixel_format_fn_t &pixel_format_fn) {
+      this->capture_config_fn = std::move(capture_config_fn);
       // Must happen before capture starts; the capture backend snapshots it when the stream is created
-      pixel_format_fn(pix_fmt == platf::pix_fmt_e::p010 ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange);
+      if (pixel_format_fn) {
+        pixel_format_fn(pix_fmt == platf::pix_fmt_e::p010 ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange);
+      }
       return 0;
     }
 
@@ -374,13 +471,15 @@ namespace {
         return false;
       }
 
-      resolution_fn(client_config.width, client_config.height);
-
-      session = std::make_unique<vt_compression_session_t>();
+      auto new_session = std::make_unique<vt_compression_session_t>();
       const CMVideoCodecType codec = client_config.videoFormat == 1 ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264;
-      if (!session->init(codec, client_config, colorspace)) {
-        session.reset();
+      if (!new_session->init(codec, client_config, colorspace)) {
         return false;
+      }
+
+      session = std::move(new_session);
+      if (capture_config_fn) {
+        capture_config_fn(client_config.width, client_config.height, client_config.framerate);
       }
       return true;
     }
@@ -408,7 +507,7 @@ namespace {
     }
 
   private:
-    platf::vt::resolution_fn_t resolution_fn;
+    platf::vt::capture_config_fn_t capture_config_fn;
     std::unique_ptr<vt_compression_session_t> session;
     std::shared_ptr<platf::av_sample_buf_t> sample_buffer;
     std::shared_ptr<platf::av_pixel_buf_t> pixel_buffer;
@@ -549,14 +648,14 @@ namespace platf::vt {
     return std::min(framerate, level_limit);
   }
 
-  std::unique_ptr<vt_encode_device_t> make_encode_device(pix_fmt_e pix_fmt, resolution_fn_t resolution_fn, const pixel_format_fn_t &pixel_format_fn) {
+  std::unique_ptr<vt_encode_device_t> make_encode_device(pix_fmt_e pix_fmt, capture_config_fn_t capture_config_fn, const pixel_format_fn_t &pixel_format_fn) {
     if (pix_fmt != pix_fmt_e::nv12 && pix_fmt != pix_fmt_e::p010) {
       BOOST_LOG(error) << "Unsupported pixel format for the VideoToolbox encoder"sv;
       return nullptr;
     }
 
     auto device = std::make_unique<::vt_encode_device>();
-    if (device->init(pix_fmt, std::move(resolution_fn), pixel_format_fn)) {
+    if (device->init(pix_fmt, std::move(capture_config_fn), pixel_format_fn)) {
       return nullptr;
     }
     return device;

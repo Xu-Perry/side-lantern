@@ -24,6 +24,10 @@
 #include <src/display_device.h>
 #include <src/rtsp.h>
 
+#ifdef __APPLE__
+  #include <src/platform/macos/virtual_display.h>
+#endif
+
 namespace {
   using config_option_e = config::video_t::dd_t::config_option_e;
   using device_prep_t = display_device::SingleDisplayConfiguration::DevicePreparation;
@@ -35,9 +39,7 @@ namespace {
    * @return Active display for stream mode and layout tests.
    */
   display_device::EnumeratedDevice active_display(std::string id, bool primary, int x) {
-    return {.m_device_id = id, .m_display_name = id, .m_info = display_device::EnumeratedDevice::Info {
-      .m_primary = primary, .m_origin_point = {x, 0}
-    }};
+    return {.m_device_id = id, .m_display_name = id, .m_info = display_device::EnumeratedDevice::Info {.m_primary = primary, .m_origin_point = {x, 0}}};
   }
 
   using hdr_option_e = config::video_t::dd_t::hdr_option_e;
@@ -1033,3 +1035,46 @@ TEST(DisplayDeviceRevert, RedockRestoresPendingSettings) {
   EXPECT_GE(manager_ptr->progress().revert_calls, 2);
   EXPECT_TRUE(wait_until_revert_stops());
 }
+
+#ifdef __APPLE__
+TEST(DisplayStreamMode, MacosExtendCreatesAndReleasesVirtualDisplayClaim) {
+  using enum display_device::stream_mode_e;
+  if (!platf::macos::virtual_display::is_available()) {
+    GTEST_SKIP() << "CGVirtualDisplay is unavailable in this environment.";
+  }
+
+  platf::macos::virtual_display::disable();
+  auto cleanup = util::fail_guard([] {
+    platf::macos::virtual_display::disable();
+  });
+
+  const auto targets = display_device::enumerate_mttvdd_targets();
+  ASSERT_TRUE(targets.contains(std::string {platf::macos::virtual_display::VIRTUAL_DISPLAY_ID}));
+
+  const display_device::EnumeratedDeviceList devices {
+    active_display("main", true, 0),
+    display_device::EnumeratedDevice {
+      .m_device_id = std::string {platf::macos::virtual_display::VIRTUAL_DISPLAY_ID},
+      .m_display_name = {},
+      .m_friendly_name = "SideLantern Virtual Display",
+      .m_info = std::nullopt,
+    },
+  };
+  const auto selected = display_device::select_stream_display(extend, devices, "", targets);
+  EXPECT_TRUE(selected.reason.empty());
+  EXPECT_EQ(selected.device_id, platf::macos::virtual_display::VIRTUAL_DISPLAY_ID);
+  EXPECT_TRUE(selected.needs_activation);
+
+  auto claim = display_device::prepare_stream_display(extend, selected);
+  ASSERT_TRUE(claim);
+  EXPECT_TRUE(display_device::stream_display_claimed());
+  const auto active_id = platf::macos::virtual_display::active_display_id();
+  ASSERT_TRUE(active_id.has_value());
+  EXPECT_EQ(display_device::map_output_name(selected.device_id), std::to_string(*active_id));
+
+  claim.reset();
+  EXPECT_FALSE(display_device::stream_display_claimed());
+  EXPECT_FALSE(platf::macos::virtual_display::active_display_id().has_value());
+  EXPECT_TRUE(display_device::map_output_name(selected.device_id).empty());
+}
+#endif

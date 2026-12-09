@@ -15,10 +15,13 @@
 
   // lib includes
   #import <CoreMedia/CoreMedia.h>
+  #import <CoreVideo/CoreVideo.h>
   #import <VideoToolbox/VideoToolbox.h>
 
   // local includes
+  #include <src/platform/macos/av_img_t.h>
   #include <src/platform/macos/vt_encoder.h>
+  #include <src/video.h>
 
 namespace {
   /**
@@ -159,6 +162,54 @@ namespace {
     const size_t sample_size = payload.size();
     EXPECT_EQ(CMSampleBufferCreateReady(kCFAllocatorDefault, block.get(), format, block ? 1 : 0, 0, nullptr, block ? 1 : 0, block ? &sample_size : nullptr, &sample), noErr);
     return cf_ptr<CMSampleBufferRef> {sample};
+  }
+
+  /**
+   * @brief Create an IOSurface-backed NV12 image matching macOS capture buffers.
+   *
+   * @param width Image width in pixels.
+   * @param height Image height in pixels.
+   * @return Populated av_img_t wrapping the CoreMedia sample buffer.
+   */
+  std::unique_ptr<platf::av_img_t> make_nv12_av_img(int width, int height) {
+    CFMutableDictionaryRef io_surface_props = CFDictionaryCreateMutable(kCFAllocatorDefault, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    cf_ptr<CFDictionaryRef> io_surface_props_guard {io_surface_props};
+    CFMutableDictionaryRef pixel_attrs = CFDictionaryCreateMutable(kCFAllocatorDefault, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    cf_ptr<CFDictionaryRef> pixel_attrs_guard {pixel_attrs};
+    CFDictionarySetValue(pixel_attrs, kCVPixelBufferIOSurfacePropertiesKey, io_surface_props);
+
+    CVPixelBufferRef raw_pixel_buffer = nullptr;
+    EXPECT_EQ(CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, pixel_attrs, &raw_pixel_buffer), kCVReturnSuccess);
+    cf_ptr<CVPixelBufferRef> pixel_buffer {raw_pixel_buffer};
+
+    if (CVPixelBufferLockBaseAddress(raw_pixel_buffer, 0) == kCVReturnSuccess) {
+      for (size_t plane = 0; plane < CVPixelBufferGetPlaneCount(raw_pixel_buffer); ++plane) {
+        auto *base = static_cast<uint8_t *>(CVPixelBufferGetBaseAddressOfPlane(raw_pixel_buffer, plane));
+        const size_t bytes_per_row = CVPixelBufferGetBytesPerRowOfPlane(raw_pixel_buffer, plane);
+        const size_t plane_height = CVPixelBufferGetHeightOfPlane(raw_pixel_buffer, plane);
+        std::fill_n(base, bytes_per_row * plane_height, static_cast<uint8_t>(plane == 0 ? 16 : 128));
+      }
+      CVPixelBufferUnlockBaseAddress(raw_pixel_buffer, 0);
+    }
+
+    CMVideoFormatDescriptionRef raw_format = nullptr;
+    EXPECT_EQ(CMVideoFormatDescriptionCreateForImageBuffer(kCFAllocatorDefault, raw_pixel_buffer, &raw_format), noErr);
+    cf_ptr<CMFormatDescriptionRef> format {raw_format};
+
+    CMSampleTimingInfo timing = {kCMTimeInvalid, kCMTimeInvalid, kCMTimeInvalid};
+    CMSampleBufferRef raw_sample = nullptr;
+    EXPECT_EQ(CMSampleBufferCreateForImageBuffer(kCFAllocatorDefault, raw_pixel_buffer, true, nullptr, nullptr, raw_format, &timing, &raw_sample), noErr);
+    cf_ptr<CMSampleBufferRef> sample {raw_sample};
+
+    auto img = std::make_unique<platf::av_img_t>();
+    img->sample_buffer = std::make_shared<platf::av_sample_buf_t>(raw_sample);
+    img->pixel_buffer = std::make_shared<platf::av_pixel_buf_t>(img->sample_buffer->buf);
+    img->data = img->pixel_buffer->data();
+    img->width = width;
+    img->height = height;
+    img->row_pitch = static_cast<int>(CVPixelBufferGetBytesPerRowOfPlane(img->pixel_buffer->buf, 0));
+    img->pixel_pitch = 1;
+    return img;
   }
 }  // namespace
 
@@ -315,5 +366,78 @@ TEST(VTEncoder, H264ExpectedFrameRateWithinLevel52IsUnchanged) {
 TEST(VTEncoder, OtherCodecsAndInvalidSizesAreNotCapped) {
   EXPECT_EQ(platf::vt::expected_frame_rate(kCMVideoCodecType_HEVC, 3840, 2160, 120), 120);
   EXPECT_EQ(platf::vt::expected_frame_rate(kCMVideoCodecType_H264, 0, 2160, 120), 120);
+}
+
+TEST(VTEncoder, ScalesMismatchedPixelBufferAndEncodesIdr) {
+  int configured_width = 0;
+  int configured_height = 0;
+  int configured_fps = 0;
+  int selected_pixel_format = 0;
+
+  auto device = platf::vt::make_encode_device(
+    platf::pix_fmt_e::nv12,
+    [&](int width, int height, int frame_rate) {
+      configured_width = width;
+      configured_height = height;
+      configured_fps = frame_rate;
+    },
+    [&](int pixel_format) {
+      selected_pixel_format = pixel_format;
+    }
+  );
+  ASSERT_NE(device, nullptr);
+  EXPECT_EQ(selected_pixel_format, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange);
+
+  video::config_t config {};
+  config.width = 640;
+  config.height = 360;
+  config.framerate = 30;
+  config.bitrate = 4000;
+  config.videoFormat = 0;
+  const video::sunshine_colorspace_t colorspace {video::colorspace_e::rec709, false, 8};
+
+  if (!device->init_encoder(config, colorspace)) {
+    GTEST_SKIP() << "Hardware VideoToolbox H.264 encoder unavailable in this environment";
+  }
+
+  EXPECT_EQ(configured_width, 640);
+  EXPECT_EQ(configured_height, 360);
+  EXPECT_EQ(configured_fps, 30);
+
+  auto mismatched = make_nv12_av_img(1280, 720);
+  ASSERT_EQ(device->convert(*mismatched), 0);
+  const auto scaled_frame = device->encode_frame(1, true);
+  EXPECT_FALSE(scaled_frame.data.empty());
+  EXPECT_EQ(scaled_frame.frame_index, 1u);
+  EXPECT_TRUE(scaled_frame.idr);
+
+  auto matching = make_nv12_av_img(640, 360);
+  ASSERT_EQ(device->convert(*matching), 0);
+  const auto native_frame = device->encode_frame(2, false);
+  EXPECT_FALSE(native_frame.data.empty());
+  EXPECT_EQ(native_frame.frame_index, 2u);
+}
+
+TEST(VTEncoder, FailedInitDoesNotMutateCaptureConfig) {
+  bool capture_configured = false;
+  auto device = platf::vt::make_encode_device(
+    platf::pix_fmt_e::nv12,
+    [&](int, int, int) {
+      capture_configured = true;
+    },
+    nullptr
+  );
+  ASSERT_NE(device, nullptr);
+
+  video::config_t config {};
+  config.width = 1920;
+  config.height = 1080;
+  config.framerate = 60;
+  config.bitrate = 10000;
+  config.videoFormat = 2;  // AV1 is unsupported by the native VideoToolbox backend.
+  const video::sunshine_colorspace_t colorspace {video::colorspace_e::rec709, false, 8};
+
+  EXPECT_FALSE(device->init_encoder(config, colorspace));
+  EXPECT_FALSE(capture_configured);
 }
 #endif

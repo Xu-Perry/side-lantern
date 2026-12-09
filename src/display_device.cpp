@@ -18,6 +18,7 @@
 #include <optional>
 #include <regex>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -37,16 +38,18 @@
 
 // platform-specific includes
 #ifdef _WIN32
+  #include "platform/windows/utf_utils.h"
+
+  #include <cfgmgr32.h>
   #include <display_device/windows/settings_manager.h>
   #include <display_device/windows/win_api_layer.h>
   #include <display_device/windows/win_display_device.h>
-  #include <cfgmgr32.h>
   #include <setupapi.h>
-
-  #include "platform/windows/utf_utils.h"
 #endif
 
 #ifdef __APPLE__
+  #include "platform/macos/virtual_display.h"
+
   #include <display_device/macos/display_power.h>
   #include <display_device/macos/mac_api_layer.h>
   #include <display_device/macos/mac_display_device.h>
@@ -1143,15 +1146,29 @@ namespace display_device {
      */
     std::optional<std::pair<std::string, Resolution>> remember_virtual_resolution_unlocked() {
       const auto observed = std::exchange(DD_DATA.virtual_resolution, std::nullopt);
-      if (!observed || !DD_DATA.sm_instance) {
+      if (!observed) {
         return std::nullopt;
       }
       std::optional<Resolution> current;
       try {
-        current = DD_DATA.sm_instance->execute([&](auto &settings_iface) {
-          return active_resolution(settings_iface.enumAvailableDevices(), observed->device_id);
-        });
-        if (current && *current != observed->initial) {
+#ifdef __APPLE__
+        if (observed->device_id == platf::macos::virtual_display::VIRTUAL_DISPLAY_ID) {
+          if (const auto active_mode = platf::macos::virtual_display::status().current_mode) {
+            current = Resolution {active_mode->width, active_mode->height};
+          }
+        } else if (DD_DATA.sm_instance) {
+          current = DD_DATA.sm_instance->execute([&](auto &settings_iface) {
+            return active_resolution(settings_iface.enumAvailableDevices(), observed->device_id);
+          });
+        }
+#else
+        if (DD_DATA.sm_instance) {
+          current = DD_DATA.sm_instance->execute([&](auto &settings_iface) {
+            return active_resolution(settings_iface.enumAvailableDevices(), observed->device_id);
+          });
+        }
+#endif
+        if (current && *current != observed->initial && !DD_DATA.virtual_resolution_file.empty()) {
           store_virtual_resolution(DD_DATA.virtual_resolution_file, observed->device_id, *current);
         }
       } catch (const std::exception &error) {
@@ -1239,6 +1256,9 @@ namespace display_device {
         DD_DATA.sm_instance = nullptr;
         DD_DATA.apply_virtual_resolution = {};
         DD_DATA.set_pending_single_display_mode = {};
+#ifdef __APPLE__
+        platf::macos::virtual_display::disable();
+#endif
       }
     };
 
@@ -1264,6 +1284,12 @@ namespace display_device {
   }
 
   std::string map_output_name(const std::string &output_name) {
+#ifdef __APPLE__
+    if (output_name == platf::macos::virtual_display::VIRTUAL_DISPLAY_ID) {
+      const auto active_id = platf::macos::virtual_display::active_display_id();
+      return active_id ? std::to_string(*active_id) : std::string {};
+    }
+#endif
     std::lock_guard lock {DD_DATA.mutex};
     if (!DD_DATA.sm_instance) {
       // Fallback to giving back the output name if the platform is not supported.
@@ -1400,9 +1426,7 @@ namespace display_device {
       ULONG type {};
       std::array<wchar_t, 1024> hardware_ids {};
       ULONG bytes = sizeof(hardware_ids);
-      if (CM_Get_DevNode_Registry_PropertyW(parent, CM_DRP_HARDWAREID, &type, hardware_ids.data(), &bytes, 0) != CR_SUCCESS ||
-          type != REG_MULTI_SZ || bytes < 2 * sizeof(wchar_t) || bytes > sizeof(hardware_ids) || bytes % sizeof(wchar_t) != 0 ||
-          hardware_ids[bytes / sizeof(wchar_t) - 1] != L'\0') {
+      if (CM_Get_DevNode_Registry_PropertyW(parent, CM_DRP_HARDWAREID, &type, hardware_ids.data(), &bytes, 0) != CR_SUCCESS || type != REG_MULTI_SZ || bytes < 2 * sizeof(wchar_t) || bytes > sizeof(hardware_ids) || bytes % sizeof(wchar_t) != 0 || hardware_ids[bytes / sizeof(wchar_t) - 1] != L'\0') {
         continue;
       }
       for (std::wstring_view ids {hardware_ids.data(), bytes / sizeof(wchar_t)}; !ids.empty() && ids.front() != L'\0';) {
@@ -1419,13 +1443,37 @@ namespace display_device {
         ids.remove_prefix(length + 1);
       }
     }
+#elif defined(__APPLE__)
+    if (platf::macos::virtual_display::is_available()) {
+      targets.emplace(platf::macos::virtual_display::VIRTUAL_DISPLAY_ID);
+    }
 #endif
     return targets;
   }
 
+  EnumeratedDeviceList enumerate_stream_devices() {
+    auto devices = enumerate_devices();
+#ifdef __APPLE__
+    if (const auto active_id = platf::macos::virtual_display::active_display_id()) {
+      const auto display_name = std::to_string(*active_id);
+      const auto it = std::ranges::find(devices, display_name, &EnumeratedDevice::m_display_name);
+      if (it != devices.end()) {
+        it->m_device_id = std::string {platf::macos::virtual_display::VIRTUAL_DISPLAY_ID};
+      }
+    } else if (platf::macos::virtual_display::is_available()) {
+      devices.push_back(EnumeratedDevice {.m_device_id = std::string {platf::macos::virtual_display::VIRTUAL_DISPLAY_ID}, .m_display_name = {}, .m_friendly_name = "SideLantern Virtual Display", .m_info = std::nullopt});
+    }
+#endif
+    return devices;
+  }
+
   stream_display_t select_stream_display(stream_mode_e mode, const EnumeratedDeviceList &devices, std::string_view configured_output, const StringSet &virtual_targets) {
-    const auto active = [](const auto &device) { return device.m_info && !device.m_device_id.empty() && !device.m_display_name.empty(); };
-    const auto primary = std::ranges::find_if(devices, [&](const auto &device) { return active(device) && device.m_info->m_primary; });
+    const auto active = [](const auto &device) {
+      return device.m_info && !device.m_device_id.empty() && !device.m_display_name.empty();
+    };
+    const auto primary = std::ranges::find_if(devices, [&](const auto &device) {
+      return active(device) && device.m_info->m_primary;
+    });
     if (mode == stream_mode_e::primary) {
       if (primary == devices.end()) {
         return {.reason = "primary_display_unavailable"};
@@ -1444,19 +1492,23 @@ namespace display_device {
       return eligible(device) && device.m_device_id == configured_output;
     });
     if (target == devices.end()) {
-      const auto automatic = [&](const auto &device) { return eligible(device) && virtual_targets.contains(device.m_device_id); };
+      const auto automatic = [&](const auto &device) {
+        return eligible(device) && virtual_targets.contains(device.m_device_id);
+      };
       target = std::ranges::find_if(devices, automatic);
       if (target != devices.end() && std::ranges::find_if(std::next(target), devices.end(), automatic) != devices.end()) {
         return {.reason = "multiple_secondary_displays"};
       }
     }
     if (target == devices.end() || (target->m_info && std::ranges::any_of(devices, [&](const auto &device) {
-          return &device != &*target && device.m_info && device.m_info->m_origin_point == target->m_info->m_origin_point;
-        }))) {
+                                      return &device != &*target && device.m_info && device.m_info->m_origin_point == target->m_info->m_origin_point;
+                                    }))) {
       return {.reason = "secondary_display_unavailable"};
     }
     const auto needs_activation = !target->m_info;
-    if (mode == stream_mode_e::secondary && std::ranges::count_if(devices, [](const auto &device) { return device.m_info.has_value(); }) != (needs_activation ? 1 : 2)) {
+    if (mode == stream_mode_e::secondary && std::ranges::count_if(devices, [](const auto &device) {
+                                              return device.m_info.has_value();
+                                            }) != (needs_activation ? 1 : 2)) {
       return {.reason = "other_displays_active"};
     }
     return {target->m_device_id, target->m_display_name, {}, needs_activation, virtual_targets.contains(target->m_device_id)};
@@ -1470,16 +1522,22 @@ namespace display_device {
     public:
       bool restore_layout {false};  ///< Whether applying the temporary layout was attempted.
       bool remember_resolution {false};  ///< Whether a virtual desktop resolution is tracked for this capture.
+      bool destroy_macos_virtual_display {false};  ///< Whether a temporary macOS virtual display should be removed on release.
 
       /** @brief Restore the display configuration before allowing another launch. */
       ~stream_display_claim_t() override {
-        if (restore_layout || remember_resolution) {
+        if (restore_layout || remember_resolution || destroy_macos_virtual_display) {
           std::lock_guard lock {DD_DATA.mutex};
           if (restore_layout) {
             revert_configuration_unlocked(revert_option_e::try_indefinitely);
-          } else {
+          } else if (remember_resolution) {
             remember_virtual_resolution_unlocked();
           }
+#ifdef __APPLE__
+          if (destroy_macos_virtual_display) {
+            platf::macos::virtual_display::disable();
+          }
+#endif
         }
         explicit_capture_claimed = false;
       }
@@ -1500,6 +1558,59 @@ namespace display_device {
     }
 
     std::lock_guard lock {DD_DATA.mutex};
+#ifdef __APPLE__
+    if (target.device_id == platf::macos::virtual_display::VIRTUAL_DISPLAY_ID) {
+      if (mode != stream_mode_e::extend) {
+        return {};
+      }
+      auto active_id = platf::macos::virtual_display::active_display_id();
+      if (!active_id) {
+        std::optional<Resolution> preferred;
+        if (!DD_DATA.virtual_resolution_file.empty()) {
+          preferred = load_virtual_resolution(DD_DATA.virtual_resolution_file, target.device_id);
+        }
+        const auto requested_mode = preferred ? platf::macos::virtual_display::mode_t {preferred->m_width, preferred->m_height, platf::macos::virtual_display::DEFAULT_MODE.refresh_rate} : platf::macos::virtual_display::DEFAULT_MODE;
+        if (!platf::macos::virtual_display::enable(requested_mode) && (!preferred || !platf::macos::virtual_display::enable(platf::macos::virtual_display::DEFAULT_MODE))) {
+          return {};
+        }
+        active_id = platf::macos::virtual_display::active_display_id();
+        if (!active_id) {
+          return {};
+        }
+        if (DD_DATA.sm_instance) {
+          const auto expected_name = std::to_string(*active_id);
+          bool visible = false;
+          for (int attempt = 0; attempt < 40; ++attempt) {
+            const auto current_devices = DD_DATA.sm_instance->execute([](auto &settings_iface) {
+              return settings_iface.enumAvailableDevices();
+            });
+            visible = std::ranges::any_of(current_devices, [&](const auto &device) {
+              return device.m_info.has_value() && device.m_display_name == expected_name;
+            });
+            if (visible) {
+              break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds {50});
+          }
+          if (!visible) {
+            platf::macos::virtual_display::disable();
+            return {};
+          }
+        }
+        claim->destroy_macos_virtual_display = true;
+      }
+      if (!DD_DATA.virtual_resolution_file.empty()) {
+        if (const auto current_mode = platf::macos::virtual_display::status().current_mode) {
+          DD_DATA.virtual_resolution = virtual_resolution_observation_t {
+            target.device_id,
+            Resolution {current_mode->width, current_mode->height}
+          };
+          claim->remember_resolution = true;
+        }
+      }
+      return claim;
+    }
+#endif
     if (!DD_DATA.sm_instance) {
       return {};
     }
@@ -1573,16 +1684,20 @@ namespace display_device {
       if (mode == stream_mode_e::extend) {
         const auto prepared = select_stream_display(mode, devices, target.device_id);
         if (!prepared.reason.empty() || prepared.needs_activation || !std::ranges::all_of(before, [&](const auto &original) {
-          if (!original.m_info) {
-            return true;
-          }
-          const auto existing = std::ranges::find(devices, original.m_device_id, &EnumeratedDevice::m_device_id);
-          return existing != devices.end() && existing->m_info == original.m_info;
-        })) {
+              if (!original.m_info) {
+                return true;
+              }
+              const auto existing = std::ranges::find(devices, original.m_device_id, &EnumeratedDevice::m_device_id);
+              return existing != devices.end() && existing->m_info == original.m_info;
+            })) {
           return false;
         }
-      } else if (std::ranges::count_if(devices, [](const auto &device) { return device.m_info.has_value(); }) != 1 ||
-                 !std::ranges::any_of(devices, [&](const auto &device) { return device.m_info && device.m_device_id == target.device_id; })) {
+      } else if (std::ranges::count_if(devices, [](const auto &device) {
+                   return device.m_info.has_value();
+                 }) != 1 ||
+                 !std::ranges::any_of(devices, [&](const auto &device) {
+                   return device.m_info && device.m_device_id == target.device_id;
+                 })) {
         return false;
       }
       track_resolution(devices);

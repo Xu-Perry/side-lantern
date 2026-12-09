@@ -349,6 +349,10 @@ protected:
     server->resource["^/api/apps$"]["POST"] = confighttp::saveApp;
     server->resource["^/api/sessions$"]["GET"] = confighttp::getActiveSessions;
     server->resource["^/api/displays$"]["GET"] = confighttp::getDisplays;
+    server->resource["^/api/virtual-display$"]["GET"] = confighttp::getVirtualDisplay;
+    server->resource["^/api/virtual-display$"]["POST"] = confighttp::setVirtualDisplay;
+    server->resource["^/api/remote-access$"]["GET"] = confighttp::getRemoteAccess;
+    server->resource["^/api/remote-access$"]["POST"] = confighttp::setRemoteAccess;
     server->default_resource["GET"] = confighttp::getFallbackPage;
 
     // Start server
@@ -2308,4 +2312,58 @@ TEST_F(ConfigHttpTest, SaveAppOmitsNullOptionalFieldsAndPreservesConfiguredValue
     EXPECT_FALSE(app.at("prep-cmd").at(0).contains("undo"));
     EXPECT_FALSE(app.at("prep-cmd").at(0).contains("elevated"));
   }
+}
+
+TEST_F(ConfigHttpTest, VirtualDisplayEndpointsRequireAuthenticationAndHandleRequests) {
+  auto unauthenticated = client->request("GET", "/api/virtual-display");
+  EXPECT_EQ(unauthenticated->status_code, "401 Unauthorized");
+
+  auto headers = authenticated_json_headers();
+  auto status_response = client->request("GET", "/api/virtual-display", "", headers);
+  ASSERT_EQ(status_response->status_code, "200 OK");
+  const auto status_json = nlohmann::json::parse(status_response->content.string());
+  EXPECT_EQ(status_json.at("status"), true);
+  EXPECT_TRUE(status_json.at("modes").is_array());
+
+  auto invalid_post = client->request("POST", "/api/virtual-display", "{}", headers);
+  EXPECT_EQ(invalid_post->status_code, "400 Bad Request");
+}
+
+TEST_F(ConfigHttpTest, RemoteAccessEndpointsValidateAndUpdateState) {
+  auto cleanup = util::fail_guard([] {
+    nvhttp::set_remote_access({});
+  });
+
+  EXPECT_EQ(client->request("GET", "/api/remote-access")->status_code, "401 Unauthorized");
+
+  const auto headers = authenticated_json_headers();
+  const auto invalid_ip = client->request(
+    "POST",
+    "/api/remote-access",
+    nlohmann::json {{"tailscaleIp", "not-an-ip"}}.dump(),
+    headers
+  );
+  EXPECT_EQ(invalid_ip->status_code, "400 Bad Request");
+
+  const auto valid_post = client->request(
+    "POST",
+    "/api/remote-access",
+    nlohmann::json {{"tailscaleIp", "100.64.0.12"}, {"magicDns", "macbook.tailnet.ts.net"}}.dump(),
+    headers
+  );
+  ASSERT_EQ(valid_post->status_code, "200 OK");
+  const auto updated = nlohmann::json::parse(valid_post->content.string());
+  EXPECT_EQ(updated.at("status"), true);
+  EXPECT_EQ(updated.at("tailscaleIp"), "100.64.0.12");
+  EXPECT_EQ(updated.at("magicDns"), "macbook.tailnet.ts.net");
+
+  const auto get_resp = client->request("GET", "/api/remote-access", "", headers);
+  ASSERT_EQ(get_resp->status_code, "200 OK");
+  EXPECT_EQ(nlohmann::json::parse(get_resp->content.string()), updated);
+
+  const auto cleared = client->request("POST", "/api/remote-access", "{}", headers);
+  ASSERT_EQ(cleared->status_code, "200 OK");
+  const auto cleared_json = nlohmann::json::parse(cleared->content.string());
+  EXPECT_EQ(cleared_json.at("tailscaleIp"), "");
+  EXPECT_EQ(cleared_json.at("magicDns"), "");
 }

@@ -8,6 +8,7 @@
 // standard includes
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <charconv>
 #include <chrono>
 #include <filesystem>
@@ -25,6 +26,8 @@
 #include <boost/property_tree/json_parser.hpp>
 #include <boost/property_tree/ptree.hpp>
 #include <boost/property_tree/xml_parser.hpp>
+#include <nlohmann/json.hpp>
+#include <openssl/crypto.h>
 #include <Simple-Web-Server/server_http.hpp>
 
 // local includes
@@ -41,6 +44,9 @@
 #include "network.h"
 #include "nvhttp.h"
 #include "platform/common.h"
+#ifdef __APPLE__
+  #include "platform/macos/lock_screen.h"
+#endif
 #include "process.h"
 #include "rtsp.h"
 #include "string_hash.h"
@@ -70,6 +76,100 @@ namespace nvhttp {
     static std::mutex mutex;
     return mutex;
   }
+
+  namespace {
+    std::mutex &remote_access_mutex() {
+      static std::mutex mutex;
+      return mutex;
+    }
+
+    remote_access_config_t &remote_access_state() {
+      static remote_access_config_t state;
+      return state;
+    }
+
+    /**
+     * @brief Normalize a DNS hostname or HTTP Host header host component.
+     *
+     * @param host Raw hostname or IP literal without port.
+     * @return Lowercased host with trailing dot removed.
+     */
+    std::string normalize_host(std::string_view host) {
+      while (!host.empty() && host.back() == '.') {
+        host.remove_suffix(1);
+      }
+      std::string normalized;
+      normalized.reserve(host.size());
+      for (const unsigned char ch : host) {
+        normalized.push_back(static_cast<char>(std::tolower(ch)));
+      }
+      return normalized;
+    }
+
+    /**
+     * @brief Extract the bare host component from an HTTP Host header value.
+     *
+     * @param header_value Value of the HTTP Host header.
+     * @return Normalized host string, or empty when invalid.
+     */
+    std::string extract_host_header(std::string_view header_value) {
+      while (!header_value.empty() && std::isspace(static_cast<unsigned char>(header_value.front()))) {
+        header_value.remove_prefix(1);
+      }
+      while (!header_value.empty() && std::isspace(static_cast<unsigned char>(header_value.back()))) {
+        header_value.remove_suffix(1);
+      }
+      if (header_value.empty()) {
+        return {};
+      }
+      if (header_value.front() == '[') {
+        const auto close_bracket = header_value.find(']');
+        if (close_bracket == std::string_view::npos) {
+          return {};
+        }
+        return normalize_host(header_value.substr(1, close_bracket - 1));
+      }
+      const auto first_colon = header_value.find(':');
+      if (first_colon != std::string_view::npos && header_value.find(':', first_colon + 1) == std::string_view::npos) {
+        header_value = header_value.substr(0, first_colon);
+      }
+      return normalize_host(header_value);
+    }
+
+    /**
+     * @brief Return the registered Tailscale IPv4 when a loopback request targets the Tailscale host.
+     *
+     * @param local_addr Local socket endpoint address that accepted the connection.
+     * @param headers HTTP request headers.
+     * @return Registered Tailscale IPv4 when proxied from Tailscale; otherwise empty.
+     */
+    std::optional<std::string> resolve_tailscale_host(
+      const boost::asio::ip::address &local_addr,
+      const SimpleWeb::CaseInsensitiveMultimap &headers
+    ) {
+      if (!local_addr.is_loopback()) {
+        return std::nullopt;
+      }
+      const auto [host_begin, host_end] = headers.equal_range("Host");
+      if (host_begin == host_end || std::next(host_begin) != host_end) {
+        return std::nullopt;
+      }
+      const auto host = extract_host_header(host_begin->second);
+      if (host.empty()) {
+        return std::nullopt;
+      }
+
+      std::lock_guard lock {remote_access_mutex()};
+      const auto &state = remote_access_state();
+      if (state.tailscale_ip.empty()) {
+        return std::nullopt;
+      }
+      if (host == state.tailscale_ip || (!state.magic_dns.empty() && host == state.magic_dns)) {
+        return state.tailscale_ip;
+      }
+      return std::nullopt;
+    }
+  }  // namespace
 
   /**
    * @brief HTTPS server backend that adds Sunshine's client-certificate verification.
@@ -213,7 +313,9 @@ namespace nvhttp {
       }
 
       std::lock_guard lock {verified_connections_mutex};
-      std::erase_if(verified_connections, [](const auto &entry) { return entry.second.connection.expired(); });
+      std::erase_if(verified_connections, [](const auto &entry) {
+        return entry.second.connection.expired();
+      });
       verified_connections.insert_or_assign({local, remote}, verified_connection_t {session->connection, std::move(certificate)});
       return true;
     }
@@ -1414,7 +1516,9 @@ namespace nvhttp {
     // have that implemented. For now, we will emulate the behavior of GFE+GS-IPv6-Forwarder,
     // which returns 127.0.0.1 as LocalIP for IPv6 connections. Moonlight clients with IPv6
     // support know to ignore this bogus address.
-    if (local_endpoint.address().is_v6() && !local_endpoint.address().to_v6().is_v4_mapped()) {
+    if (const auto ts_ip = resolve_tailscale_host(local_endpoint.address(), request->header)) {
+      tree.put("root.LocalIP", *ts_ip);
+    } else if (local_endpoint.address().is_v6() && !local_endpoint.address().to_v6().is_v4_mapped()) {
       tree.put("root.LocalIP", "127.0.0.1");
     } else {
       tree.put("root.LocalIP", net::addr_to_normalized_string(local_endpoint.address()));
@@ -1512,6 +1616,11 @@ namespace nvhttp {
     display_device::stream_display_t mode_display([[maybe_unused]] stream_mode_e mode, [[maybe_unused]] const display_device::EnumeratedDeviceList &devices, [[maybe_unused]] const display_device::StringSet &virtual_targets) {
 #ifdef _WIN32
       return display_device::select_stream_display(mode, devices, config::video.output_name, virtual_targets);
+#elif defined(__APPLE__)
+      if (mode == stream_mode_e::secondary) {
+        return {{}, {}, "unsupported_platform"};
+      }
+      return display_device::select_stream_display(mode, devices, config::video.output_name, virtual_targets);
 #else
       return {{}, {}, "unsupported_platform"};
 #endif
@@ -1537,7 +1646,9 @@ namespace nvhttp {
      */
     std::optional<stream_request_t> validate_stream_request(const args_t &args, pt::ptree &tree) {
       const auto [first, last] = args.equal_range("sidelantern_mode");
-      const auto requested = first == last ? stream_modes.end() : std::ranges::find(stream_modes, first->second, [](const auto &item) { return item.first; });
+      const auto requested = first == last ? stream_modes.end() : std::ranges::find(stream_modes, first->second, [](const auto &item) {
+        return item.first;
+      });
       if (first != last && (requested == stream_modes.end() || std::next(first) != last)) {
         reject_stream_mode(tree, 400, "unknown_mode");
         return std::nullopt;
@@ -1547,7 +1658,7 @@ namespace nvhttp {
         return stream_request_t {{}, {}, std::move(current)};
       }
       const auto virtual_targets = requested->second == stream_mode_e::primary ? display_device::StringSet {} : display_device::enumerate_mttvdd_targets();
-      auto display = mode_display(requested->second, display_device::enumerate_devices(), virtual_targets);
+      auto display = mode_display(requested->second, display_device::enumerate_stream_devices(), virtual_targets);
       if (!display.reason.empty()) {
         reject_stream_mode(tree, display.reason == "unsupported_platform" ? 501 : 503, display.reason);
         return std::nullopt;
@@ -1585,14 +1696,14 @@ namespace nvhttp {
      */
     void stream_mode_list(const resp_https_t &response) {
       const auto joining = rtsp_stream::current_capture_display().has_value();
-      const auto devices = joining ? display_device::EnumeratedDeviceList {} : display_device::enumerate_devices();
+      const auto devices = joining ? display_device::EnumeratedDeviceList {} : display_device::enumerate_stream_devices();
       const auto virtual_targets = joining ? display_device::StringSet {} : display_device::enumerate_mttvdd_targets();
       pt::ptree tree;
       auto &root = tree.add_child("root", pt::ptree {});
       root.put("<xmlattr>.status_code", 200);
       root.put("<xmlattr>.version", 1);
       root.put("<xmlattr>.join_current", joining ? 1 : 0);
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
       root.put("<xmlattr>.manual_video_version", 1);
 #endif
       for (const auto &[id, mode] : stream_modes) {
@@ -1654,9 +1765,7 @@ namespace nvhttp {
         const auto height = manual_video_query_value(args, "height");
         const auto fps = manual_video_query_value(args, "fps");
         const auto bitrate = manual_video_query_value(args, "bitrate_kbps");
-        if (!id || !width || !height || !fps || !bitrate || args.size() != 5 ||
-            *width < 64 || *width > 7680 || *height < 64 || *height > 7680 || *width % 2 != 0 || *height % 2 != 0 ||
-            *width * *height > 7680 * 4320 || *fps < 1 || *fps > 240 || *bitrate < 500 || *bitrate > 250000) {
+        if (!id || !width || !height || !fps || !bitrate || args.size() != 5 || *width < 64 || *width > 7680 || *height < 64 || *height > 7680 || *width % 2 != 0 || *height % 2 != 0 || *width * *height > 7680 * 4320 || *fps < 1 || *fps > 240 || *bitrate < 500 || *bitrate > 250000) {
           status = 400;
           root.put("reason", "invalid_video_settings");
         } else if (*id != session->id) {
@@ -1683,6 +1792,236 @@ namespace nvhttp {
       root.put("height", snapshot.current.height);
       root.put("fps", snapshot.current.fps);
       root.put("bitrate_kbps", snapshot.current.bitrate_kbps);
+    }
+
+    /**
+     * @brief Write a JSON response with no-store caching and close-after-response semantics.
+     *
+     * @param response HTTPS response object to populate.
+     * @param status HTTP status code.
+     * @param payload JSON object to serialize.
+     */
+    void write_json_response(const resp_https_t &response, SimpleWeb::StatusCode status, const nlohmann::json &payload) {
+      response->write(
+        status,
+        payload.dump(),
+        {{"Content-Type", "application/json"}, {"Cache-Control", "no-store"}}
+      );
+      response->close_connection_after_response = true;
+    }
+
+    /**
+     * @brief Query host lock-screen state and local unlock capability.
+     *
+     * @param response HTTPS response object to populate.
+     */
+    void lock_screen_status(const resp_https_t &response) {
+#ifdef __APPLE__
+  #ifdef SUNSHINE_TESTS
+      const auto options = platf::macos::lock_screen::test_support::active_options();
+  #else
+      const platf::macos::lock_screen::unlock_options_t options {};
+  #endif
+      const auto status = platf::macos::lock_screen::query_status(options);
+      write_json_response(
+        response,
+        SimpleWeb::StatusCode::success_ok,
+        {
+          {"locked", status.locked},
+          {"unlockSupported", status.unlock_supported},
+          {"reason", status.unlock_supported ? "ok" : "screen_sharing_disabled"},
+          {"platform", "macos"},
+        }
+      );
+#elif defined(_WIN32)
+      write_json_response(
+        response,
+        SimpleWeb::StatusCode::success_ok,
+        {
+          {"locked", false},
+          {"unlockSupported", false},
+          {"reason", "unsupported_platform"},
+          {"platform", "windows"},
+        }
+      );
+#else
+      write_json_response(
+        response,
+        SimpleWeb::StatusCode::success_ok,
+        {
+          {"locked", false},
+          {"unlockSupported", false},
+          {"reason", "unsupported_platform"},
+          {"platform", "linux"},
+        }
+      );
+#endif
+    }
+
+    /**
+     * @brief Attempt to unlock the host lock screen via local RFB Security Type 30.
+     *
+     * @param response HTTPS response object to populate.
+     * @param request HTTPS request containing JSON credentials.
+     */
+    void lock_screen_unlock(const resp_https_t &response, const req_https_t &request) {
+#ifndef __APPLE__
+      (void) request;
+      write_json_response(
+        response,
+        SimpleWeb::StatusCode::client_error_bad_request,
+        {
+          {"unlocked", false},
+          {"locked", false},
+          {"reason", "unsupported_platform"},
+        }
+      );
+#else
+  #ifdef SUNSHINE_TESTS
+      const auto options = platf::macos::lock_screen::test_support::active_options();
+  #else
+      const platf::macos::lock_screen::unlock_options_t options {};
+  #endif
+
+      std::string body = request->content.string();
+      std::string password;
+      std::string username;
+      auto secret_guard = util::fail_guard([&]() {
+        if (!body.empty()) {
+          OPENSSL_cleanse(body.data(), body.size());
+          body.clear();
+        }
+        if (!password.empty()) {
+          OPENSSL_cleanse(password.data(), password.size());
+          password.clear();
+        }
+        if (!username.empty()) {
+          OPENSSL_cleanse(username.data(), username.size());
+          username.clear();
+        }
+      });
+
+      const auto query_locked = [&]() -> bool {
+        return options.is_locked_fn ? options.is_locked_fn() : platf::macos::lock_screen::is_screen_locked();
+      };
+
+      auto parsed = nlohmann::json::parse(body, nullptr, false);
+      if (parsed.is_discarded() || !parsed.is_object()) {
+        write_json_response(
+          response,
+          SimpleWeb::StatusCode::client_error_bad_request,
+          {
+            {"unlocked", false},
+            {"locked", query_locked()},
+            {"reason", "invalid_request"},
+          }
+        );
+        return;
+      }
+
+      if (!parsed.contains("password") || !parsed["password"].is_string()) {
+        write_json_response(
+          response,
+          SimpleWeb::StatusCode::client_error_bad_request,
+          {
+            {"unlocked", false},
+            {"locked", query_locked()},
+            {"reason", "invalid_request"},
+          }
+        );
+        return;
+      }
+
+      {
+        auto &pw_ref = parsed["password"].get_ref<std::string &>();
+        password = pw_ref;
+        if (!pw_ref.empty()) {
+          OPENSSL_cleanse(pw_ref.data(), pw_ref.size());
+          pw_ref.clear();
+        }
+      }
+
+      if (parsed.contains("username") && !parsed["username"].is_null()) {
+        if (!parsed["username"].is_string()) {
+          write_json_response(
+            response,
+            SimpleWeb::StatusCode::client_error_bad_request,
+            {
+              {"unlocked", false},
+              {"locked", query_locked()},
+              {"reason", "invalid_request"},
+            }
+          );
+          return;
+        }
+        auto &user_ref = parsed["username"].get_ref<std::string &>();
+        username = user_ref;
+        if (!user_ref.empty()) {
+          OPENSSL_cleanse(user_ref.data(), user_ref.size());
+          user_ref.clear();
+        }
+      }
+
+      if (password.empty()) {
+        write_json_response(
+          response,
+          SimpleWeb::StatusCode::client_error_bad_request,
+          {
+            {"unlocked", false},
+            {"locked", query_locked()},
+            {"reason", "invalid_request"},
+          }
+        );
+        return;
+      }
+
+      const auto outcome = platf::macos::lock_screen::unlock_with_rfb(password, username, options);
+      SimpleWeb::StatusCode status = SimpleWeb::StatusCode::client_error_conflict;
+      switch (outcome.result) {
+        case platf::macos::lock_screen::unlock_result_e::ok:
+        case platf::macos::lock_screen::unlock_result_e::already_unlocked:
+          status = SimpleWeb::StatusCode::success_ok;
+          break;
+        case platf::macos::lock_screen::unlock_result_e::invalid_request:
+          status = SimpleWeb::StatusCode::client_error_bad_request;
+          break;
+        case platf::macos::lock_screen::unlock_result_e::invalid_credentials:
+          status = SimpleWeb::StatusCode::client_error_unauthorized;
+          break;
+        case platf::macos::lock_screen::unlock_result_e::screen_sharing_disabled:
+          status = SimpleWeb::StatusCode::server_error_service_unavailable;
+          break;
+        case platf::macos::lock_screen::unlock_result_e::still_locked:
+          status = SimpleWeb::StatusCode::client_error_conflict;
+          break;
+      }
+
+      write_json_response(
+        response,
+        status,
+        {
+          {"unlocked", outcome.unlocked},
+          {"locked", outcome.locked},
+          {"reason", std::string {platf::macos::lock_screen::unlock_result_reason(outcome.result)}},
+        }
+      );
+#endif
+    }
+
+    /**
+     * @brief Wake the macOS display before configuring capture for a stream launch or resume.
+     */
+    void wake_display_for_stream() {
+#ifdef __APPLE__
+  #ifdef SUNSHINE_TESTS
+      const auto options = platf::macos::lock_screen::test_support::active_options();
+      if (options.wake_display_fn) {
+        options.wake_display_fn();
+        return;
+      }
+  #endif
+      platf::macos::lock_screen::wake_display();
+#endif
     }
   }  // namespace
 
@@ -1746,7 +2085,12 @@ namespace nvhttp {
 
     host_audio = util::from_view(get_arg(args, "localAudioPlayMode"));
     auto launch_session = make_launch_session(host_audio, args, client);
+    const auto ts_ip = resolve_tailscale_host(request->local_endpoint().address(), request->header);
+    if (ts_ip) {
+      launch_session->via_tailscale = true;
+    }
 
+    wake_display_for_stream();
     if (!stream_request->mode && !stream_request->current_display && rtsp_stream::session_count() == 0) {
       // The display should be restored in case something fails as there are no other sessions.
       revert_display_configuration = true;
@@ -1800,7 +2144,7 @@ namespace nvhttp {
       std::format(
         "{}{}:{}",
         launch_session->rtsp_url_scheme,
-        net::addr_to_url_escaped_string(request->local_endpoint().address()),
+        ts_ip ? *ts_ip : net::addr_to_url_escaped_string(request->local_endpoint().address()),
         static_cast<int>(net::map_port(rtsp_stream::RTSP_SETUP_PORT))
       )
     );
@@ -1869,7 +2213,12 @@ namespace nvhttp {
       host_audio = util::from_view(get_arg(args, "localAudioPlayMode"));
     }
     const auto launch_session = make_launch_session(host_audio, args, client);
+    const auto ts_ip = resolve_tailscale_host(request->local_endpoint().address(), request->header);
+    if (ts_ip) {
+      launch_session->via_tailscale = true;
+    }
 
+    wake_display_for_stream();
     if (no_active_sessions && !stream_request->mode) {
       // We want to prepare display only if there are no active sessions at
       // the moment. This should be done before probing encoders as it could
@@ -1910,7 +2259,7 @@ namespace nvhttp {
       std::format(
         "{}{}:{}",
         launch_session->rtsp_url_scheme,
-        net::addr_to_url_escaped_string(request->local_endpoint().address()),
+        ts_ip ? *ts_ip : net::addr_to_url_escaped_string(request->local_endpoint().address()),
         static_cast<int>(net::map_port(rtsp_stream::RTSP_SETUP_PORT))
       )
     );
@@ -1937,13 +2286,29 @@ namespace nvhttp {
       server.resource["^/launch$"]["GET"] = authenticated_stream_handler(launch);
       server.resource["^/resume$"]["GET"] = authenticated_stream_handler(resume);
       server.resource["^/sidelantern/v1/stream-modes$"]["GET"] = authenticated_stream_handler(
-        [](bool &, const resp_https_t &response, const req_https_t &, const named_cert_t &) { stream_mode_list(response); }
+        [](bool &, const resp_https_t &response, const req_https_t &, const named_cert_t &) {
+          stream_mode_list(response);
+        }
       );
       server.resource["^/sidelantern/v1/manual-video$"]["GET"] = authenticated_stream_handler(
-        [](bool &, const resp_https_t &response, const req_https_t &request, const named_cert_t &client) { manual_video(response, request, client, false); }
+        [](bool &, const resp_https_t &response, const req_https_t &request, const named_cert_t &client) {
+          manual_video(response, request, client, false);
+        }
       );
       server.resource["^/sidelantern/v1/manual-video$"]["POST"] = authenticated_stream_handler(
-        [](bool &, const resp_https_t &response, const req_https_t &request, const named_cert_t &client) { manual_video(response, request, client, true); }
+        [](bool &, const resp_https_t &response, const req_https_t &request, const named_cert_t &client) {
+          manual_video(response, request, client, true);
+        }
+      );
+      server.resource["^/sidelantern/v1/lock-screen$"]["GET"] = authenticated_stream_handler(
+        [](bool &, const resp_https_t &response, const req_https_t &, const named_cert_t &) {
+          lock_screen_status(response);
+        }
+      );
+      server.resource["^/sidelantern/v1/lock-screen/unlock$"]["POST"] = authenticated_stream_handler(
+        [](bool &, const resp_https_t &response, const req_https_t &request, const named_cert_t &) {
+          lock_screen_unlock(response, request);
+        }
       );
     }
 
@@ -1954,8 +2319,9 @@ namespace nvhttp {
         const auto config = platf::appdata();
         const auto profile = config.parent_path();
         const auto app_profile = profile.parent_path();
-        const auto &private_directory = profile.filename() != "host" ? config :
-                                       app_profile.filename() == "SideLantern" ? app_profile : profile;
+        const auto &private_directory = profile.filename() != "host"            ? config :
+                                        app_profile.filename() == "SideLantern" ? app_profile :
+                                                                                  profile;
         return std::make_shared<file_transfer::service>(config / "file-transfer.json", private_directory);
       }();
       return transfers;
@@ -1963,9 +2329,7 @@ namespace nvhttp {
 
     /** @brief Write an authorization failure for the file transfer protocol. */
     void deny_file_transfer(const resp_https_t &response) {
-      response->write(SimpleWeb::StatusCode::client_error_unauthorized, R"({"error":"device_not_paired"})", {
-        {"Content-Type", "application/json"}, {"Cache-Control", "no-store"}
-      });
+      response->write(SimpleWeb::StatusCode::client_error_unauthorized, R"({"error":"device_not_paired"})", {{"Content-Type", "application/json"}, {"Cache-Control", "no-store"}});
       response->close_connection_after_response = true;
     }
 
@@ -1982,10 +2346,8 @@ namespace nvhttp {
           const auto args = req->parse_query_string();
           const auto type = req->header.find("Content-Type");
           const auto body = action == operation::create_upload || action == operation::append_upload ? req->content.string() : std::string {};
-          const auto result = transfers->execute(client->uuid, action, file_transfer::query_t {args.begin(), args.end()},
-                                                 type != req->header.end() ? std::string_view {type->second} : std::string_view {}, body);
-          resp->write(static_cast<SimpleWeb::StatusCode>(result.status), result.body,
-                      SimpleWeb::CaseInsensitiveMultimap {result.headers.begin(), result.headers.end()});
+          const auto result = transfers->execute(client->uuid, action, file_transfer::query_t {args.begin(), args.end()}, type != req->header.end() ? std::string_view {type->second} : std::string_view {}, body);
+          resp->write(static_cast<SimpleWeb::StatusCode>(result.status), result.body, SimpleWeb::CaseInsensitiveMultimap {result.headers.begin(), result.headers.end()});
         };
       };
       route("^/sidelantern/v1/files$", "GET", operation::capabilities);
@@ -2250,11 +2612,11 @@ namespace nvhttp {
           response->write(SimpleWeb::StatusCode::client_error_unauthorized);
         };
         register_stream_routes(*server);
-#ifdef _WIN32
+  #ifdef _WIN32
         if (!file_transfer_settings.empty()) {
           register_file_routes(*server, std::make_shared<file_transfer::service>(file_transfer_settings));
         }
-#endif
+  #endif
         server->resource["^/test-verified-client$"]["GET"] = [server = server.get()](const auto &response, const auto &request) {
           if (const auto client = authenticated_request_client(*server, *request)) {
             response->write(client->uuid);
@@ -2331,4 +2693,15 @@ namespace nvhttp {
     }
   }  // namespace test_support
 #endif
+
+  void set_remote_access(remote_access_config_t config) {
+    config.magic_dns = normalize_host(config.magic_dns);
+    std::lock_guard lock {remote_access_mutex()};
+    remote_access_state() = std::move(config);
+  }
+
+  remote_access_config_t get_remote_access() {
+    std::lock_guard lock {remote_access_mutex()};
+    return remote_access_state();
+  }
 }  // namespace nvhttp

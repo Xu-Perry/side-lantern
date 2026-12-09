@@ -122,9 +122,79 @@ API_AVAILABLE(macos(14.0))
   [super dealloc];
 }
 
+/**
+ * @brief Build a retained stream configuration reflecting the current capture properties.
+ *
+ * @return Newly allocated SCStreamConfiguration owned by the caller.
+ */
+- (SCStreamConfiguration *)newStreamConfiguration {
+  SCStreamConfiguration *config = [[SCStreamConfiguration alloc] init];
+  config.width = self.frameWidth;
+  config.height = self.frameHeight;
+  config.pixelFormat = self.pixelFormat;
+  config.showsCursor = YES;
+  config.captureResolution = SCCaptureResolutionBest;
+  config.preservesAspectRatio = YES;
+  // Slightly below the target interval: an interval of exactly 1/fps beats against
+  // WindowServer's delivery clock and suppresses frames that arrive marginally early.
+  const int fps = MAX(self.frameRate, 1);
+  config.minimumFrameInterval = CMTimeMake(9, fps * 10);
+  // Request the documented maximum explicitly (the default has varied across macOS
+  // releases). WindowServer only delivers while it has a free surface, so the pipeline
+  // must keep the number of sample buffers it holds at once (latest-wins slot, image in
+  // flight, encoder reference) well below this, or delivery stalls until one is returned.
+  config.queueDepth = 8;
+  return config;
+}
+
 - (void)setFrameWidth:(int)frameWidth frameHeight:(int)frameHeight {
-  self.frameWidth = frameWidth;
-  self.frameHeight = frameHeight;
+  [self setFrameWidth:frameWidth frameHeight:frameHeight frameRate:0];
+}
+
+- (void)setFrameWidth:(int)frameWidth frameHeight:(int)frameHeight frameRate:(int)frameRate {
+  if (frameWidth <= 0 || frameHeight <= 0) {
+    return;
+  }
+
+  SCStream *stream = nil;
+  SCStreamConfiguration *updated = nil;
+  int nextFrameRate = 0;
+
+  @synchronized(self) {
+    nextFrameRate = frameRate > 0 ? frameRate : self.frameRate;
+    const BOOL changed = (frameWidth != self.frameWidth || frameHeight != self.frameHeight || nextFrameRate != self.frameRate);
+    self.frameWidth = frameWidth;
+    self.frameHeight = frameHeight;
+    self.frameRate = nextFrameRate;
+
+    if (!changed || !self.stream || self.stopping) {
+      return;
+    }
+
+    updated = [self newStreamConfiguration];
+    self.streamConfiguration = updated;
+    stream = [self.stream retain];
+  }
+
+  // Update outside @synchronized(self): SCStream callbacks acquire the same lock on sample delivery.
+  [stream updateConfiguration:updated
+            completionHandler:^(NSError *update_error) {
+              if (update_error) {
+                BOOST_LOG(warning) << "SCCapture failed to update stream configuration: "sv << error_description(update_error);
+              }
+            }];
+  [updated release];
+  [stream release];
+
+  BOOST_LOG(info) << "SCCapture stream reconfigured: "sv << frameWidth << 'x' << frameHeight << " @ "sv << nextFrameRate << " fps"sv;
+}
+
+- (void)setPreferredPixelFormat:(OSType)pixelFormat {
+  @synchronized(self) {
+    if (!self.stream) {
+      self.pixelFormat = pixelFormat;
+    }
+  }
 }
 
 - (SCDisplay *)findDisplayWithID:(CGDirectDisplayID)displayID {
@@ -259,22 +329,7 @@ API_AVAILABLE(macos(14.0))
     self.contentFilter = filter;
     [filter release];
 
-    SCStreamConfiguration *config = [[SCStreamConfiguration alloc] init];
-    config.width = self.frameWidth;
-    config.height = self.frameHeight;
-    config.pixelFormat = self.pixelFormat;
-    config.showsCursor = YES;
-    config.captureResolution = SCCaptureResolutionBest;
-    config.preservesAspectRatio = YES;
-    // Slightly below the target interval: an interval of exactly 1/fps beats against
-    // WindowServer's delivery clock and suppresses frames that arrive marginally early.
-    const int fps = MAX(self.frameRate, 1);
-    config.minimumFrameInterval = CMTimeMake(9, fps * 10);
-    // Request the documented maximum explicitly (the default has varied across macOS
-    // releases). WindowServer only delivers while it has a free surface, so the pipeline
-    // must keep the number of sample buffers it holds at once (latest-wins slot, image in
-    // flight, encoder reference) well below this, or delivery stalls until one is returned.
-    config.queueDepth = 8;
+    SCStreamConfiguration *config = [self newStreamConfiguration];
     self.streamConfiguration = config;
     [config release];
 

@@ -169,10 +169,15 @@ namespace display_device {
     bool is_mttvdd {false};  ///< The target was matched to the MttVDD hardware ID.
   };
 
-  /** @brief Find the IDs of available Windows monitor targets backed by the bundled MttVDD driver.
-   * @return Stable display IDs for active and inactive MttVDD outputs.
+  /** @brief Find the IDs of available virtual display targets managed by SideLantern.
+   * @return Stable display IDs for active and inactive virtual outputs.
    */
   [[nodiscard]] StringSet enumerate_mttvdd_targets();
+
+  /** @brief Enumerate display devices normalized for SideLantern stream mode selection.
+   * @return Display list including inactive/active SideLantern virtual outputs when supported.
+   */
+  [[nodiscard]] EnumeratedDeviceList enumerate_stream_devices();
 
   /** @brief Select a capture target from a snapshot of available displays.
    * @param mode Requested display mode.

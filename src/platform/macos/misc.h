@@ -10,7 +10,21 @@
 // local includes
 #include "src/platform/permissions.h"
 
+namespace safe {
+  template<class T>
+  class event_t;
+}
+
 namespace platf {
+  /** @brief Initialize AppKit on the main thread without a Dock icon or menu bar. */
+  void init_background_application();
+
+  /**
+   * @brief Process AppKit events for a trayless macOS host on the main thread.
+   * @param shutdown_event Event raised when the host should exit.
+   */
+  void run_background_event_loop(safe::event_t<bool> &shutdown_event);
+
   /**
    * @brief Action to take when a macOS privacy permission is unavailable.
    */
@@ -38,6 +52,13 @@ namespace platf {
    * @return True on macOS 15 and newer.
    */
   bool supports_local_network_privacy(int major_version);
+
+  /**
+   * @brief Select whether the owner application handles permission onboarding.
+   * @param setting Value of the opt-in environment variable, or nullptr if unset.
+   * @return True only for an explicit opt-in.
+   */
+  bool uses_external_permission_guide(const char *setting);
 
   /**
    * @brief Decide whether startup should initiate a native permission request.

@@ -33,6 +33,7 @@ namespace platf {
 
 namespace rtsp_stream {
   constexpr auto RTSP_SETUP_PORT = 21;  ///< GameStream base-port offset used for the RTSP setup listener.
+  constexpr int TAILSCALE_MAX_PACKETSIZE = 1168;  ///< Video RTP packet size cap avoiding fragmentation across Tailscale's 1280 MTU.
 
 #pragma pack(push, 1)
 
@@ -114,6 +115,7 @@ namespace rtsp_stream {
     std::string client_uuid;  ///< Persistent paired device ID authenticated by the HTTPS connection.
     std::string required_display_id;  ///< Selected display ID carried through RTSP negotiation.
     bool manual_video {};  ///< Client has opted in to in-session video format changes.
+    bool via_tailscale {};  ///< Session was launched through the embedded Tailscale proxy.
     std::shared_ptr<platf::deinit_t> display_claim;  ///< Capture claim and optional temporary layout guard.
 
     std::optional<crypto::cipher::gcm_t> rtsp_cipher;  ///< AES-GCM cipher used once encrypted RTSP is negotiated.
@@ -210,6 +212,16 @@ namespace rtsp_stream {
      * @param session Session previously returned by insert_session().
      */
     void remove_session(const std::shared_ptr<stream::session_t> &session);
+
+    /**
+     * @brief Compute effective video RTP packet size for host limits and Tailscale MTU clamping.
+     *
+     * @param requested Packet size requested by the Moonlight client.
+     * @param configured_limit Host-configured `stream.packetsize` limit (0 = unset).
+     * @param via_tailscale True when the session uses the embedded Tailscale proxy.
+     * @return Effective RTP packet size in bytes.
+     */
+    int clamp_packetsize(int requested, int configured_limit, bool via_tailscale);
   }  // namespace test_support
 #endif
 }  // namespace rtsp_stream

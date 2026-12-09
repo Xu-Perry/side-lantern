@@ -678,12 +678,7 @@ TEST(RequiredDisplaySelectionTest, SelectsRequestedDisplayWhenAvailable) {
   std::vector<std::string> display_names;
   int display_index = -1;
 
-  EXPECT_TRUE(video::test_support::select_required_display(
-    "\\\\.\\DISPLAY2",
-    {"\\\\.\\DISPLAY1", "\\\\.\\DISPLAY2"},
-    display_names,
-    display_index
-  ));
+  EXPECT_TRUE(video::test_support::select_required_display("\\\\.\\DISPLAY2", {"\\\\.\\DISPLAY1", "\\\\.\\DISPLAY2"}, display_names, display_index));
   EXPECT_EQ(display_names, std::vector<std::string> {"\\\\.\\DISPLAY2"});
   EXPECT_EQ(display_index, 0);
 }
@@ -692,12 +687,7 @@ TEST(RequiredDisplaySelectionTest, PreservesRequestedDisplayWhenReenumerationIsE
   std::vector<std::string> display_names {"\\\\.\\DISPLAY1"};
   int display_index = -1;
 
-  EXPECT_TRUE(video::test_support::select_required_display(
-    "\\\\.\\DISPLAY2",
-    {},
-    display_names,
-    display_index
-  ));
+  EXPECT_TRUE(video::test_support::select_required_display("\\\\.\\DISPLAY2", {}, display_names, display_index));
   EXPECT_EQ(display_names, std::vector<std::string> {"\\\\.\\DISPLAY2"});
   EXPECT_EQ(display_index, 0);
 }
@@ -706,12 +696,7 @@ TEST(RequiredDisplaySelectionTest, RetainsPreviousDisplayWhenEmptyReenumerationA
   std::vector<std::string> display_names {"\\\\.\\DISPLAY2"};
   int display_index = -1;
 
-  EXPECT_TRUE(video::test_support::select_required_display(
-    "",
-    {},
-    display_names,
-    display_index
-  ));
+  EXPECT_TRUE(video::test_support::select_required_display("", {}, display_names, display_index));
   EXPECT_EQ(display_names, std::vector<std::string> {"\\\\.\\DISPLAY2"});
   EXPECT_EQ(display_index, 0);
 }
@@ -720,12 +705,7 @@ TEST(RequiredDisplaySelectionTest, RejectsWhenEmptyReenumerationHasNoKnownDispla
   std::vector<std::string> display_names;
   int display_index = -1;
 
-  EXPECT_FALSE(video::test_support::select_required_display(
-    "",
-    {},
-    display_names,
-    display_index
-  ));
+  EXPECT_FALSE(video::test_support::select_required_display("", {}, display_names, display_index));
   EXPECT_TRUE(display_names.empty());
   EXPECT_EQ(display_index, -1);
 }
@@ -734,10 +714,12 @@ TEST(RequiredDisplaySelectionTest, RejectsMissingRequiredDisplayWhenOtherDisplay
   std::vector<std::string> display_names {"\\\\.\\DISPLAY2"};
   int display_index = 0;
 
-  EXPECT_FALSE(video::test_support::select_required_display(
-    "\\\\.\\DISPLAY2",
-    {"\\\\.\\DISPLAY1"},
-    display_names,
-    display_index
-  ));
+  EXPECT_FALSE(video::test_support::select_required_display("\\\\.\\DISPLAY2", {"\\\\.\\DISPLAY1"}, display_names, display_index));
 }
+
+#ifdef __APPLE__
+TEST(VideoToolboxEncoderTest, SupportsParallelEncodingForManualVideoSettings) {
+  EXPECT_TRUE(video::test_support::supports_manual_video_settings(video::videotoolbox));
+  EXPECT_TRUE(video::test_support::supports_manual_video_settings(video::software));
+}
+#endif

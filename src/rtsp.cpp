@@ -28,12 +28,12 @@ extern "C" {
 #include "globals.h"
 #include "input.h"
 #include "logging.h"
+#include "manual_video_settings.h"
 #include "network.h"
 #include "nvhttp.h"
 #include "rtsp.h"
 #include "stream.h"
 #include "sync.h"
-#include "manual_video_settings.h"
 #include "video.h"
 
 namespace asio = boost::asio;
@@ -790,6 +790,40 @@ namespace rtsp_stream {
     return server.manual_video_session(client_id);
   }
 
+  namespace {
+    /**
+     * @brief Clamp client-requested RTP packet size against host limits and Tailscale's 1280 MTU.
+     *
+     * @param requested Packet size requested by the Moonlight client.
+     * @param configured_limit Host-configured `stream.packetsize` limit (0 = unset).
+     * @param via_tailscale True when the session uses the embedded Tailscale proxy.
+     * @return Effective RTP packet size in bytes.
+     */
+    int effective_packetsize(int requested, int configured_limit, bool via_tailscale) {
+      int result = requested;
+      if (configured_limit && configured_limit < result) {
+        if (configured_limit < config::PACKETSIZE_MIN || configured_limit > config::PACKETSIZE_MAX) {
+          BOOST_LOG(warning) << "packetsize range: ["sv << config::PACKETSIZE_MIN << "-"sv << config::PACKETSIZE_MAX
+                             << "] invalid value: "sv << configured_limit;
+        } else {
+          if (configured_limit < config::PACKETSIZE_SMALL) {
+            BOOST_LOG(info) << "packetsize is small < "sv << config::PACKETSIZE_SMALL << " bytes, reduce bitrate if the stream breaks"sv;
+          } else if (configured_limit > config::PACKETSIZE_LARGE) {
+            BOOST_LOG(info) << "packetsize is large > "sv << config::PACKETSIZE_LARGE << " bytes, jumbo frames may be used"sv;
+          }
+
+          BOOST_LOG(info) << "packetsize limit: "sv << result << " -> "sv << configured_limit << " bytes"sv;
+          result = configured_limit;
+        }
+      }
+      if (via_tailscale && result > TAILSCALE_MAX_PACKETSIZE) {
+        BOOST_LOG(info) << "Tailscale MTU packetsize clamp: "sv << result << " -> "sv << TAILSCALE_MAX_PACKETSIZE << " bytes"sv;
+        result = TAILSCALE_MAX_PACKETSIZE;
+      }
+      return result;
+    }
+  }  // namespace
+
 #ifdef SUNSHINE_TESTS
   namespace test_support {
     std::shared_ptr<stream::session_t> insert_session(std::string device_id, std::string name, bool connected, std::shared_ptr<video::manual_video_settings_t> settings, capture_display_t display) {
@@ -804,6 +838,10 @@ namespace rtsp_stream {
 
     void remove_session(const std::shared_ptr<stream::session_t> &session) {
       server.remove(session);
+    }
+
+    int clamp_packetsize(int requested, int configured_limit, bool via_tailscale) {
+      return effective_packetsize(requested, configured_limit, via_tailscale);
     }
   }  // namespace test_support
 #endif
@@ -1203,7 +1241,11 @@ namespace rtsp_stream {
         util::from_view(args.at("x-nv-audio.surround.AudioQuality"sv));
 
       config.controlProtocolType = (int) util::from_view(args.at("x-nv-general.useReliableUdp"sv));
-      config.packetsize = (int) util::from_view(args.at("x-nv-video[0].packetSize"sv));
+      config.packetsize = effective_packetsize(
+        (int) util::from_view(args.at("x-nv-video[0].packetSize"sv)),
+        config::stream.packetsize,
+        session.via_tailscale
+      );
       config.minRequiredFecPackets = (int) util::from_view(args.at("x-nv-vqos[0].fec.minRequiredFecPackets"sv));
       config.mlFeatureFlags = (int) util::from_view(args.at("x-ml-general.featureFlags"sv));
       config.audioQosType = (int) util::from_view(args.at("x-nv-aqos.qosTrafficType"sv));
@@ -1213,23 +1255,6 @@ namespace rtsp_stream {
       // Legacy clients use nvFeatureFlags to indicate support for audio encryption
       if (util::from_view(args.at("x-nv-general.featureFlags"sv)) & 0x20) {
         config.encryptionFlagsEnabled |= SS_ENC_AUDIO;
-      }
-
-      // Limit the packetsize to avoid fragmentation with clients that cannot configure this value
-      if (config::stream.packetsize && config::stream.packetsize < config.packetsize) {
-        if (config::stream.packetsize < config::PACKETSIZE_MIN || config::stream.packetsize > config::PACKETSIZE_MAX) {
-          BOOST_LOG(warning) << "packetsize range: ["sv << config::PACKETSIZE_MIN << "-"sv << config::PACKETSIZE_MAX
-                             << "] invalid value: "sv << config::stream.packetsize;
-        } else {
-          if (config::stream.packetsize < config::PACKETSIZE_SMALL) {
-            BOOST_LOG(info) << "packetsize is small < "sv << config::PACKETSIZE_SMALL << " bytes, reduce bitrate if the stream breaks"sv;
-          } else if (config::stream.packetsize > config::PACKETSIZE_LARGE) {
-            BOOST_LOG(info) << "packetsize is large > "sv << config::PACKETSIZE_LARGE << " bytes, jumbo frames may be used"sv;
-          }
-
-          BOOST_LOG(info) << "packetsize limit: "sv << config.packetsize << " -> "sv << config::stream.packetsize << " bytes"sv;
-          config.packetsize = config::stream.packetsize;
-        }
       }
 
       config.monitor.height = (int) util::from_view(args.at("x-nv-video[0].clientViewportHt"sv));
