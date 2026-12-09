@@ -35,6 +35,7 @@
     __weak typeof(self) weakSelf = self;
     _container.settingsChanged = ^{ if (weakSelf.settingsChanged) weakSelf.settingsChanged(); };
     _container.dismissHandler = ^{ [weakSelf close]; };
+    _container.rotateScreenHandler = ^{ if (weakSelf.rotateScreenHandler) weakSelf.rotateScreenHandler(); };
     _container.exitStreamHandler = ^{ if (weakSelf.exitStreamHandler) weakSelf.exitStreamHandler(); };
     _container.keyboardToggleHandler = ^{ if (weakSelf.keyboardToggleHandler) weakSelf.keyboardToggleHandler(); };
     _container.keyboardShortcutHandler = ^(KeyboardShortcut *shortcut) { if (weakSelf.keyboardShortcutHandler) weakSelf.keyboardShortcutHandler(shortcut); };

@@ -9,6 +9,7 @@
 @property (nonatomic, readonly) UIView *view;
 @property (nonatomic, copy) void (^settingsChanged)(void);
 @property (nonatomic, copy) void (^visibilityChanged)(BOOL visible);
+@property (nonatomic, copy) void (^rotateScreenHandler)(void);
 @property (nonatomic, copy) void (^exitStreamHandler)(void);
 @property (nonatomic, copy) void (^videoSettingsChanged)(ManualVideoSettings *settings, ManualVideoFields fields);
 @property (nonatomic) BOOL onScreenControlsAvailable;

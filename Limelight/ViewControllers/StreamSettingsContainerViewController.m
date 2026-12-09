@@ -6,6 +6,15 @@ static NSString *SidebarText(NSString *key) {
     return NSLocalizedStringFromTable(key, @"StreamTarget", nil);
 }
 
+static UIColor *SidebarAccent(void) {
+    return [UIColor colorWithDynamicProvider:^UIColor * _Nonnull(UITraitCollection * _Nonnull traits) {
+        if (traits.userInterfaceStyle == UIUserInterfaceStyleDark) {
+            return [UIColor colorWithRed:155.0 / 255.0 green:213.0 / 255.0 blue:173.0 / 255.0 alpha:1.0];
+        }
+        return [UIColor colorWithRed:32.0 / 255.0 green:98.0 / 255.0 blue:71.0 / 255.0 alpha:1.0];
+    }];
+}
+
 @interface StreamSettingsDismissMask : UIButton
 @property (nonatomic) CGRect excludedFrame;
 @end
@@ -32,6 +41,7 @@ static void SetPanelFramePreservingTransform(UIView *panel, CGRect frame) {
 @interface StreamSettingsActionsViewController : UIViewController
 @property (nonatomic, copy) NSString *sectionTitle;
 @property (nonatomic) BOOL bottomSheetMode;
+@property (nonatomic, copy) void (^rotateHandler)(void);
 @property (nonatomic, copy) void (^exitHandler)(void);
 @end
 
@@ -43,20 +53,36 @@ static void SetPanelFramePreservingTransform(UIView *panel, CGRect frame) {
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.view.accessibilityIdentifier = @"sidebar-session-actions";
-    _titleLabel = [[UILabel alloc] init];
-    _titleLabel.text = self.sectionTitle;
-    _titleLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleTitle3];
-    _titleLabel.adjustsFontForContentSizeCategory = YES;
-    _titleLabel.numberOfLines = 0;
-    _titleLabel.textColor = UIColor.labelColor;
-    _titleLabel.accessibilityTraits = UIAccessibilityTraitHeader;
+
+    UIButton *rotate = [UIButton buttonWithType:UIButtonTypeSystem];
+    UIButtonConfiguration *rotateConfig = [UIButtonConfiguration tintedButtonConfiguration];
+    rotateConfig.title = SidebarText(@"sidebar.rotate_screen");
+    rotateConfig.image = [UIImage systemImageNamed:@"rotate.right"];
+    rotateConfig.imagePadding = 6;
+    rotateConfig.contentInsets = NSDirectionalEdgeInsetsMake(10, 10, 10, 10);
+    UIColor *accent = SidebarAccent();
+    rotateConfig.baseForegroundColor = accent;
+    rotateConfig.baseBackgroundColor = accent;
+    rotateConfig.titleTextAttributesTransformer = ^NSDictionary<NSAttributedStringKey, id> *(NSDictionary<NSAttributedStringKey, id> *attributes) {
+        NSMutableDictionary *updated = [attributes mutableCopy];
+        updated[NSFontAttributeName] = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
+        return updated;
+    };
+    rotate.configuration = rotateConfig;
+    rotate.titleLabel.numberOfLines = 1;
+    rotate.titleLabel.adjustsFontSizeToFitWidth = YES;
+    rotate.titleLabel.minimumScaleFactor = 0.8;
+    rotate.accessibilityIdentifier = @"sidebar-rotate-screen";
+    rotate.accessibilityLabel = rotateConfig.title;
+    [rotate.heightAnchor constraintGreaterThanOrEqualToConstant:44].active = YES;
+    [rotate addTarget:self action:@selector(rotateScreen:) forControlEvents:UIControlEventTouchUpInside];
 
     UIButton *exit = [UIButton buttonWithType:UIButtonTypeSystem];
     UIButtonConfiguration *configuration = [UIButtonConfiguration tintedButtonConfiguration];
     configuration.title = SidebarText(@"sidebar.exit_stream");
     configuration.image = [UIImage systemImageNamed:@"rectangle.portrait.and.arrow.right"];
     configuration.imagePadding = 6;
-    configuration.contentInsets = NSDirectionalEdgeInsetsMake(8, 10, 8, 10);
+    configuration.contentInsets = NSDirectionalEdgeInsetsMake(10, 10, 10, 10);
     configuration.baseForegroundColor = UIColor.systemRedColor;
     configuration.baseBackgroundColor = UIColor.systemRedColor;
     configuration.titleTextAttributesTransformer = ^NSDictionary<NSAttributedStringKey, id> *(NSDictionary<NSAttributedStringKey, id> *attributes) {
@@ -65,26 +91,39 @@ static void SetPanelFramePreservingTransform(UIView *panel, CGRect frame) {
         return updated;
     };
     exit.configuration = configuration;
-    exit.titleLabel.numberOfLines = 2;
-    exit.titleLabel.adjustsFontForContentSizeCategory = YES;
+    exit.titleLabel.numberOfLines = 1;
+    exit.titleLabel.adjustsFontSizeToFitWidth = YES;
+    exit.titleLabel.minimumScaleFactor = 0.8;
     exit.accessibilityIdentifier = @"sidebar-exit-stream";
     exit.accessibilityLabel = configuration.title;
     exit.accessibilityHint = SidebarText(@"sidebar.exit_stream_hint");
     [exit.heightAnchor constraintGreaterThanOrEqualToConstant:44].active = YES;
     [exit addTarget:self action:@selector(exitStream:) forControlEvents:UIControlEventTouchUpInside];
-    [exit setContentHuggingPriority:UILayoutPriorityDefaultHigh forAxis:UILayoutConstraintAxisHorizontal];
 
-    UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[_titleLabel, exit]];
-    row.alignment = UIStackViewAlignmentCenter;
-    row.spacing = 8;
-    row.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.view addSubview:row];
-    _top = [row.topAnchor constraintEqualToAnchor:self.view.topAnchor constant:12];
+    UIStackView *actionsRow = [[UIStackView alloc] initWithArrangedSubviews:@[rotate, exit]];
+    actionsRow.axis = UILayoutConstraintAxisHorizontal;
+    actionsRow.distribution = UIStackViewDistributionFillEqually;
+    actionsRow.spacing = 10;
+
+    _titleLabel = [[UILabel alloc] init];
+    _titleLabel.text = self.sectionTitle;
+    _titleLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleTitle3];
+    _titleLabel.adjustsFontForContentSizeCategory = YES;
+    _titleLabel.numberOfLines = 0;
+    _titleLabel.textColor = UIColor.labelColor;
+    _titleLabel.accessibilityTraits = UIAccessibilityTraitHeader;
+
+    UIStackView *column = [[UIStackView alloc] initWithArrangedSubviews:@[actionsRow, _titleLabel]];
+    column.axis = UILayoutConstraintAxisVertical;
+    column.spacing = 12;
+    column.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:column];
+    _top = [column.topAnchor constraintEqualToAnchor:self.view.topAnchor constant:12];
     [NSLayoutConstraint activateConstraints:@[
         _top,
-        [row.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:16],
-        [row.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-16],
-        [row.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor constant:-12]]];
+        [column.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:16],
+        [column.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-16],
+        [column.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor constant:-8]]];
 }
 
 - (void)setSectionTitle:(NSString *)sectionTitle {
@@ -100,8 +139,15 @@ static void SetPanelFramePreservingTransform(UIView *panel, CGRect frame) {
 
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
-    BOOL landscape = UIInterfaceOrientationIsLandscape(self.view.window.windowScene.interfaceOrientation);
+    CGSize windowSize = self.view.window.bounds.size;
+    BOOL landscape = (windowSize.width > 0 && windowSize.height > 0)
+        ? (windowSize.width >= windowSize.height)
+        : UIInterfaceOrientationIsLandscape(self.view.window.windowScene.interfaceOrientation);
     _top.constant = 12 + ((landscape || self.bottomSheetMode) ? 0 : self.view.safeAreaInsets.top);
+}
+
+- (void)rotateScreen:(UIButton *)sender {
+    if (self.rotateHandler) self.rotateHandler();
 }
 
 - (void)exitStream:(UIButton *)sender {
@@ -124,16 +170,24 @@ static void SetPanelFramePreservingTransform(UIView *panel, CGRect frame) {
     CGSize _lastViewportSize;
     NSLayoutConstraint *_top;
     NSLayoutConstraint *_bottom;
+    NSLayoutConstraint *_bottomToView;
+    UIStackView *_menuStack;
+    NSArray<NSLayoutConstraint *> *_verticalConstraints;
+    NSArray<NSLayoutConstraint *> *_horizontalConstraints;
+    NSMutableArray<NSLayoutConstraint *> *_buttonHeights;
+    NSArray<UIStackView *> *_itemStacks;
 }
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.view.backgroundColor = [UIColor colorWithWhite:0.07 alpha:1];
+    self.view.backgroundColor = UIColor.secondarySystemGroupedBackgroundColor;
+    _buttonHeights = [[NSMutableArray alloc] init];
     self.view.accessibilityIdentifier = @"sidebar-function-menu";
     NSArray *titles = @[SidebarText(@"sidebar.stream"), SidebarText(@"sidebar.keyboard"), SidebarText(@"sidebar.shortcuts"), SidebarText(@"sidebar.desktop")];
     NSArray *symbols = @[@"play.rectangle", @"keyboard", @"command", @"macwindow"];
     NSArray *identifiers = @[@"sidebar-tab-stream", @"sidebar-tab-keyboard", @"sidebar-tab-shortcuts", @"sidebar-tab-desktop"];
     NSMutableArray *buttons = [[NSMutableArray alloc] init];
+    NSMutableArray<UIStackView *> *itemStacks = [[NSMutableArray alloc] init];
     for (NSInteger index = 0; index < titles.count; index++) {
         UIButton *button = [UIButton buttonWithType:UIButtonTypeCustom];
         button.tag = index;
@@ -142,17 +196,21 @@ static void SetPanelFramePreservingTransform(UIView *panel, CGRect frame) {
         button.accessibilityLabel = titles[index];
         [button addTarget:self action:@selector(selectTab:) forControlEvents:UIControlEventTouchUpInside];
         UIImageView *icon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:symbols[index]]];
-        icon.tintColor = UIColor.whiteColor;
+        icon.tag = 101;
+        icon.tintColor = UIColor.secondaryLabelColor;
         icon.contentMode = UIViewContentModeScaleAspectFit;
         [icon.heightAnchor constraintEqualToConstant:22].active = YES;
         [icon.widthAnchor constraintEqualToConstant:24].active = YES;
         UILabel *label = [[UILabel alloc] init];
+        label.tag = 102;
         label.text = titles[index];
-        label.textColor = UIColor.whiteColor;
+        label.textColor = UIColor.secondaryLabelColor;
         label.font = [UIFont preferredFontForTextStyle:UIFontTextStyleCaption1];
         label.adjustsFontForContentSizeCategory = YES;
         label.textAlignment = NSTextAlignmentCenter;
         label.numberOfLines = 2;
+        label.adjustsFontSizeToFitWidth = YES;
+        label.minimumScaleFactor = 0.7;
         label.isAccessibilityElement = NO;
         UIStackView *item = [[UIStackView alloc] initWithArrangedSubviews:@[icon, label]];
         item.axis = UILayoutConstraintAxisVertical;
@@ -163,15 +221,21 @@ static void SetPanelFramePreservingTransform(UIView *panel, CGRect frame) {
         [button addSubview:item];
         [NSLayoutConstraint activateConstraints:@[
             [item.centerYAnchor constraintEqualToAnchor:button.centerYAnchor],
-            [item.topAnchor constraintGreaterThanOrEqualToAnchor:button.topAnchor constant:4],
-            [item.bottomAnchor constraintLessThanOrEqualToAnchor:button.bottomAnchor constant:-4],
+            [item.topAnchor constraintGreaterThanOrEqualToAnchor:button.topAnchor constant:2],
+            [item.bottomAnchor constraintLessThanOrEqualToAnchor:button.bottomAnchor constant:-2],
             [item.leadingAnchor constraintEqualToAnchor:button.leadingAnchor constant:2],
             [item.trailingAnchor constraintEqualToAnchor:button.trailingAnchor constant:-2],
-            [button.heightAnchor constraintGreaterThanOrEqualToConstant:72]]];
+            ]];
+        NSLayoutConstraint *minHeight = [button.heightAnchor constraintGreaterThanOrEqualToConstant:72];
+        minHeight.active = YES;
+        [_buttonHeights addObject:minHeight];
         [buttons addObject:button];
+        [itemStacks addObject:item];
     }
     _buttons = buttons;
+    _itemStacks = itemStacks;
     UIStackView *menu = [[UIStackView alloc] initWithArrangedSubviews:_buttons];
+    _menuStack = menu;
     menu.axis = UILayoutConstraintAxisVertical;
     menu.spacing = 8;
     menu.translatesAutoresizingMaskIntoConstraints = NO;
@@ -192,20 +256,52 @@ static void SetPanelFramePreservingTransform(UIView *panel, CGRect frame) {
         [menu.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor],
         [menu.leadingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.leadingAnchor constant:6],
         [menu.trailingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.trailingAnchor constant:-6],
-        [menu.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor],
-        [menu.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor constant:-12]]];
+        [menu.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor]]];
+    _bottomToView = [scroll.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor constant:-8];
+    _verticalConstraints = @[[menu.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor constant:-12]];
+    _horizontalConstraints = @[[menu.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor constant:-12],
+                               [menu.heightAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.heightAnchor]];
+    [self applyLayoutMode];
     [self updateSelection];
+}
+
+- (void)applyLayoutMode {
+    if (_menuStack == nil) return;
+    BOOL horizontal = self.bottomSheetMode;
+    [NSLayoutConstraint deactivateConstraints:horizontal ? _verticalConstraints : _horizontalConstraints];
+    [NSLayoutConstraint activateConstraints:horizontal ? _horizontalConstraints : _verticalConstraints];
+    _menuStack.axis = horizontal ? UILayoutConstraintAxisHorizontal : UILayoutConstraintAxisVertical;
+    _menuStack.distribution = horizontal ? UIStackViewDistributionFillEqually : UIStackViewDistributionFill;
+    _bottom.active = !horizontal;
+    _bottomToView.active = horizontal;
+    for (NSLayoutConstraint *height in _buttonHeights) height.constant = horizontal ? 44 : 72;
+    for (UIStackView *item in _itemStacks) {
+        item.spacing = horizontal ? 2 : 6;
+        UILabel *label = [item viewWithTag:102];
+        label.numberOfLines = horizontal ? 1 : 2;
+    }
+    _scroll.scrollEnabled = !horizontal;
 }
 
 - (void)setBottomSheetMode:(BOOL)bottomSheetMode {
     if (_bottomSheetMode == bottomSheetMode) return;
     _bottomSheetMode = bottomSheetMode;
+    [self applyLayoutMode];
     [self.viewIfLoaded setNeedsLayout];
 }
 
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
-    BOOL landscape = UIInterfaceOrientationIsLandscape(self.view.window.windowScene.interfaceOrientation);
+    if (self.bottomSheetMode) {
+        _top.constant = 8;
+        _bottomToView.constant = -(8 + self.view.safeAreaInsets.bottom);
+        _lastViewportSize = _scroll.bounds.size;
+        return;
+    }
+    CGSize windowSize = self.view.window.bounds.size;
+    BOOL landscape = (windowSize.width > 0 && windowSize.height > 0)
+        ? (windowSize.width >= windowSize.height)
+        : UIInterfaceOrientationIsLandscape(self.view.window.windowScene.interfaceOrientation);
     CGFloat availableHeight = CGRectGetMinY(self.view.keyboardLayoutGuide.layoutFrame);
     BOOL crampedPortrait = !landscape && self.keyboardVisible && availableHeight > 0 && availableHeight < 160;
     CGFloat topInset = self.bottomSheetMode ? 0 : MAX(self.view.safeAreaInsets.top, landscape ? 24 : 0);
@@ -229,9 +325,15 @@ static void SetPanelFramePreservingTransform(UIView *panel, CGRect frame) {
 }
 
 - (void)updateSelection {
+    UIColor *accent = SidebarAccent();
     for (UIButton *button in _buttons) {
         BOOL selected = button.tag == 1 ? self.keyboardVisible : button.tag == self.selectedIndex;
-        button.backgroundColor = selected ? [UIColor colorWithRed:0.45 green:0.36 blue:0.78 alpha:1] : UIColor.clearColor;
+        button.backgroundColor = selected ? [accent colorWithAlphaComponent:0.18] : UIColor.clearColor;
+        UIImageView *icon = (UIImageView *)[button viewWithTag:101];
+        UILabel *label = (UILabel *)[button viewWithTag:102];
+        UIColor *fg = selected ? accent : UIColor.secondaryLabelColor;
+        icon.tintColor = fg;
+        label.textColor = fg;
         button.accessibilityTraits = UIAccessibilityTraitButton | (selected ? UIAccessibilityTraitSelected : 0);
     }
 }
@@ -289,6 +391,9 @@ static void SetPanelFramePreservingTransform(UIView *panel, CGRect frame) {
     NSDictionary<NSNumber *, UIViewController *> *_pages;
     UIViewController *_contentController;
     StreamSettingsDismissMask *_dismissMask;
+    NSArray<NSLayoutConstraint *> *_sideLayoutConstraints;
+    NSArray<NSLayoutConstraint *> *_stackedLayoutConstraints;
+    NSLayoutConstraint *_menuHeight;
 }
 
 - (instancetype)initWithStoryboard:(UIStoryboard *)storyboard host:(TemporaryHost *)host {
@@ -311,7 +416,7 @@ static void SetPanelFramePreservingTransform(UIView *panel, CGRect frame) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    self.overrideUserInterfaceStyle = UIUserInterfaceStyleUnspecified;
     StreamSettingsDismissMask *mask = [[StreamSettingsDismissMask alloc] initWithFrame:CGRectZero];
     _dismissMask = mask;
     mask.backgroundColor = UIColor.clearColor;
@@ -321,11 +426,11 @@ static void SetPanelFramePreservingTransform(UIView *panel, CGRect frame) {
 
     _panel = [[UIView alloc] init];
     SetPanelFramePreservingTransform(_panel, _sidebarFrame);
-    _panel.backgroundColor = UIColor.blackColor;
+    _panel.backgroundColor = UIColor.systemGroupedBackgroundColor;
     _panel.clipsToBounds = YES;
     _panel.accessibilityIdentifier = @"settings-sidebar";
     _panel.layer.borderWidth = 1;
-    _panel.layer.borderColor = [UIColor colorWithWhite:0.25 alpha:1].CGColor;
+    _panel.layer.borderColor = UIColor.separatorColor.CGColor;
     [self.view addSubview:_panel];
 
     _grabberContainer = [[UIView alloc] init];
@@ -333,7 +438,7 @@ static void SetPanelFramePreservingTransform(UIView *panel, CGRect frame) {
     _grabberContainer.backgroundColor = UIColor.clearColor;
     UIView *grabberPill = [[UIView alloc] init];
     grabberPill.translatesAutoresizingMaskIntoConstraints = NO;
-    grabberPill.backgroundColor = [UIColor colorWithWhite:1 alpha:0.35];
+    grabberPill.backgroundColor = UIColor.tertiaryLabelColor;
     grabberPill.layer.cornerRadius = 2.5;
     grabberPill.accessibilityIdentifier = @"settings-sheet-grabber";
     [_grabberContainer addSubview:grabberPill];
@@ -361,6 +466,7 @@ static void SetPanelFramePreservingTransform(UIView *panel, CGRect frame) {
     __weak typeof(self) weakSelf = self;
     _actions = [[StreamSettingsActionsViewController alloc] init];
     _actions.sectionTitle = SidebarText(@"settings.title");
+    _actions.rotateHandler = ^{ if (weakSelf.rotateScreenHandler) weakSelf.rotateScreenHandler(); };
     _actions.exitHandler = ^{ if (weakSelf.exitStreamHandler) weakSelf.exitStreamHandler(); };
     _menu = [[StreamSettingsMenuViewController alloc] init];
     _menu.keyboardVisible = self.keyboardVisible;
@@ -375,18 +481,31 @@ static void SetPanelFramePreservingTransform(UIView *panel, CGRect frame) {
     [_menu didMoveToParentViewController:self];
     _contentTopAfterActions = [_contentHost.topAnchor constraintEqualToAnchor:_actions.view.bottomAnchor];
     _contentTopWithoutActions = [_contentHost.topAnchor constraintEqualToAnchor:_grabberContainer.bottomAnchor];
-    [NSLayoutConstraint activateConstraints:@[
+    NSArray<NSLayoutConstraint *> *common = @[
+        [_actions.view.leadingAnchor constraintEqualToAnchor:_panel.leadingAnchor],
+        _contentTopAfterActions,
+        [_contentHost.leadingAnchor constraintEqualToAnchor:_panel.leadingAnchor]];
+    [NSLayoutConstraint activateConstraints:common];
+    _sideLayoutConstraints = @[
         [_menu.view.topAnchor constraintEqualToAnchor:_grabberContainer.bottomAnchor],
+        [_contentHost.bottomAnchor constraintEqualToAnchor:_panel.bottomAnchor],
         [_menu.view.bottomAnchor constraintEqualToAnchor:_panel.bottomAnchor],
         [_menu.view.trailingAnchor constraintEqualToAnchor:_panel.trailingAnchor],
         [_menu.view.widthAnchor constraintEqualToConstant:76],
         [_actions.view.topAnchor constraintEqualToAnchor:_grabberContainer.bottomAnchor],
-        [_actions.view.leadingAnchor constraintEqualToAnchor:_panel.leadingAnchor],
         [_actions.view.trailingAnchor constraintEqualToAnchor:_menu.view.leadingAnchor],
-        _contentTopAfterActions,
-        [_contentHost.leadingAnchor constraintEqualToAnchor:_panel.leadingAnchor],
-        [_contentHost.trailingAnchor constraintEqualToAnchor:_menu.view.leadingAnchor],
-        [_contentHost.bottomAnchor constraintEqualToAnchor:_panel.bottomAnchor]]];
+        [_contentHost.trailingAnchor constraintEqualToAnchor:_menu.view.leadingAnchor]];
+    _menuHeight = [_menu.view.heightAnchor constraintEqualToConstant:60];
+    _stackedLayoutConstraints = @[
+        [_menu.view.leadingAnchor constraintEqualToAnchor:_panel.leadingAnchor],
+        [_menu.view.trailingAnchor constraintEqualToAnchor:_panel.trailingAnchor],
+        _menuHeight,
+        [_menu.view.bottomAnchor constraintEqualToAnchor:_panel.bottomAnchor],
+        [_contentHost.bottomAnchor constraintEqualToAnchor:_menu.view.topAnchor],
+        [_actions.view.topAnchor constraintEqualToAnchor:_grabberContainer.bottomAnchor],
+        [_actions.view.trailingAnchor constraintEqualToAnchor:_panel.trailingAnchor],
+        [_contentHost.trailingAnchor constraintEqualToAnchor:_panel.trailingAnchor]];
+    [NSLayoutConstraint activateConstraints:_bottomSheetMode ? _stackedLayoutConstraints : _sideLayoutConstraints];
 
     _settings = [_settingsStoryboard instantiateViewControllerWithIdentifier:@"settingsFrame"];
     _settings.streaming = YES;
@@ -455,7 +574,12 @@ static void SetPanelFramePreservingTransform(UIView *panel, CGRect frame) {
         : (kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner | kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner);
     _grabberContainer.hidden = !sheet;
     _grabberHeight.constant = sheet ? 20 : 0;
-    _dismissMask.backgroundColor = sheet ? [UIColor colorWithWhite:0 alpha:0.35] : UIColor.clearColor;
+    if (_sideLayoutConstraints) {
+        [NSLayoutConstraint deactivateConstraints:sheet ? _sideLayoutConstraints : _stackedLayoutConstraints];
+        [NSLayoutConstraint activateConstraints:sheet ? _stackedLayoutConstraints : _sideLayoutConstraints];
+    }
+    // Keep the visible stream preview above the portrait bottom sheet bright and undimmed.
+    _dismissMask.backgroundColor = UIColor.clearColor;
     if (!sheet) {
         _panel.transform = CGAffineTransformIdentity;
         _dismissMask.alpha = 1;
@@ -556,6 +680,14 @@ static void SetPanelFramePreservingTransform(UIView *panel, CGRect frame) {
 
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
+    if (self.bottomSheetMode) {
+        // The bottom menu bar sits at the panel bottom; extend it by the safe area only while the panel reaches the screen edge.
+        CGFloat inset = _menu.view.safeAreaInsets.bottom;
+        if (_menuHeight.constant != 60 + inset) {
+            _menuHeight.constant = 60 + inset;
+            [self.view setNeedsLayout];
+        }
+    }
     CGRect frame = _sidebarFrame;
     CGRect keyboard = self.view.keyboardLayoutGuide.layoutFrame;
     if (keyboard.size.height > self.view.safeAreaInsets.bottom + 1 && CGRectIntersectsRect(frame, keyboard)) {
