@@ -61,3 +61,10 @@ junit.xml
 *.pyc
 .venv/
 venv/
+
+# Native helpers
+!/desktop/native/tsnet/go.mod
+desktop/native/tsnet/bin/
+desktop/dist/
+
+test_sunshine.log*

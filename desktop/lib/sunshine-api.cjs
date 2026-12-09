@@ -6,12 +6,13 @@ const READ_TIMEOUT_MS = 5000;
 const PAIR_TIMEOUT_MS = 30000;
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 const MAX_BITRATE_KBPS = 2147483647;
-const ENCODERS = new Set(['auto', 'nvenc', 'quicksync', 'amdvce', 'software']);
+const ENCODERS = new Set(['auto', 'videotoolbox', 'nvenc', 'quicksync', 'amdvce', 'software']);
 const FORMAT_MODES = new Set(['auto', 'disabled']);
 const BOOLEAN_DISABLED = new Set(['off', 'false', 'disabled', 'no', '0']);
 const PAIRING_ID = /^[a-f0-9]{32}$/i;
 const DEVICE_UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
-const DISPLAY_ID = /^\{[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\}$/i;
+const DISPLAY_ID = /^(?:\{[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\}|macos-(?:edid|iokit|cg)-[a-f0-9]{16}|macos-virtual-sidelantern)$/i;
+const PERMISSION_IDS = new Set(['screen_recording', 'input', 'microphone', 'system_audio', 'local_network', 'notifications']);
 const CONFIG_METADATA = new Set(['status', 'version', 'platform']);
 const APP_FIELDS = {
   command: 'cmd',
@@ -150,6 +151,20 @@ function applicationRevision(app) {
   return createHash('sha256').update(JSON.stringify(app)).digest('hex');
 }
 
+function normalizeVirtualDisplay(result) {
+  const mode = result.mode && typeof result.mode === 'object' ? result.mode : null;
+  return {
+    available: result.available === true,
+    controllable: result.controllable === true,
+    detected: result.detected === true,
+    enabled: result.enabled === true,
+    outputId: typeof result.output_id === 'string' ? result.output_id : '',
+    displayName: typeof result.display_name === 'string' ? result.display_name : '',
+    mode,
+    modes: Array.isArray(result.modes) ? result.modes : [],
+  };
+}
+
 function createSunshineClient({ port, username, password, certificate }) {
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     throw new RangeError('Sunshine 管理端口无效。');
@@ -170,6 +185,9 @@ function createSunshineClient({ port, username, password, certificate }) {
   let legacyPairing = false;
   let hasSessionEndpoint = true;
   let hasDisplayEndpoint = true;
+  let hasPermissionsEndpoint = true;
+  let hasVirtualDisplayEndpoint = true;
+  let hasRemoteAccessEndpoint = true;
 
   async function getConfig() {
     const config = await read('/api/config');
@@ -350,6 +368,100 @@ function createSunshineClient({ port, username, password, certificate }) {
       if (!validIdentifier(id, DEVICE_UUID)) throw new TypeError('设备标识无效。');
       const result = await write('/api/clients/unpair', 'POST', { uuid: id });
       requireSuccess(result, '无法解除设备配对。');
+    },
+
+    async getPermissions() {
+      if (!hasPermissionsEndpoint) return null;
+      let result;
+      try {
+        result = await read('/api/permissions');
+      } catch (error) {
+        if (!(error instanceof SunshineResponseError) || error.statusCode !== 404) throw error;
+        hasPermissionsEndpoint = false;
+        return null;
+      }
+      if (!Array.isArray(result.permissions)) throw new Error('Sunshine 返回了无效的权限状态列表。');
+      return result.permissions
+        .filter(item => item && PERMISSION_IDS.has(item.id) && typeof item.status === 'string')
+        .map(item => ({
+          id: item.id,
+          status: item.status,
+          required: item.required === true,
+          verifiable: item.verifiable !== false,
+          requestable: item.requestable !== false,
+        }));
+    },
+
+    async requestPermission(id) {
+      if (typeof id !== 'string' || !PERMISSION_IDS.has(id)) {
+        throw new TypeError('权限标识无效。');
+      }
+      const result = await write('/api/permissions/request', 'POST', { id });
+      requireSuccess(result, '无法发起系统权限授权请求。');
+    },
+
+    async getVirtualDisplay() {
+      if (!hasVirtualDisplayEndpoint) return null;
+      let result;
+      try {
+        result = await read('/api/virtual-display');
+      } catch (error) {
+        if (!(error instanceof SunshineResponseError) || error.statusCode !== 404) throw error;
+        hasVirtualDisplayEndpoint = false;
+        return null;
+      }
+      requireSuccess(result, '无法读取虚拟显示器状态。');
+      return normalizeVirtualDisplay(result);
+    },
+
+    async setVirtualDisplay(payload) {
+      if (!payload || typeof payload.enabled !== 'boolean') {
+        throw new TypeError('虚拟显示器开关参数无效。');
+      }
+      const body = { enabled: payload.enabled };
+      if (payload.enabled && (payload.width !== undefined || payload.height !== undefined || payload.refreshRate !== undefined)) {
+        if (!Number.isSafeInteger(payload.width) || payload.width <= 0 ||
+            !Number.isSafeInteger(payload.height) || payload.height <= 0 ||
+            (payload.refreshRate !== undefined && (!Number.isSafeInteger(payload.refreshRate) || payload.refreshRate <= 0))) {
+          throw new TypeError('虚拟显示器模式参数无效。');
+        }
+        body.width = payload.width;
+        body.height = payload.height;
+        if (payload.refreshRate !== undefined) body.refreshRate = payload.refreshRate;
+      }
+      let result;
+      try {
+        result = await write('/api/virtual-display', 'POST', body);
+      } catch (error) {
+        if (error instanceof SunshineResponseError && error.statusCode === 409) {
+          throw new Error('请先结束使用虚拟副屏的串流，再关闭虚拟显示器。');
+        }
+        throw error;
+      }
+      requireSuccess(result, '无法更新虚拟显示器设置。');
+      return normalizeVirtualDisplay(result);
+    },
+
+    async setRemoteAccess(payload) {
+      if (!hasRemoteAccessEndpoint) return null;
+      const tailscaleIp = payload?.tailscaleIp ?? '';
+      const magicDns = payload?.magicDns ?? '';
+      if (typeof tailscaleIp !== 'string' || typeof magicDns !== 'string') {
+        throw new TypeError('远程访问配置参数无效。');
+      }
+      let result;
+      try {
+        result = await write('/api/remote-access', 'POST', { tailscaleIp, magicDns });
+      } catch (error) {
+        if (!(error instanceof SunshineResponseError) || error.statusCode !== 404) throw error;
+        hasRemoteAccessEndpoint = false;
+        return null;
+      }
+      requireSuccess(result, '无法更新引擎远程访问配置。');
+      return {
+        tailscaleIp: typeof result.tailscaleIp === 'string' ? result.tailscaleIp : '',
+        magicDns: typeof result.magicDns === 'string' ? result.magicDns : '',
+      };
     },
   };
 }

@@ -14,11 +14,48 @@ const phaseLabels = {
   stopping: 'serviceStopping',
   error: 'serviceError'
 };
-const displayReasons = new Map(['displayProbeError', 'displayDriverMissing', 'sharedDisplayExtended', 'sharedDisplayDriverDetected']
-  .map((key) => [translate('zh-CN', key), key]));
+const displayReasons = new Map([
+  'displayProbeError',
+  'displayDriverMissing',
+  'sharedDisplayExtended',
+  'sharedDisplayDriverDetected',
+  'macVirtualDisplayPending',
+  'macVirtualDisplayStartService',
+  'macVirtualDisplayUnsupported',
+  'macVirtualDisplayEnabled',
+  'macVirtualDisplayReady'
+].map((key) => [translate('zh-CN', key), key]));
+const CORE_PERMISSION_IDS = ['screen_recording', 'input'];
+const OPTIONAL_PERMISSION_IDS = ['local_network'];
+const PERMISSION_GUIDE_DETAILS = {
+  screen_recording: 'permissionGuideScreen',
+  input: 'permissionGuideInput',
+  local_network: 'permissionGuideNetwork',
+  screen_sharing: 'permissionGuideScreenSharing'
+};
+const PERMISSION_LABELS = {
+  screen_recording: 'permissionScreenRecording',
+  input: 'permissionInput',
+  system_audio: 'permissionSystemAudio',
+  local_network: 'permissionLocalNetwork',
+  screen_sharing: 'permissionScreenSharing',
+  microphone: 'permissionMicrophone',
+  notifications: 'permissionNotifications'
+};
+const PERMISSION_STATUS_LABELS = {
+  granted: 'permissionGranted',
+  restart_required: 'permissionRestartRequired',
+  ready: 'remoteUnlockReady',
+  not_enabled: 'remoteUnlockNotEnabled',
+  denied: 'permissionDenied',
+  not_determined: 'permissionNotDetermined',
+  on_use: 'permissionNotVerified',
+  unsupported: 'permissionNotRequired'
+};
 const listData = new WeakMap();
 const pairDialog = byId('pair-dialog');
 const preferencesDialog = byId('preferences-dialog');
+const permissionGuideDialog = byId('permission-guide-dialog');
 const confirmDialog = byId('confirm-dialog');
 const applicationDialog = byId('stream-app-dialog');
 const applicationFields = {
@@ -38,6 +75,10 @@ let pairValidationFailed = false;
 let confirmation;
 let currentPage = 'host';
 let language;
+let permissionGuideInitialized = false;
+let previousPermissionsReady = false;
+let permissionFeedback;
+const requestedPermissions = new Set();
 let pendingLanguage;
 let applications = null;
 let applicationsLoading = false;
@@ -104,9 +145,9 @@ function itemButton(label, callback, { danger = false, disabled = false } = {}) 
   return button;
 }
 
-function renderList(id, data, renderItem) {
+function renderList(id, data, renderItem, variant) {
   const list = byId(id);
-  const key = JSON.stringify([language, data]);
+  const key = JSON.stringify([language, data, variant]);
   if (listData.get(list) !== key) {
     list.replaceChildren(...data.map(renderItem));
     listData.set(list, key);
@@ -126,6 +167,9 @@ function renderHost(snapshot) {
   setText('hostname', snapshot.hostname || 'SideLantern');
   setText('address-value', snapshot.address || '');
   byId('host-address').hidden = !snapshot.address;
+  const remoteAddress = snapshot.remoteAccess?.displayAddress || '';
+  setText('remote-address-value', remoteAddress);
+  byId('host-remote-address').hidden = !remoteAddress;
   setStatusMessage('host-error', snapshot.error || '');
 
   const serviceButton = byId('service-toggle');
@@ -177,10 +221,265 @@ function renderHost(snapshot) {
     return item;
   });
   byId('approve-pin').disabled = busy || !running;
+  renderPermissions(snapshot);
+  renderRemoteAccess(snapshot);
+}
+
+const REMOTE_ACCESS_PHASES = {
+  stopped: 'remoteAccessStopped',
+  starting: 'remoteAccessStarting',
+  needs_login: 'remoteAccessNeedsLogin',
+  needs_machine_auth: 'remoteAccessNeedsApproval',
+  running: 'remoteAccessRunning',
+  error: 'remoteAccessError'
+};
+
+function renderRemoteAccess(snapshot) {
+  const card = byId('remote-access-card');
+  if (!card) return;
+  const ts = snapshot.remoteAccess;
+  const visible = snapshot.platform === 'darwin' && ts?.available === true;
+  card.hidden = !visible;
+  if (!visible) return;
+
+  const phase = ts.phase || 'stopped';
+  const badge = byId('remote-access-status');
+  badge.dataset.phase = phase === 'needs_login' || phase === 'needs_machine_auth' ? 'starting' : phase;
+  setText('remote-access-status', t(REMOTE_ACCESS_PHASES[phase] ?? 'remoteAccessStopped'));
+
+  let detailText = t('remoteAccessHelp');
+  if (phase === 'needs_login') {
+    detailText = t('remoteAccessNeedsLoginHelp');
+  } else if (phase === 'needs_machine_auth') {
+    detailText = t('remoteAccessNeedsApprovalHelp');
+  } else if (phase === 'running' && (ts.displayAddress || ts.ip)) {
+    const target = ts.dnsName ? `${ts.displayAddress || ts.ip} (${ts.dnsName})` : (ts.displayAddress || ts.ip);
+    const modeKey = ts.connectionMode === 'direct'
+      ? 'remoteAccessModeDirect'
+      : ts.connectionMode === 'relay' ? 'remoteAccessModeRelay' : 'remoteAccessModeIdle';
+    detailText = t(modeKey, { target });
+  }
+  setText('remote-access-detail', detailText);
+  setStatusMessage('remote-access-error', ts.error || '');
+
+  const enabled = ts.enabled === true;
+  const toggleButton = byId('remote-access-toggle');
+  toggleButton.disabled = busy;
+  toggleButton.textContent = t(enabled ? 'remoteAccessDisable' : 'remoteAccessEnable');
+  toggleButton.className = enabled ? 'button' : 'button primary';
+
+  const loginButton = byId('remote-access-login');
+  loginButton.hidden = !enabled || (phase !== 'needs_login' && phase !== 'needs_machine_auth');
+  loginButton.disabled = busy;
+
+  const copyButton = byId('remote-access-copy');
+  copyButton.hidden = !(phase === 'running' && (ts.displayAddress || ts.ip));
+  copyButton.disabled = busy;
+
+  const logoutButton = byId('remote-access-logout');
+  logoutButton.hidden = !(enabled && (phase === 'running' || phase === 'needs_machine_auth'));
+  logoutButton.disabled = busy;
+}
+
+function permissionBadgeTone(status) {
+  if (status === 'granted' || status === 'restart_required' || status === 'ready') return 'ok';
+  if (status === 'denied' || status === 'not_determined') return 'warn';
+  return 'muted';
+}
+
+function buildPermissionStepItem(permission, snapshot, { optional = false } = {}) {
+  const item = ui.createElement('li');
+  item.className = 'permission-step-card';
+  item.dataset.status = permission.status || 'unknown';
+
+  const body = ui.createElement('div');
+  body.className = 'permission-step-body';
+
+  const header = ui.createElement('div');
+  header.className = 'permission-step-header';
+
+  const name = ui.createElement('strong');
+  name.textContent = t(PERMISSION_LABELS[permission.id] ?? permission.id);
+  header.append(name);
+
+  const badge = ui.createElement('span');
+  badge.className = 'permission-badge';
+  badge.dataset.tone = permissionBadgeTone(permission.status);
+  badge.textContent = t(PERMISSION_STATUS_LABELS[permission.status] ?? 'permissionNotVerified');
+  header.append(badge);
+
+  body.append(header);
+
+  const detailKey = PERMISSION_GUIDE_DETAILS[permission.id];
+  if (detailKey) {
+    const detail = ui.createElement('small');
+    detail.textContent = t(detailKey);
+    body.append(detail);
+  }
+
+  item.append(body);
+
+  const resolved = permission.status === 'granted' || permission.status === 'restart_required' || permission.status === 'ready' || permission.status === 'unsupported';
+  if (!resolved && permission.requestable !== false) {
+    const useSettingsDirectly = optional || requestedPermissions.has(permission.id) || snapshot.phase !== 'running';
+    const button = itemButton(
+      t(useSettingsDirectly ? 'openSettings' : 'permissionGrantNow'),
+      () => triggerPermissionAction(permission.id, { openSettingsOnly: useSettingsDirectly }),
+      { disabled: busy }
+    );
+    if (!optional) button.className = 'button primary';
+    item.append(button);
+  }
+  return item;
+}
+
+function renderPermissionGuideDialog(snapshot, corePermissions, optionalPermissions) {
+  if (!permissionGuideDialog) return;
+  const needsRestart = corePermissions.some((item) => item.status === 'restart_required');
+  const allGranted = corePermissions.every((item) => item.status === 'granted');
+  const allCoreAuthorized = corePermissions.every((item) => item.status === 'granted' || item.status === 'restart_required');
+
+  renderList('permission-guide-list', corePermissions, (permission) =>
+    buildPermissionStepItem(permission, snapshot),
+    [busy, snapshot.phase, [...requestedPermissions]]
+  );
+
+  const optionalBox = byId('permission-guide-optional');
+  if (optionalBox) optionalBox.hidden = optionalPermissions.length === 0;
+  renderList('permission-guide-optional-list', optionalPermissions, (permission) =>
+    buildPermissionStepItem(permission, snapshot, { optional: true }),
+    [busy, snapshot.phase]
+  );
+
+  setStatusMessage('permission-feedback', permissionFeedback
+    ? (typeof permissionFeedback === 'string' ? permissionFeedback : t(permissionFeedback.key, permissionFeedback.values?.()))
+    : '');
+  setStatusMessage('permission-app-path', snapshot.macAppPath ?? '');
+
+  const restartNote = byId('permission-guide-restart-note');
+  if (restartNote) {
+    restartNote.hidden = !(needsRestart && snapshot.phase === 'running');
+    setText('permission-guide-restart-note', t(allCoreAuthorized ? 'permissionGuideRestartNote' : 'permissionRestartRequired'));
+  }
+
+  const restartBtn = byId('restart-engine-permissions');
+  if (restartBtn) {
+    restartBtn.hidden = !(needsRestart && snapshot.phase === 'running');
+    restartBtn.disabled = busy;
+  }
+
+  const revealBtn = byId('reveal-app-finder');
+  if (revealBtn) revealBtn.disabled = busy;
+
+  const closeBtn = byId('permission-guide-close');
+  if (closeBtn) {
+    closeBtn.disabled = busy;
+    closeBtn.textContent = t(allGranted ? 'permissionGuideFinish' : 'permissionGuideLater');
+    closeBtn.className = allGranted ? 'button primary' : 'button';
+  }
+}
+
+function renderPermissions(snapshot) {
+  const card = byId('permissions-card');
+  if (!card) return;
+  const raw = snapshot.platform === 'darwin' && Array.isArray(snapshot.permissions) ? snapshot.permissions : [];
+  const byIdMap = new Map(raw.map((item) => [item.id, item]));
+  const corePermissions = CORE_PERMISSION_IDS
+    .map((id) => byIdMap.get(id))
+    .filter(Boolean);
+  const optionalPermissions = OPTIONAL_PERMISSION_IDS
+    .map((id) => byIdMap.get(id))
+    .filter((item) => item && item.status !== 'unsupported');
+  const guideOptionalPermissions = snapshot.remoteUnlock?.available === true
+    ? [
+        ...optionalPermissions,
+        {
+          id: 'screen_sharing',
+          status: snapshot.remoteUnlock.enabled ? 'ready' : 'not_enabled',
+          required: false,
+          verifiable: true,
+          requestable: true
+        }
+      ]
+    : optionalPermissions;
+
+  card.hidden = corePermissions.length === 0;
+  if (corePermissions.length === 0) return;
+
+  const missingCount = corePermissions.filter((item) => item.status !== 'granted').length;
+  const needsRestart = corePermissions.some((item) => item.status === 'restart_required');
+  const allReady = missingCount === 0 && !needsRestart;
+
+  if (!permissionGuideInitialized && snapshot.preferences) {
+    permissionGuideInitialized = true;
+    const saved = snapshot.preferences.permissionGuide;
+    if (!saved?.complete) {
+      if (!allReady) {
+        permissionFeedback = undefined;
+        permissionGuideDialog?.showModal();
+      } else {
+        void markPermissionGuideComplete();
+      }
+    }
+  } else if (permissionGuideDialog?.open && !previousPermissionsReady && allReady) {
+    permissionGuideDialog.close();
+  }
+  previousPermissionsReady = allReady;
+
+  renderPermissionGuideDialog(snapshot, corePermissions, guideOptionalPermissions);
+
+  if (allReady) card.dataset.ready = 'true';
+  else delete card.dataset.ready;
+
+  byId('permission-missing-count').hidden = missingCount === 0;
+  setText('permission-missing-count', String(missingCount));
+
+  const readySummary = byId('permission-ready-summary');
+  if (readySummary) readySummary.hidden = !allReady;
+
+  const note = byId('permissions-note');
+  if (note) note.hidden = allReady;
+
+  const cardRestart = byId('permission-card-restart');
+  if (cardRestart) {
+    cardRestart.hidden = !(needsRestart && snapshot.phase === 'running');
+    cardRestart.disabled = busy;
+  }
+
+  const openGuideBtn = byId('permission-guide-open');
+  if (openGuideBtn) {
+    openGuideBtn.disabled = busy;
+    openGuideBtn.textContent = t(allReady ? 'permissionManage' : 'permissionGuideOpen');
+    openGuideBtn.className = !allReady && !(needsRestart && snapshot.phase === 'running') ? 'button primary' : 'button';
+  }
+
+  const visibleListItems = allReady ? [] : [...corePermissions, ...optionalPermissions];
+  renderList('permissions-list', visibleListItems, (permission) => {
+    const label = t(PERMISSION_LABELS[permission.id] ?? permission.id);
+    const statusLabel = t(PERMISSION_STATUS_LABELS[permission.status] ?? 'statusUnknown');
+    const item = row(label, statusLabel);
+    if (permission.status === 'restart_required') {
+      if (snapshot.phase === 'running') item.append(itemButton(t('restartEngineToApply'), restartPermissionEngine, { disabled: busy }));
+    } else if (permission.status !== 'granted' && permission.requestable !== false) {
+      const isOptional = OPTIONAL_PERMISSION_IDS.includes(permission.id);
+      const useSettingsDirectly = isOptional || requestedPermissions.has(permission.id) || snapshot.phase !== 'running';
+      item.append(itemButton(
+        t(useSettingsDirectly ? 'openSettings' : 'permissionGrantNow'),
+        () => triggerPermissionAction(permission.id, { openSettingsOnly: useSettingsDirectly }),
+        { disabled: busy }
+      ));
+    }
+    return item;
+  }, [busy, snapshot.phase, [...requestedPermissions]]);
 }
 
 function renderStream(snapshot) {
   const active = snapshot.phase === 'running';
+  const isMac = snapshot.platform === 'darwin';
+  for (const option of Array.from(fields.encoder?.options ?? [])) {
+    if (option.value === 'videotoolbox') option.hidden = !isMac;
+    if (['nvenc', 'quicksync', 'amdvce'].includes(option.value)) option.hidden = isMac;
+  }
   const source = byId('source');
   const virtual = snapshot.display?.outputId;
   const configured = snapshot.outputId && snapshot.outputId.toLowerCase() !== virtual?.toLowerCase();
@@ -261,6 +560,16 @@ function openApplication(app = {index: -1}) {
   applicationFields.name.focus();
 }
 
+function modeKey(mode) {
+  return `${mode.width}x${mode.height}@${mode.refreshRate}`;
+}
+
+function parseModeKey(value) {
+  const match = /^(\d+)x(\d+)@(\d+)$/.exec(String(value ?? ''));
+  if (!match) return null;
+  return { width: Number(match[1]), height: Number(match[2]), refreshRate: Number(match[3]) };
+}
+
 function renderDisplay(snapshot) {
   const display = snapshot.display;
   setText('display-title', t(display?.enabled ? 'displayExtended'
@@ -270,6 +579,45 @@ function renderDisplay(snapshot) {
   setText('display-reason', translatedReason ? t(translatedReason) : reason || t('displayWaiting'));
   const mode = display?.outputs?.[0]?.mode;
   setStatusMessage('display-mode', mode ? `${mode.width} × ${mode.height} · ${mode.refreshRate} Hz` : '');
+
+  const controls = byId('display-controls');
+  if (!controls) return;
+  const controllable = display?.controllable === true && snapshot.phase === 'running';
+  controls.hidden = !controllable;
+  const toggleButton = byId('display-toggle');
+  if (toggleButton) {
+    toggleButton.textContent = t(display?.enabled ? 'disableVirtualDisplay' : 'enableVirtualDisplay');
+    toggleButton.disabled = busy || !controllable;
+  }
+
+  const modes = Array.isArray(display?.modes) ? display.modes : [];
+  const modeRow = byId('display-mode-row');
+  const select = byId('display-mode-select');
+  const applyButton = byId('display-mode-apply');
+  const showModes = controllable && display?.enabled === true && modes.length > 0;
+  if (modeRow) modeRow.hidden = !showModes;
+  if (applyButton) applyButton.disabled = busy || !showModes;
+  if (select) {
+    select.disabled = busy || !showModes;
+    if (showModes) {
+      const optionsKey = JSON.stringify(modes);
+      if (listData.get(select) !== optionsKey) {
+        select.replaceChildren(...modes.map((item) => {
+          const option = ui.createElement('option');
+          option.value = modeKey(item);
+          option.textContent = `${item.width} × ${item.height} · ${item.refreshRate} Hz`;
+          return option;
+        }));
+        listData.set(select, optionsKey);
+      }
+      if (mode) {
+        const currentKey = modeKey(mode);
+        if (modes.some((item) => modeKey(item) === currentKey)) {
+          select.value = currentKey;
+        }
+      }
+    }
+  }
 }
 
 function renderPreferences(snapshot) {
@@ -284,6 +632,12 @@ function renderPreferences(snapshot) {
   byId('theme').disabled = busy || !preferences;
   byId('language').disabled = busy || !preferences;
   byId('launch-login').disabled = busy || !preferences;
+  const launchLabel = byId('launch-login-label');
+  const launchKey = snapshot.platform === 'darwin' ? 'launchAtLoginMac' : 'launchAtLogin';
+  if (launchLabel) {
+    launchLabel.dataset.i18n = launchKey;
+    launchLabel.textContent = t(launchKey);
+  }
   setText('version', snapshot.version || t('versionUnknown'));
 }
 
@@ -520,6 +874,128 @@ byId('launch-login').addEventListener('change', updatePreferences);
 byId('open-logs').addEventListener('click', () => {
   run(() => api.openLogs(), (message) => setStatusMessage('preferences-feedback', message));
 });
+
+byId('display-toggle')?.addEventListener('click', () => {
+  if (!state || busy || state.display?.controllable !== true) return;
+  const nextEnabled = state.display?.enabled !== true;
+  const apply = () => run(() => api.applyVirtualDisplay({ enabled: nextEnabled }));
+  if (!nextEnabled && state.sessions?.length) {
+    ask({
+      title: 'disableDisplayTitle',
+      detail: 'disableDisplayDetail',
+      label: 'disableVirtualDisplay',
+      command: apply
+    });
+  } else {
+    void apply();
+  }
+});
+
+byId('display-mode-apply')?.addEventListener('click', () => {
+  if (!state || busy || state.display?.controllable !== true) return;
+  const parsed = parseModeKey(byId('display-mode-select')?.value);
+  if (!parsed) return;
+  void run(() => api.applyVirtualDisplay({ enabled: true, ...parsed }));
+});
+
+byId('remote-access-toggle')?.addEventListener('click', () => {
+  if (!state || busy || state.remoteAccess?.available !== true) return;
+  const nextEnabled = state.remoteAccess.enabled !== true;
+  void run(() => api.setRemoteAccessEnabled(nextEnabled));
+});
+
+byId('remote-access-login')?.addEventListener('click', () => {
+  if (!state || busy) return;
+  void run(() => api.loginRemoteAccess());
+});
+
+byId('remote-access-copy')?.addEventListener('click', () => {
+  const target = state?.remoteAccess?.displayAddress || state?.remoteAccess?.ip;
+  if (!target || busy || !api?.copyText) return;
+  void run(async () => {
+    await api.copyText(target);
+    showError(t('remoteAccessCopied'));
+    return state;
+  });
+});
+
+byId('remote-access-logout')?.addEventListener('click', () => {
+  if (!state || busy) return;
+  ask({
+    title: 'remoteAccessLogoutTitle',
+    detail: 'remoteAccessLogoutDetail',
+    label: 'remoteAccessSignOut',
+    command: () => run(() => api.logoutRemoteAccess())
+  });
+});
+
+function reportPermissionFeedback(key, values) {
+  return message => { permissionFeedback = message ? {key, values} : undefined; };
+}
+
+function openMacSettings(id) {
+  if (id === 'screen_sharing') {
+    return run(() => api.openPermissionSettings(id), reportPermissionFeedback('permissionSharingManualPath'));
+  }
+  const pane = id === 'system_audio' ? 'screen_recording' : id;
+  return run(() => api.openPermissionSettings(id), reportPermissionFeedback('permissionManualPath',
+    () => ({permission: t(PERMISSION_LABELS[pane])})));
+}
+
+function triggerPermissionAction(id, { openSettingsOnly = false } = {}) {
+  if (openSettingsOnly || state?.phase !== 'running') {
+    return openMacSettings(id);
+  }
+  requestedPermissions.add(id);
+  return run(() => api.requestPermission(id), reportPermissionFeedback('permissionRequestFailed'));
+}
+
+function restartPermissionEngine() {
+  if (!busy && api?.restartHost) {
+    const report = permissionGuideDialog?.open
+      ? (message) => { permissionFeedback = message || undefined; }
+      : showError;
+    void run(() => api.restartHost(), report);
+  }
+}
+
+async function markPermissionGuideComplete() {
+  if (!api?.setPreferences || state?.preferences?.permissionGuide?.complete) return;
+  try {
+    receiveState(await api.setPreferences({ permissionGuide: { step: 4, complete: true } }));
+  } catch {
+    // Non-blocking persistence; closing the guide should never freeze the UI.
+  }
+}
+
+byId('permission-guide-open')?.addEventListener('click', () => {
+  if (busy || !permissionGuideDialog) return;
+  permissionFeedback = undefined;
+  render();
+  permissionGuideDialog.showModal();
+});
+
+byId('permission-guide-close')?.addEventListener('click', () => {
+  permissionGuideDialog?.close();
+});
+
+permissionGuideDialog?.addEventListener('close', () => {
+  void markPermissionGuideComplete();
+});
+
+byId('permission-card-restart')?.addEventListener('click', restartPermissionEngine);
+
+byId('permission-drag-tile')?.addEventListener('dragstart', (event) => {
+  event.preventDefault();
+  api?.startAppDrag?.();
+});
+
+byId('reveal-app-finder')?.addEventListener('click', () => {
+  if (busy || !api?.revealAppInFinder) return;
+  void api.revealAppInFinder();
+});
+
+byId('restart-engine-permissions')?.addEventListener('click', restartPermissionEngine);
 
 if (api) {
   const unsubscribe = api.onState(receiveState);

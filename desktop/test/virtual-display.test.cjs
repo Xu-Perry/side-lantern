@@ -95,3 +95,51 @@ test('failed Windows enumeration reports unavailable rather than an invented out
   assert.deepEqual(status.outputs, []);
   assert.match(status.reason, /无法读取/);
 });
+
+test('without a Windows probe on macOS returns a clear pending status', {skip: process.platform !== 'darwin'}, async () => {
+  const adapter = createVirtualDisplay();
+  const status = await adapter.getStatus();
+  assert.equal(status.enabled, false);
+  assert.equal(status.detected, false);
+  assert.equal(status.available, false);
+  assert.match(status.reason, /启动服务后可管理 macOS 虚拟显示器/);
+});
+
+test('managed macOS virtual display reports modes, output ID when enabled, and delegates apply', async () => {
+  const applied = [];
+  let enabled = false;
+  const adapter = createVirtualDisplay({
+    platform: 'darwin',
+    getManagedDisplay: async () => ({
+      available: true,
+      controllable: true,
+      detected: true,
+      enabled,
+      outputId: 'macos-virtual-sidelantern',
+      displayName: enabled ? '2' : '',
+      mode: enabled ? firstMode : null,
+      modes: [secondMode, firstMode],
+    }),
+    setManagedDisplay: async payload => {
+      applied.push(payload);
+      enabled = payload.enabled;
+      return {available: true, controllable: true, detected: true, enabled};
+    }
+  });
+
+  const ready = await adapter.getStatus();
+  assert.equal(ready.available, true);
+  assert.equal(ready.controllable, true);
+  assert.equal(ready.enabled, false);
+  assert.equal(ready.outputId, undefined);
+  assert.deepEqual(ready.modes, [firstMode, secondMode]);
+  assert.match(ready.reason, /macOS 虚拟显示器已就绪/);
+
+  await adapter.apply({enabled: true, ...firstMode});
+  assert.deepEqual(applied, [{enabled: true, ...firstMode}]);
+  const active = await adapter.getStatus();
+  assert.equal(active.enabled, true);
+  assert.equal(active.outputId, 'macos-virtual-sidelantern');
+  assert.deepEqual(active.outputs[0].mode, firstMode);
+  assert.match(active.reason, /SideLantern 虚拟副屏已启用/);
+});

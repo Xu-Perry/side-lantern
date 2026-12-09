@@ -175,7 +175,7 @@ test('changing language immediately translates the existing page and preserves d
   assert.equal(renderer.sections.find(panel => panel.dataset.panel === 'stream').hidden, false);
   assert.equal(renderer.element('preferences-dialog').open, true);
   assert.equal(fields.maxBitrateMbps.value, '35');
-  assert.deepEqual(calls, [{ theme: 'system', launchAtLogin: false, language: 'en' }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [{ theme: 'system', launchAtLogin: false, language: 'en' }]);
   persist();
   await change;
   assert.equal(renderer.element('language').value, 'en');
@@ -203,4 +203,349 @@ test('every translatable HTML key resolves in supported locales', () => {
     assert.notEqual(translate('zh-CN', key), key);
   }
   assert.equal(translate('not-supported', 'appSettings'), 'App settings');
+});
+
+test('renders macOS permission card, collapses when ready, and supports guide dialog actions', async () => {
+  const requested = [];
+  const openedSettings = [];
+  const actions = [];
+  const state = getState({
+    platform: 'darwin',
+    preferences: { language: 'zh-CN', permissionGuide: { step: 4, complete: true } },
+    macAppPath: '/Users/example/Downloads/macos-e2e/SideLantern.app',
+    permissions: [
+      { id: 'screen_recording', status: 'denied', required: true, verifiable: true, requestable: true },
+      { id: 'input', status: 'restart_required', required: true, verifiable: true, requestable: true },
+      { id: 'system_audio', status: 'on_use', required: true, verifiable: false, requestable: true },
+      { id: 'local_network', status: 'on_use', required: true, verifiable: false, requestable: true },
+    ],
+  });
+  const renderer = mount(state, undefined, undefined, {
+    async requestPermission(id) {
+      requested.push(id);
+      return state;
+    },
+    async openPermissionSettings(id) {
+      openedSettings.push(id);
+      return state;
+    },
+    startAppDrag() {
+      actions.push('drag');
+    },
+    async revealAppInFinder() {
+      actions.push('reveal');
+      return true;
+    },
+    async restartHost() {
+      actions.push('restart');
+      return state;
+    }
+  });
+  await nextTurn();
+  assert.equal(renderer.element('permissions-card').hidden, false);
+  assert.equal(renderer.element('permissions-card').dataset.ready, undefined);
+  assert.equal(renderer.element('permission-missing-count').hidden, false);
+  assert.equal(renderer.element('permission-missing-count').textContent, '2');
+  assert.equal(renderer.element('permission-card-restart').hidden, false);
+  assert.equal(renderer.element('permission-guide-dialog').open, undefined);
+  assert.equal(renderer.element('permission-app-path').hidden, false);
+  assert.equal(renderer.element('permission-app-path').textContent, state.macAppPath);
+  assert.equal(renderer.element('restart-engine-permissions').hidden, false);
+
+  renderer.element('permission-guide-open').handlers.get('click')();
+  assert.equal(renderer.element('permission-guide-dialog').open, true);
+  assert.equal(renderer.element('permission-guide-list').children.length, 2);
+  assert.equal(renderer.element('permission-guide-optional').hidden, false);
+
+  renderer.element('permission-drag-tile').handlers.get('dragstart')({ preventDefault() {} });
+  renderer.element('reveal-app-finder').handlers.get('click')();
+  renderer.element('restart-engine-permissions').handlers.get('click')();
+  await nextTurn();
+  assert.deepEqual(actions, ['drag', 'reveal', 'restart']);
+
+  const items = renderer.element('permissions-list').children;
+  assert.equal(items.length, 3);
+  await items[0].children[1].handlers.get('click')();
+  await nextTurn();
+  assert.deepEqual(requested, ['screen_recording']);
+  // Second click on the same permission opens System Settings directly.
+  const updatedItems = renderer.element('permissions-list').children;
+  await updatedItems[0].children[1].handlers.get('click')();
+  await nextTurn();
+  assert.deepEqual(openedSettings, ['screen_recording']);
+
+  await updatedItems[1].children[1].handlers.get('click')();
+  await nextTurn();
+  assert.equal(actions.filter(a => a === 'restart').length, 2);
+
+  renderer.publish(getState({
+    platform: 'darwin',
+    permissions: [
+      { id: 'screen_recording', status: 'granted', required: true, verifiable: true, requestable: true },
+      { id: 'input', status: 'granted', required: true, verifiable: true, requestable: true },
+      { id: 'system_audio', status: 'on_use', required: true, verifiable: false, requestable: true },
+    ]
+  }));
+  assert.equal(renderer.element('permission-guide-dialog').open, false);
+  assert.equal(renderer.element('permissions-card').dataset.ready, 'true');
+  assert.equal(renderer.element('permission-missing-count').hidden, true);
+  assert.equal(renderer.element('permission-ready-summary').hidden, false);
+  assert.equal(renderer.element('permissions-list').hidden, true);
+});
+
+test('auto-opens permission guide dialog once on first run when core permissions are missing and skips when already granted', async () => {
+  const permissions = [
+    { id: 'screen_recording', status: 'denied', required: true, verifiable: true, requestable: true },
+    { id: 'input', status: 'granted', required: true, verifiable: true, requestable: true },
+    { id: 'local_network', status: 'on_use', required: true, verifiable: false, requestable: true }
+  ];
+  let state = getState({ platform: 'darwin', permissions, preferences: { language: 'zh-CN' } });
+  const requested = [];
+  const opened = [];
+  const launch = () => mount(state, undefined, undefined, {
+    async requestPermission(id) { requested.push(id); return state; },
+    async openPermissionSettings(id) { opened.push(id); return state; },
+    async setPreferences(patch) {
+      state = { ...state, preferences: { ...state.preferences, ...patch } };
+      return state;
+    }
+  });
+
+  let renderer = launch();
+  await nextTurn();
+  assert.equal(renderer.element('permission-guide-dialog').open, true);
+  const coreCards = renderer.element('permission-guide-list').children;
+  assert.equal(coreCards.length, 2);
+  // First core item (denied) has a primary action button; second (granted) has no action button.
+  assert.equal(coreCards[0].children.length, 2);
+  assert.equal(coreCards[1].children.length, 1);
+  await coreCards[0].children[1].handlers.get('click')();
+  await nextTurn();
+  assert.deepEqual(requested, ['screen_recording']);
+
+  const optionalCards = renderer.element('permission-guide-optional-list').children;
+  assert.equal(optionalCards.length, 1);
+  await optionalCards[0].children[1].handlers.get('click')();
+  await nextTurn();
+  assert.deepEqual(opened, ['local_network']);
+
+  renderer.element('permission-guide-close').handlers.get('click')();
+  await nextTurn();
+  assert.equal(renderer.element('permission-guide-dialog').open, false);
+  assert.deepEqual({ ...state.preferences.permissionGuide }, { step: 4, complete: true });
+
+  // Reopening the app does not auto-open the guide again.
+  renderer = launch();
+  await nextTurn();
+  assert.equal(renderer.element('permission-guide-dialog').open, undefined);
+
+  // First run with all core permissions already granted does not disturb the user.
+  let readyState = getState({
+    platform: 'darwin',
+    permissions: [
+      { id: 'screen_recording', status: 'granted', required: true, verifiable: true, requestable: true },
+      { id: 'input', status: 'granted', required: true, verifiable: true, requestable: true }
+    ],
+    preferences: { language: 'zh-CN' }
+  });
+  const readyRenderer = mount(readyState, undefined, undefined, {
+    async setPreferences(patch) {
+      readyState = { ...readyState, preferences: { ...readyState.preferences, ...patch } };
+      return readyState;
+    }
+  });
+  await nextTurn();
+  assert.equal(readyRenderer.element('permission-guide-dialog').open, undefined);
+  assert.equal(readyRenderer.element('permissions-card').dataset.ready, 'true');
+  assert.deepEqual({ ...readyState.preferences.permissionGuide }, { step: 4, complete: true });
+});
+
+test('toggles encoder options and login label for macOS vs Windows', async () => {
+  const options = ['auto', 'videotoolbox', 'nvenc', 'quicksync', 'amdvce', 'software'].map(value => ({ value, hidden: false }));
+  const renderer = mount(getState({ platform: 'darwin' }));
+  renderer.element('stream-form').elements.encoder.options = options;
+  await nextTurn();
+  assert.equal(options.find(o => o.value === 'videotoolbox').hidden, false);
+  assert.equal(options.find(o => o.value === 'nvenc').hidden, true);
+  assert.equal(renderer.element('launch-login-label').dataset.i18n, 'launchAtLoginMac');
+  assert.match(renderer.element('launch-login-label').textContent, /macOS/);
+
+  renderer.publish(getState({ platform: 'win32' }));
+  assert.equal(options.find(o => o.value === 'videotoolbox').hidden, true);
+  assert.equal(options.find(o => o.value === 'nvenc').hidden, false);
+  assert.equal(renderer.element('launch-login-label').dataset.i18n, 'launchAtLogin');
+  assert.match(renderer.element('launch-login-label').textContent, /Windows/);
+});
+
+test('controls a controllable macOS virtual display and applies mode changes', async () => {
+  const calls = [];
+  const modes = [
+    { width: 1920, height: 1080, refreshRate: 60 },
+    { width: 2560, height: 1440, refreshRate: 120 },
+  ];
+  const state = getState({
+    platform: 'darwin',
+    display: {
+      available: true,
+      controllable: true,
+      detected: true,
+      enabled: true,
+      outputId: 'macos-virtual-sidelantern',
+      modes,
+      outputs: [{ mode: modes[0], modes }],
+      reason: 'SideLantern 虚拟副屏已启用，可在串流设置或支持无线副屏的客户端中选择。',
+    },
+  });
+  const renderer = mount(state, undefined, undefined, {
+    async applyVirtualDisplay(payload) {
+      calls.push(payload);
+      return state;
+    }
+  });
+  await nextTurn();
+  assert.equal(renderer.element('display-controls').hidden, false);
+  assert.equal(renderer.element('display-mode-row').hidden, false);
+  assert.equal(renderer.element('display-mode-select').children.length, 2);
+  assert.equal(renderer.element('display-mode-select').value, '1920x1080@60');
+
+  renderer.element('display-mode-select').value = '2560x1440@120';
+  renderer.element('display-mode-apply').handlers.get('click')();
+  await nextTurn();
+  renderer.element('display-toggle').handlers.get('click')();
+  await nextTurn();
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [
+    { enabled: true, width: 2560, height: 1440, refreshRate: 120 },
+    { enabled: false },
+  ]);
+});
+
+test('renders macOS remote access card, address, and Tailscale actions', async () => {
+  const calls = [];
+  const base = getState({
+    platform: 'darwin',
+    remoteAccess: {
+      available: true,
+      enabled: true,
+      phase: 'needs_login',
+      ip: '',
+      dnsName: '',
+      displayAddress: '',
+      connectionMode: '',
+      error: null
+    }
+  });
+  const renderer = mount(base, undefined, undefined, {
+    async setRemoteAccessEnabled(enabled) {
+      calls.push(['enable', enabled]);
+      return base;
+    },
+    async loginRemoteAccess() {
+      calls.push(['login']);
+      return base;
+    },
+    async copyText(text) {
+      calls.push(['copy', text]);
+      return true;
+    },
+    async logoutRemoteAccess() {
+      calls.push(['logout']);
+      return base;
+    }
+  });
+  await nextTurn();
+  assert.equal(renderer.element('remote-access-card').hidden, false);
+  assert.equal(renderer.element('remote-access-login').hidden, false);
+  assert.equal(renderer.element('remote-access-copy').hidden, true);
+  assert.equal(renderer.element('host-remote-address').hidden, true);
+
+  renderer.element('remote-access-login').handlers.get('click')();
+  await nextTurn();
+  renderer.element('remote-access-toggle').handlers.get('click')();
+  await nextTurn();
+
+  const connected = getState({
+    platform: 'darwin',
+    remoteAccess: {
+      available: true,
+      enabled: true,
+      phase: 'running',
+      ip: '100.64.0.9',
+      dnsName: 'studio.tailnet.ts.net',
+      displayAddress: '100.64.0.9:48989',
+      connectionMode: 'direct',
+      error: null
+    }
+  });
+  renderer.publish(connected);
+  assert.equal(renderer.element('host-remote-address').hidden, false);
+  assert.equal(renderer.element('remote-address-value').textContent, '100.64.0.9:48989');
+  assert.equal(renderer.element('remote-access-copy').hidden, false);
+  assert.equal(renderer.element('remote-access-logout').hidden, false);
+
+  renderer.element('remote-access-copy').handlers.get('click')();
+  await nextTurn();
+  assert.deepEqual(calls, [['login'], ['enable', false], ['copy', '100.64.0.9:48989']]);
+});
+
+test('renders macOS Remote Unlock (Screen Sharing) optional row in permission guide dialog', async () => {
+  const opened = [];
+  let failSettings = false;
+  const basePermissions = [
+    { id: 'screen_recording', status: 'granted', required: true, verifiable: true, requestable: true },
+    { id: 'input', status: 'granted', required: true, verifiable: true, requestable: true }
+  ];
+  const makeState = ({ enabled, language = 'zh-CN' }) => getState({
+    platform: 'darwin',
+    preferences: { language, permissionGuide: { step: 4, complete: true } },
+    permissions: basePermissions,
+    remoteUnlock: { available: true, enabled }
+  });
+  let current = makeState({ enabled: false, language: 'zh-CN' });
+  const renderer = mount(current, undefined, undefined, {
+    async openPermissionSettings(id) {
+      opened.push(id);
+      if (failSettings) throw new Error('Sharing pane unavailable');
+      return current;
+    }
+  });
+  await nextTurn();
+
+  // Open guide manually even though core permissions are already ready.
+  renderer.element('permission-guide-open').handlers.get('click')();
+  assert.equal(renderer.element('permission-guide-dialog').open, true);
+  assert.equal(renderer.element('permission-guide-optional').hidden, false);
+
+  const [notEnabledCard] = renderer.element('permission-guide-optional-list').children;
+  assert.equal(notEnabledCard.dataset.status, 'not_enabled');
+  assert.equal(notEnabledCard.children.length, 2);
+  const [titleZh, badgeZh] = notEnabledCard.children[0].children[0].children;
+  assert.equal(titleZh.textContent, '远程解锁（屏幕共享）');
+  assert.equal(badgeZh.textContent, '未开启');
+  assert.equal(badgeZh.dataset.tone, 'muted');
+  assert.equal(notEnabledCard.children[1].textContent, '前往设置');
+
+  await notEnabledCard.children[1].handlers.get('click')();
+  await nextTurn();
+  assert.deepEqual(opened, ['screen_sharing']);
+  // Dialog stays open after state refresh when core permissions were already ready.
+  assert.equal(renderer.element('permission-guide-dialog').open, true);
+
+  // Error feedback points to General -> Sharing rather than Privacy & Security.
+  failSettings = true;
+  await renderer.element('permission-guide-optional-list').children[0].children[1].handlers.get('click')();
+  await nextTurn();
+  assert.match(renderer.element('permission-feedback').textContent, /通用 → 共享/);
+  failSettings = false;
+
+  // Transition to enabled + English locale updates badge and removes button.
+  current = makeState({ enabled: true, language: 'en' });
+  renderer.publish(current);
+  assert.equal(renderer.element('permission-guide-dialog').open, true);
+  const [readyCard] = renderer.element('permission-guide-optional-list').children;
+  assert.equal(readyCard.dataset.status, 'ready');
+  assert.equal(readyCard.children.length, 1);
+  const [titleEn, badgeEn] = readyCard.children[0].children[0].children;
+  assert.equal(titleEn.textContent, 'Remote Unlock (Screen Sharing)');
+  assert.equal(badgeEn.textContent, 'Ready');
+  assert.equal(badgeEn.dataset.tone, 'ok');
 });

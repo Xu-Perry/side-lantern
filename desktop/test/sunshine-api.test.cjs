@@ -169,3 +169,89 @@ test('updates an engine-resolved display ID while preserving unrelated configura
   await client.saveSettings(defaults, outputId);
   assert.deepEqual(requests.at(-1).body, {nvenc_preset: 'p3', output_name: outputId});
 });
+
+test('accepts videotoolbox encoder and macOS libdisplaydevice display IDs', async (t) => {
+  const macOutputId = 'macos-edid-0123456789abcdef';
+  const {client, requests} = await fixture(t, ({method}) =>
+    [200, method === 'GET' ? {status: true, encoder: 'videotoolbox', output_name: macOutputId} : {status: true}]);
+  assert.equal((await client.getSettings()).encoder, 'videotoolbox');
+  assert.equal(await client.getOutput(), macOutputId);
+  const saved = {...defaults, encoder: 'videotoolbox'};
+  assert.deepEqual(await client.saveSettings(saved, macOutputId), saved);
+  assert.deepEqual(requests.at(-1).body, {encoder: 'videotoolbox', output_name: macOutputId});
+});
+
+test('reads macOS permission statuses and sends permission requests', async (t) => {
+  const permissions = [
+    {id: 'screen_recording', status: 'denied', required: true, verifiable: true, requestable: true},
+    {id: 'input', status: 'granted', required: true, verifiable: true, requestable: true},
+    {id: 'unknown_perm', status: 'denied', required: true, verifiable: true, requestable: true},
+  ];
+  const {client, requests} = await fixture(t, ({method, url}) => {
+    if (url === '/api/permissions' && method === 'GET') return [200, {permissions}];
+    if (url === '/api/permissions/request' && method === 'POST') return [200, {status: true}];
+    return [404, {}];
+  });
+  assert.deepEqual(await client.getPermissions(), [
+    {id: 'screen_recording', status: 'denied', required: true, verifiable: true, requestable: true},
+    {id: 'input', status: 'granted', required: true, verifiable: true, requestable: true},
+  ]);
+  await assert.rejects(client.requestPermission('invalid'), /权限标识/);
+  await client.requestPermission('screen_recording');
+  assert.deepEqual(requests.at(-1).body, {id: 'screen_recording'});
+
+  const legacy = await fixture(t, () => [404, {}]);
+  assert.equal(await legacy.client.getPermissions(), null);
+});
+
+test('accepts macOS virtual display ID and manages virtual display endpoint', async (t) => {
+  const virtualId = 'macos-virtual-sidelantern';
+  const mode = {width: 1920, height: 1080, refreshRate: 60};
+  let conflict = false;
+  const {client, requests} = await fixture(t, ({method, url, body}) => {
+    if (url === '/api/virtual-display' && method === 'GET') {
+      return [200, {status: true, available: true, controllable: true, detected: true, enabled: false, output_id: virtualId, display_name: '', mode: null, modes: [mode]}];
+    }
+    if (url === '/api/virtual-display' && method === 'POST') {
+      if (conflict) return [409, {status: false, error: 'stream_active'}];
+      return [200, {status: true, available: true, controllable: true, detected: true, enabled: body.enabled, output_id: virtualId, display_name: body.enabled ? '2' : '', mode: body.enabled ? mode : null, modes: [mode]}];
+    }
+    return [200, method === 'GET' ? {status: true, output_name: virtualId} : {status: true}];
+  });
+
+  await client.saveSettings(defaults, virtualId);
+  assert.deepEqual(requests.at(-1).body, {output_name: virtualId});
+
+  const initial = await client.getVirtualDisplay();
+  assert.equal(initial.available, true);
+  assert.equal(initial.enabled, false);
+  assert.equal(initial.outputId, virtualId);
+
+  const enabled = await client.setVirtualDisplay({enabled: true, ...mode});
+  assert.equal(enabled.enabled, true);
+  assert.equal(enabled.displayName, '2');
+
+  conflict = true;
+  await assert.rejects(client.setVirtualDisplay({enabled: false}), /请先结束使用虚拟副屏的串流/);
+  await assert.rejects(client.setVirtualDisplay({enabled: true, width: -1, height: 1080}), /模式参数无效/);
+
+  const legacy = await fixture(t, () => [404, {}]);
+  assert.equal(await legacy.client.getVirtualDisplay(), null);
+});
+
+test('updates and tolerates missing remote access endpoint', async (t) => {
+  const {client, requests} = await fixture(t, ({method, url, body}) => {
+    if (url === '/api/remote-access' && method === 'POST') {
+      return [200, {status: true, tailscaleIp: body.tailscaleIp, magicDns: body.magicDns}];
+    }
+    return [404, {}];
+  });
+
+  await assert.rejects(client.setRemoteAccess({tailscaleIp: 123}), /参数无效/);
+  const updated = await client.setRemoteAccess({tailscaleIp: '100.64.0.5', magicDns: 'mac.tailnet.ts.net'});
+  assert.deepEqual(updated, {tailscaleIp: '100.64.0.5', magicDns: 'mac.tailnet.ts.net'});
+  assert.deepEqual(requests.at(-1).body, {tailscaleIp: '100.64.0.5', magicDns: 'mac.tailnet.ts.net'});
+
+  const legacy = await fixture(t, () => [404, {}]);
+  assert.equal(await legacy.client.setRemoteAccess({tailscaleIp: '100.64.0.5'}), null);
+});

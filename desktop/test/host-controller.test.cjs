@@ -67,3 +67,70 @@ test('source selection preserves active streams and applies after the host is id
   assert.equal((await host.saveSettings(settings, outputId)).outputId, outputId);
   assert.equal(stops, 1);
 });
+
+test('refreshes permissions and triggers permission requests via host controller', async () => {
+  let granted = false;
+  const requested = [];
+  const client = {
+    getDevices: async () => [],
+    getPairings: async () => [],
+    getPermissions: async () => [{id: 'screen_recording', status: granted ? 'granted' : 'denied', required: true, verifiable: true, requestable: true}],
+    requestPermission: async id => { requested.push(id); granted = true; }
+  };
+  const host = createHostController({open: async () => ({
+    client, settings, engine: {exited: new Promise(() => {}), stop: async () => {}}
+  })});
+  await host.start();
+  assert.equal(host.getState().permissions[0].status, 'denied');
+  await host.requestPermission('screen_recording');
+  assert.deepEqual(requested, ['screen_recording']);
+  assert.equal(host.getState().permissions[0].status, 'granted');
+});
+
+test('publishes desktop permission changes even when the engine snapshot is unchanged', async () => {
+  let desktopGranted = false;
+  let engineStatus = 'denied';
+  const published = [];
+  const host = createHostController({
+    open: async () => ({
+      client: {
+        getDevices: async () => [], getPairings: async () => [],
+        getPermissions: async () => [{id: 'screen_recording', status: engineStatus}]
+      },
+      settings, engine: {exited: new Promise(() => {}), stop: async () => {}}
+    }),
+    resolvePermissions: permissions => permissions?.map(item => ({...item,
+      status: desktopGranted && item.status === 'denied' ? 'restart_required' : item.status
+    })) ?? null,
+    onChange: () => published.push(host.getState().permissions?.[0].status)
+  });
+  await host.start();
+  assert.equal(host.getState().permissions[0].status, 'denied');
+  published.length = 0;
+
+  desktopGranted = true;
+  await host.refresh();
+  await host.refresh();
+  assert.deepEqual(published, ['restart_required']);
+
+  desktopGranted = false;
+  await host.refresh();
+  engineStatus = 'granted';
+  await host.refresh();
+  assert.deepEqual(published, ['restart_required', 'denied', 'granted']);
+});
+
+test('refreshes desktop permissions when the engine is stopped', async () => {
+  let desktopStatus = 'denied';
+  const published = [];
+  const host = createHostController({
+    open: () => assert.fail('Permission refresh must not start the engine'),
+    resolvePermissions: permissions => permissions ?? [{id: 'screen_recording', status: desktopStatus}],
+    onChange: () => published.push(host.getState().permissions[0].status)
+  });
+  await host.refresh();
+  desktopStatus = 'granted';
+  await host.refresh();
+  assert.deepEqual(published, ['denied', 'granted']);
+  assert.equal(host.getState().phase, 'stopped');
+});

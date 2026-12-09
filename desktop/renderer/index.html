@@ -44,12 +44,44 @@
               <div class="status-label" id="host-phase" data-phase="loading" role="status" data-i18n="loadingStatus">正在读取状态</div>
               <h2 id="hostname">SideLantern</h2>
               <p id="host-address" class="address" hidden><span data-i18n="lanAddress">局域网地址</span><code id="address-value"></code></p>
+              <p id="host-remote-address" class="address" hidden><span data-i18n="remoteAddress">远程地址</span><code id="remote-address-value"></code></p>
             </div>
             <div class="host-actions">
               <button type="button" id="service-toggle" class="button primary" disabled data-i18n="startService">启动服务</button>
             </div>
           </div>
           <p class="host-error notice" id="host-error" role="status" hidden></p>
+
+          <section class="card" id="permissions-card" aria-labelledby="permissions-heading" hidden>
+            <div class="card-heading">
+              <div class="permission-card-title">
+                <h2 id="permissions-heading" data-i18n="systemPermissions">系统权限</h2>
+                <span class="count" id="permission-missing-count" hidden></span>
+                <span class="permission-ready-pill" id="permission-ready-summary" hidden data-i18n="permissionReadySummary">系统权限已就绪</span>
+              </div>
+              <div class="inline-controls">
+                <button type="button" class="button primary" id="permission-card-restart" hidden data-i18n="restartEngineToApply">重启引擎使授权生效</button>
+                <button type="button" class="button" id="permission-guide-open" data-i18n="permissionGuideOpen">权限引导</button>
+              </div>
+            </div>
+            <p class="empty-text" id="permissions-note" data-i18n="systemPermissionsHelp">开启录屏与辅助功能权限后，Moonlight 即可正常观看画面、收听系统声音并操作键鼠。</p>
+            <ul class="item-list" id="permissions-list"></ul>
+          </section>
+
+          <section class="card" id="remote-access-card" aria-labelledby="remote-access-heading" hidden>
+            <div class="card-heading">
+              <h2 id="remote-access-heading" data-i18n="remoteAccessTitle">远程访问（内置 Tailscale）</h2>
+              <span class="status-label" id="remote-access-status" data-phase="stopped"></span>
+            </div>
+            <p class="empty-text" id="remote-access-detail" data-i18n="remoteAccessHelp">无需安装独立 Tailscale 客户端，仅暴露 SideLantern 串流端口，不开放管理端口。</p>
+            <p class="host-error notice" id="remote-access-error" role="status" hidden></p>
+            <div class="inline-controls">
+              <button type="button" class="button primary" id="remote-access-toggle"></button>
+              <button type="button" class="button" id="remote-access-login" hidden data-i18n="remoteAccessSignIn">浏览器登录 Tailscale</button>
+              <button type="button" class="button" id="remote-access-copy" hidden data-i18n="copyRemoteAddress">复制远程地址</button>
+              <button type="button" class="button destructive" id="remote-access-logout" hidden data-i18n="remoteAccessSignOut">退出账号</button>
+            </div>
+          </section>
 
           <section class="card" aria-labelledby="pair-heading">
             <div class="card-heading"><h2 id="pair-heading" data-i18n="pairingRequests">配对请求</h2><button type="button" id="legacy-pair" class="button" hidden data-i18n="enterMoonlightPin">输入 Moonlight PIN</button></div>
@@ -104,6 +136,7 @@
                   <div><label for="encoder" data-i18n="encoder">编码器</label><p data-i18n="encoderHelp">自动选择可用的编码器。</p></div>
                   <select id="encoder" name="encoder">
                     <option value="auto" data-i18n="automatic">自动</option>
+                    <option value="videotoolbox" hidden>Apple VideoToolbox</option>
                     <option value="nvenc">NVIDIA NVENC</option>
                     <option value="quicksync">Intel Quick Sync</option>
                     <option value="amdvce">AMD AMF</option>
@@ -144,6 +177,25 @@
               <p id="display-mode" class="muted" hidden></p>
             </div>
           </div>
+          <div class="card" id="display-controls" hidden>
+            <div class="setting-row">
+              <div>
+                <span class="setting-label" data-i18n="virtualDisplayPower">虚拟副屏开关</span>
+                <p data-i18n="virtualDisplayPowerHelp">启用后可作为主机扩展屏使用，支持普通 Moonlight 与无线副屏。</p>
+              </div>
+              <button type="button" class="button primary" id="display-toggle" data-i18n="enableVirtualDisplay">启用虚拟副屏</button>
+            </div>
+            <div class="setting-row" id="display-mode-row" hidden>
+              <div>
+                <label for="display-mode-select" data-i18n="virtualDisplayResolution">分辨率与刷新率</label>
+                <p data-i18n="virtualDisplayResolutionHelp">选择扩展屏的桌面分辨率和刷新率。</p>
+              </div>
+              <div class="inline-controls">
+                <select id="display-mode-select"></select>
+                <button type="button" class="button" id="display-mode-apply" data-i18n="applyDisplayMode">应用模式</button>
+              </div>
+            </div>
+          </div>
         </section>
       </div>
     </main>
@@ -160,7 +212,7 @@
       <select id="theme" disabled><option value="system" data-i18n="systemTheme">跟随系统</option><option value="light" data-i18n="lightTheme">浅色</option><option value="dark" data-i18n="darkTheme">深色</option></select>
     </div>
     <div class="setting-row">
-      <div><label for="launch-login" data-i18n="launchAtLogin">登录 Windows 时启动</label><p data-i18n="launchAtLoginHelp">登录后在托盘启动并运行串流主机。</p></div>
+      <div><label for="launch-login" id="launch-login-label" data-i18n="launchAtLogin">登录 Windows 时启动</label><p data-i18n="launchAtLoginHelp">登录后在托盘启动并运行串流主机。</p></div>
       <label class="switch-label"><input type="checkbox" id="launch-login" disabled><span data-i18n="enabled">启用</span></label>
     </div>
     <div class="setting-row"><span class="setting-label" data-i18n="logs">日志</span><button type="button" class="button" id="open-logs" data-i18n="openLogs">打开日志目录</button></div>
@@ -194,6 +246,41 @@
         <button type="submit" class="button primary" id="save-stream-app" data-i18n="saveStreamApp">保存应用</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="permission-guide-dialog" class="permission-dialog" aria-labelledby="permission-guide-heading">
+    <header class="dialog-heading">
+      <h2 id="permission-guide-heading" data-i18n="permissionGuideTitle">macOS 权限引导</h2>
+      <button type="button" class="text-button" data-close data-i18n="close">关闭</button>
+    </header>
+    <p class="dialog-detail" id="permission-guide-intro" data-i18n="permissionGuideIntro">开启以下两项核心权限后，Moonlight 即可正常观看画面、收听系统声音并远程操作键鼠。</p>
+    <ul class="permission-guide-list" id="permission-guide-list"></ul>
+    <div class="permission-optional" id="permission-guide-optional" hidden>
+      <p class="permission-section-label" data-i18n="permissionGuideOptionalHeading">可选项</p>
+      <ul class="permission-guide-list" id="permission-guide-optional-list"></ul>
+    </div>
+    <p class="inline-message error" id="permission-feedback" role="status" hidden></p>
+    <p class="permission-restart-banner" id="permission-guide-restart-note" role="status" hidden data-i18n="permissionGuideRestartNote">核心权限已开启，重启一次串流引擎即可生效。</p>
+    <details id="permission-drag-details" class="permission-troubleshoot">
+      <summary data-i18n="permissionGuideTroubleshooting">在系统设置列表中找不到 SideLantern？</summary>
+      <div id="permission-drag-box" class="permission-drag-box">
+        <div id="permission-drag-tile" class="permission-drag-tile" draggable="true" role="button" tabindex="0" data-i18n-label="permissionDragTileLabel">
+          <img id="permission-app-icon" src="../assets/app-icon.png" alt="" width="36" height="36" draggable="false">
+          <div class="item-name">
+            <strong>SideLantern.app</strong>
+            <small data-i18n="permissionDragHint">按住此图标可直接拖入「系统设置」权限列表，或点击下方按钮在访达中显示。</small>
+            <small class="permission-app-path" id="permission-app-path" dir="ltr" hidden></small>
+          </div>
+        </div>
+        <div class="inline-controls">
+          <button type="button" class="button" id="reveal-app-finder" data-i18n="revealInFinder">在访达中显示</button>
+        </div>
+      </div>
+    </details>
+    <div class="dialog-actions">
+      <button type="button" class="button" id="permission-guide-close" data-i18n="permissionGuideLater">稍后再说</button>
+      <button type="button" class="button primary" id="restart-engine-permissions" hidden data-i18n="restartEngineToApply">重启引擎使授权生效</button>
+    </div>
   </dialog>
 
   <dialog id="confirm-dialog" aria-labelledby="confirm-heading">

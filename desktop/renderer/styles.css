@@ -17,7 +17,7 @@
   --caution: light-dark(#825929, #edc77f);
   --error: light-dark(#962e2e, #ffb5a9);
   --error-surface: light-dark(#fff2ec, #32231e);
-  font-family: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", sans-serif;
   font-size: 14px;
   line-height: 1.5;
   background: var(--canvas);
@@ -255,6 +255,123 @@ dialog h2 { font-size: 23px; font-weight: 680; }
 .inline-message { margin-top: 9px; color: var(--muted); overflow-wrap: anywhere; }
 .inline-message.error { color: var(--error); }
 .version-row { border-bottom: 0; }
+.permission-card-title { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.permission-ready-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--green);
+}
+.permission-ready-pill::before {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--green);
+  content: "";
+}
+#permissions-card[data-ready="true"] { padding-block: 11px; }
+.permission-dialog { width: min(560px, calc(100% - 24px)); }
+.permission-guide-list {
+  display: grid;
+  gap: 10px;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+.permission-step-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--stroke);
+  border-radius: 10px;
+  background: var(--surface-raised);
+}
+.permission-step-card[data-status="granted"],
+.permission-step-card[data-status="restart_required"],
+.permission-step-card[data-status="ready"] {
+  border-color: color-mix(in srgb, var(--green) 42%, var(--stroke));
+  background: color-mix(in srgb, var(--selection) 55%, var(--surface-raised));
+}
+.permission-step-body { display: grid; gap: 3px; min-width: 0; flex: 1 1 auto; }
+.permission-step-header { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; }
+.permission-step-header strong { font-weight: 640; }
+.permission-step-body small { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.permission-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 620;
+  white-space: nowrap;
+}
+.permission-badge[data-tone="ok"] {
+  color: var(--green);
+  background: var(--selection);
+}
+.permission-badge[data-tone="warn"] {
+  color: var(--caution);
+  background: color-mix(in srgb, var(--caution) 14%, transparent);
+}
+.permission-badge[data-tone="muted"] {
+  color: var(--muted);
+  background: color-mix(in srgb, var(--muted) 12%, transparent);
+}
+.permission-optional { margin-top: 14px; }
+.permission-section-label {
+  margin-bottom: 6px;
+  font-size: 12px;
+  font-weight: 620;
+  color: var(--muted);
+}
+.permission-restart-banner {
+  margin-top: 12px;
+  padding: 9px 12px;
+  border: 1px solid color-mix(in srgb, var(--green) 40%, var(--stroke));
+  border-radius: 8px;
+  background: var(--selection);
+  color: var(--green);
+  font-size: 13px;
+}
+.permission-troubleshoot {
+  margin-top: 12px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.permission-troubleshoot summary {
+  cursor: pointer;
+  user-select: none;
+  padding: 4px 0;
+}
+.permission-drag-box {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  margin-top: 8px;
+  padding: 10px 12px;
+  border: 1px dashed var(--green);
+  border-radius: 10px;
+  background: var(--selection);
+}
+.permission-drag-tile {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 240px;
+  cursor: grab;
+  user-select: none;
+}
+.permission-drag-tile:active { cursor: grabbing; }
+.permission-drag-tile img { border-radius: 8px; flex: 0 0 36px; pointer-events: none; }
+.permission-app-path { overflow-wrap: anywhere; }
 
 @media (max-width: 650px) {
   .app-shell { grid-template-columns: minmax(0, 1fr); }

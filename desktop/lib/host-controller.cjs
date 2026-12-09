@@ -1,35 +1,44 @@
 const defaultSettings = {encoder: 'auto', maxBitrateMbps: 0, hevc: 'auto', av1: 'auto', audio: true};
 
-function createHostController({open, onChange = () => {}}) {
+function createHostController({open, onChange = () => {}, resolvePermissions = permissions => permissions}) {
   let state = {
     phase: 'stopped', error: null, devices: [], pairings: [], legacyPairing: false,
-    sessions: null, settings: defaultSettings, outputId: ''
+    sessions: null, permissions: null, settings: defaultSettings, outputId: ''
   };
   let current = null;
   let queue = Promise.resolve();
   let refreshInFlight = null;
+  let enginePermissions = null;
 
-  function update(changes) {
-    const next = {...state, ...changes};
+  function update({permissions = enginePermissions, ...changes} = {}) {
+    enginePermissions = permissions;
+    const next = {...state, ...changes, permissions: resolvePermissions(enginePermissions)};
     if (JSON.stringify(next) === JSON.stringify(state)) return;
     state = next;
     onChange();
   }
 
   async function refresh() {
-    if (state.phase !== 'running' || !current) return state;
+    if (state.phase !== 'running' || !current) {
+      update();
+      return state;
+    }
     const session = current;
     if (refreshInFlight?.session === session) return refreshInFlight.promise;
     const promise = (async () => {
       try {
-        const [devices, requests, sessions] = await Promise.all([
-          session.client.getDevices(), session.client.getPairings(), session.client.getSessions?.()
+        const [devices, requests, sessions, permissions] = await Promise.all([
+          session.client.getDevices(), session.client.getPairings(), session.client.getSessions?.(),
+          session.client.getPermissions?.().catch(() => null)
         ]);
         if (current === session && state.phase === 'running') {
-          update({devices, pairings: requests ?? [], sessions: sessions ?? null, legacyPairing: requests === null, error: null});
+          update({
+            devices, pairings: requests ?? [], sessions: sessions ?? null,
+            permissions: permissions ?? null, legacyPairing: requests === null, error: null
+          });
         }
       } catch (error) {
-        if (current === session && state.phase === 'running') update({sessions: null, error: error.message});
+        if (current === session && state.phase === 'running') update({sessions: null, permissions: null, error: error.message});
       } finally {
         if (refreshInFlight?.session === session) refreshInFlight = null;
       }
@@ -49,7 +58,7 @@ function createHostController({open, onChange = () => {}}) {
       session.engine.exited.then(() => {
         if (current !== session || state.phase === 'stopping') return;
         current = null;
-        update({phase: 'error', pairings: [], sessions: null, legacyPairing: false,
+        update({phase: 'error', pairings: [], sessions: null, permissions: null, legacyPairing: false,
           error: `测试串流引擎意外停止（${session.engine.failure()}）。请查看日志。`});
       });
       update({phase: 'running', settings: session.settings, outputId: session.outputId ?? ''});
@@ -63,7 +72,7 @@ function createHostController({open, onChange = () => {}}) {
   async function stop() {
     const session = current;
     if (session) {
-      update({phase: 'stopping', error: null, pairings: [], sessions: null, legacyPairing: false});
+      update({phase: 'stopping', error: null, pairings: [], sessions: null, permissions: null, legacyPairing: false});
       try {
         await session.engine.stop();
       } catch (error) {
@@ -72,7 +81,7 @@ function createHostController({open, onChange = () => {}}) {
       }
     }
     current = null;
-    update({phase: 'stopped', error: null, pairings: [], sessions: null, legacyPairing: false});
+    update({phase: 'stopped', error: null, pairings: [], sessions: null, permissions: null, legacyPairing: false});
     return state;
   }
 
@@ -98,6 +107,12 @@ function createHostController({open, onChange = () => {}}) {
     start: () => schedule(start),
     stop: () => schedule(stop),
     getDisplays: () => current?.client.getDisplays?.(),
+    getVirtualDisplay: () => current?.client.getVirtualDisplay?.(),
+    setVirtualDisplay: payload => schedule(() => withClient(client => client.setVirtualDisplay(payload))),
+    setRemoteAccess: payload => {
+      if (state.phase !== 'running' || !current?.client.setRemoteAccess) return Promise.resolve(null);
+      return current.client.setRemoteAccess(payload);
+    },
     getApplications: () => schedule(() => withClient(client => client.getApplications())),
     saveApplication: input => schedule(() => withClient(client => client.saveApplication(input))),
     deleteApplication: input => schedule(() => withClient(client => client.deleteApplication(input))),
@@ -112,7 +127,11 @@ function createHostController({open, onChange = () => {}}) {
     }),
     approvePairing: payload => schedule(() => changeDevice(client => client.approvePairing(payload))),
     cancelPairing: id => schedule(() => changeDevice(client => client.cancelPairing(id))),
-    unpair: id => schedule(() => changeDevice(client => client.unpair(id)))
+    unpair: id => schedule(() => changeDevice(client => client.unpair(id))),
+    requestPermission: id => schedule(async () => {
+      await withClient(client => client.requestPermission(id));
+      return refresh();
+    })
   };
 }
 

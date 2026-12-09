@@ -13,3 +13,10 @@ test('restores an explicit language and upgrades existing preferences without a 
   assert.deepEqual(validatePreferences({...base, language: 'en'}, 'zh-CN'), {...base, language: 'en'});
   assert.throws(() => validatePreferences({...base, language: 'fr'}, 'en'), /设置/);
 });
+
+test('preserves valid permission guide progress and rejects out-of-range steps', () => {
+  const base = {theme: 'system', launchAtLogin: false, language: 'en'};
+  const permissionGuide = {step: 3, complete: false};
+  assert.deepEqual(validatePreferences({...base, permissionGuide}, 'en'), {...base, permissionGuide});
+  assert.throws(() => validatePreferences({...base, permissionGuide: {step: 5, complete: false}}, 'en'), /设置/);
+});

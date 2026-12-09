@@ -18,9 +18,20 @@ function stop() {
   if (stopping || !child?.pid || child.exitCode !== null || child.signalCode !== null) return;
   stopping = true;
   const force = () => {
-    if (child.exitCode === null && child.signalCode === null) child.kill();
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
   };
   if (process.platform !== 'win32' || !terminationHelper) {
+    if (process.platform !== 'win32') {
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        force();
+        return;
+      }
+      const timer = setTimeout(force, 10000);
+      child.once('exit', () => clearTimeout(timer));
+      return;
+    }
     force();
     return;
   }
@@ -60,6 +71,11 @@ process.on('message', message => {
       if (message.disableGlobalNvidiaPreferences) {
         // Sunshine skips all NVIDIA profile changes when ProgramData is unavailable.
         for (const key of Object.keys(env)) if (key.toLowerCase() === 'programdata') delete env[key];
+      }
+      if (message.envOverrides && typeof message.envOverrides === 'object' && !Array.isArray(message.envOverrides)) {
+        for (const [key, value] of Object.entries(message.envOverrides)) {
+          if (typeof value === 'string') env[key] = value;
+        }
       }
       terminationHelper = message.terminationHelper;
       executable = message.executable;

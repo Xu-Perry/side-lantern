@@ -39,7 +39,27 @@ async function migrateDefaultHostname(config) {
   }
 }
 
-async function prepareProfile({source, target, port, storage, installed = false}) {
+async function resolveMacEngine(sourceDirectory) {
+  const layouts = [
+    {executable: path.join('Contents', 'MacOS', 'Sunshine'), assets: path.join('Contents', 'Resources', 'assets')},
+    {executable: path.join('MacOS', 'Sunshine'), assets: path.join('Resources', 'assets')},
+    {executable: 'sunshine', assets: 'assets'}
+  ];
+  for (const layout of layouts) {
+    const executable = path.join(sourceDirectory, layout.executable);
+    const assets = path.join(sourceDirectory, layout.assets);
+    try {
+      await fs.access(executable);
+      await fs.access(assets);
+      return executable;
+    } catch {
+      // Try next macOS bundle/staging layout.
+    }
+  }
+  throw new Error('找不到可用的 macOS Sunshine 引擎程序或资源目录。');
+}
+
+async function prepareProfile({source, target, port, storage, installed = false, platform = process.platform}) {
   if (installed ? port !== 47989 : !Number.isInteger(port) || port < 1029 || port > 65514 || Math.abs(port - 47989) < 32) {
     throw new Error('测试实例需要一组与 Sunshine 默认端口独立的端口。');
   }
@@ -48,24 +68,32 @@ async function prepareProfile({source, target, port, storage, installed = false}
   if (containsPath(sourceDirectory, root) || containsPath(root, sourceDirectory)) {
     throw new Error('SideLantern 测试配置必须位于独立目录。');
   }
-  const executable = path.join(installed ? sourceDirectory : root, 'sunshine.exe');
+  const isMac = platform === 'darwin';
+  if (!isMac && platform !== 'win32') {
+    throw new Error('当前平台不受支持。');
+  }
+  const executable = isMac
+    ? await resolveMacEngine(sourceDirectory)
+    : path.join(installed ? sourceDirectory : root, 'sunshine.exe');
+  const workingDirectory = isMac ? path.dirname(executable) : root;
   const configDirectory = path.join(root, 'config');
   const config = path.join(configDirectory, 'sunshine.conf');
   const credentials = path.join(configDirectory, 'sl-management.json');
   const certificate = path.join(configDirectory, 'credentials', 'cacert.pem');
   const logDirectory = path.join(root, 'logs');
   const consoleLog = path.join(logDirectory, 'engine-console.log');
-  const secretFile = path.join(root, 'management.dpapi');
-  const terminationHelper = installed ? null : path.join(root, 'side-lantern-shutdown.exe');
+  const secretFile = path.join(root, isMac ? 'management.secret' : 'management.dpapi');
+  const terminationHelper = isMac || installed ? null : path.join(root, 'side-lantern-shutdown.exe');
   const username = 'side-lantern';
 
-  await fs.access(path.join(sourceDirectory, 'sunshine.exe'));
+  if (!isMac) await fs.access(path.join(sourceDirectory, 'sunshine.exe'));
   const profileFiles = [
-    config, credentials, certificate, consoleLog, secretFile, path.join(root, 'assets'),
+    config, credentials, certificate, consoleLog, secretFile,
     path.join(configDirectory, 'credentials', 'cakey.pem'),
     ...['apps.json', 'sunshine_state.json', 'sunshine.log'].map(name => path.join(configDirectory, name))
   ];
-  const binaries = installed ? [] : (await fs.readdir(sourceDirectory, {withFileTypes: true}))
+  if (!isMac) profileFiles.push(path.join(root, 'assets'));
+  const binaries = isMac || installed ? [] : (await fs.readdir(sourceDirectory, {withFileTypes: true}))
     .filter(entry => entry.isFile() && /^(sunshine\.exe|.+\.dll)$/i.test(entry.name));
   profileFiles.push(...binaries.map(binary => path.join(root, binary.name)));
   if (terminationHelper) profileFiles.push(terminationHelper);
@@ -77,7 +105,7 @@ async function prepareProfile({source, target, port, storage, installed = false}
   for (const binary of binaries) {
     await fs.copyFile(path.join(sourceDirectory, binary.name), path.join(root, binary.name));
   }
-  if (!installed) {
+  if (!isMac && !installed) {
     await fs.cp(path.join(sourceDirectory, 'assets'), path.join(root, 'assets'), {
       recursive: true, force: false, dereference: true
     });
@@ -91,21 +119,34 @@ async function prepareProfile({source, target, port, storage, installed = false}
     await createIfMissing(secretFile, await storage.encryptString(randomBytes(32).toString('base64url')));
     encrypted = await fs.readFile(secretFile);
   }
-  const password = await storage.decryptString(encrypted);
+  let password;
+  try {
+    password = await storage.decryptString(encrypted);
+  } catch (error) {
+    if (error.code !== 'ROTATE_SECRET') throw error;
+    await fs.rm(secretFile, {force: true});
+    await fs.rm(credentials, {force: true});
+    await createIfMissing(secretFile, await storage.encryptString(randomBytes(32).toString('base64url')));
+    password = await storage.decryptString(await fs.readFile(secretFile));
+  }
   const salt = randomBytes(16).toString('hex');
   const hash = createHash('sha256').update(password + salt).digest().reverse().toString('hex').toUpperCase();
   await createIfMissing(credentials, JSON.stringify({username, salt, password: hash}));
-  await createIfMissing(config, [
+  const initialConfig = [
     `port = ${port}`,
     'origin_web_ui_allowed = pc',
     'credentials_file = sl-management.json',
     'system_tray = disabled',
-    'gamepad_driver = vigembus',
+    ...(isMac ? [] : ['gamepad_driver = vigembus']),
     'upnp = disabled',
     ''
-  ].join('\n'));
+  ];
+  await createIfMissing(config, initialConfig.join('\n'));
   await migrateDefaultHostname(config);
-  return {root, executable, config, credentials, certificate, logDirectory, consoleLog, terminationHelper, username, password};
+  return {
+    root, executable, workingDirectory, configDirectory, config, credentials, certificate,
+    logDirectory, consoleLog, terminationHelper, username, password
+  };
 }
 
 module.exports = {prepareProfile, migrateDefaultHostname};

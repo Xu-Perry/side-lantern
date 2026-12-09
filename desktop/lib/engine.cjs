@@ -30,16 +30,20 @@ async function ensurePortsAvailable(base) {
   ]);
 }
 
-function engineArguments(profile, port) {
-  return [
+function engineArguments(profile, port, platform = process.platform) {
+  const args = [
     profile.config, `port=${port}`, 'origin_web_ui_allowed=pc', 'system_tray=disabled', 'upnp=disabled',
     'credentials_file=sl-management.json', 'file_state=sunshine_state.json',
-    'file_apps=apps.json', 'pkey=credentials/cakey.pem', 'cert=credentials/cacert.pem', 'log_path=sunshine.log',
-    'install_steam_audio_drivers=disabled', 'nvenc_opengl_vulkan_on_dxgi=disabled'
+    'file_apps=apps.json', 'pkey=credentials/cakey.pem', 'cert=credentials/cacert.pem', 'log_path=sunshine.log'
   ];
+  if (platform === 'win32') {
+    args.push('install_steam_audio_drivers=disabled', 'nvenc_opengl_vulkan_on_dxgi=disabled');
+  }
+  return args;
 }
 
 function launchEngine(profile, port, options = {}) {
+  const platform = options.platform ?? process.platform;
   const worker = fork(path.join(__dirname, 'engine-worker.cjs'), [], {
     env: {...process.env, ELECTRON_RUN_AS_NODE: '1'},
     stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
@@ -58,11 +62,14 @@ function launchEngine(profile, port, options = {}) {
 
   worker.send({
     executable: profile.executable,
-    args: engineArguments(profile, port),
-    cwd: profile.root,
+    args: engineArguments(profile, port, platform),
+    cwd: profile.workingDirectory ?? profile.root,
     consoleLog: profile.consoleLog,
     terminationHelper: profile.terminationHelper,
-    disableGlobalNvidiaPreferences: true
+    disableGlobalNvidiaPreferences: platform === 'win32',
+    envOverrides: platform === 'darwin' && profile.configDirectory
+      ? {SIDELANTERN_ENGINE_CONFIG_DIR: profile.configDirectory, SIDELANTERN_MANUAL_PERMISSIONS: '1'}
+      : {}
   }, error => { if (error) workerError = error; });
 
   return {

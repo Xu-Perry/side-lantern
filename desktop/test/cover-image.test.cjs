@@ -5,7 +5,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const {PNG_SIGNATURE, createWindowsPngConverter, ensurePngCover, isPngHeader} = require('../lib/cover-image.cjs');
+const {PNG_SIGNATURE, createMacPngConverter, createWindowsPngConverter, ensurePngCover, isPngHeader} = require('../lib/cover-image.cjs');
 
 const pngBytes = Buffer.concat([PNG_SIGNATURE, Buffer.from([0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52])]);
 const jpegBytes = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]);
@@ -166,4 +166,19 @@ test('the conversion helper runs System.Drawing with quoted paths', async () => 
 
 test('the conversion helper requires a process runner', () => {
   assert.throws(() => createWindowsPngConverter({}), /process runner/);
+  assert.throws(() => createMacPngConverter({}), /process runner/);
+});
+
+test('the macOS conversion helper invokes sips to write PNG', async () => {
+  const calls = [];
+  const convert = createMacPngConverter({
+    sips: '/usr/bin/sips',
+    execFile: async (...args) => { calls.push(args); }
+  });
+
+  await convert('/tmp/poster.jpg', '/tmp/poster.png');
+
+  assert.deepEqual(calls, [
+    ['/usr/bin/sips', ['-s', 'format', 'png', '/tmp/poster.jpg', '--out', '/tmp/poster.png'], {timeout: 30000}]
+  ]);
 });

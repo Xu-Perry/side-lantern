@@ -57,6 +57,21 @@ function createWindowsPngConverter({execFile, powershell = defaultPowerShell()} 
   };
 }
 
+/**
+ * Create a converter that rewrites a macOS-supported image as PNG using `sips`.
+ *
+ * @param {object} options Conversion dependencies.
+ * @param {Function} options.execFile Promisified `child_process.execFile`.
+ * @param {string} [options.sips] `sips` executable path.
+ * @returns {Function} Converter accepting a source and destination path.
+ */
+function createMacPngConverter({execFile, sips = '/usr/bin/sips'} = {}) {
+  if (typeof execFile !== 'function') throw new TypeError('A process runner is required to convert cover images.');
+  return async function convert(source, destination) {
+    await execFile(sips, ['-s', 'format', 'png', source, '--out', destination], {timeout: 30000});
+  };
+}
+
 async function exists(file) {
   try {
     await fs.access(file);
@@ -119,4 +134,4 @@ async function ensurePngCover({file, coversDirectory, convert, maxBytes = MAX_SO
   return destination;
 }
 
-module.exports = {PNG_SIGNATURE, createWindowsPngConverter, ensurePngCover, isPngHeader};
+module.exports = {PNG_SIGNATURE, createMacPngConverter, createWindowsPngConverter, ensurePngCover, isPngHeader};

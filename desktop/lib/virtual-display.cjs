@@ -80,12 +80,49 @@ function supportedModes(modes) {
   return [...unique.values()].sort((a, b) => a.width - b.width || a.height - b.height || a.refreshRate - b.refreshRate);
 }
 
-function createVirtualDisplay({dataDirectory, probeExecutable, probe, getEngineOutputs} = {}) {
+function createVirtualDisplay({
+  dataDirectory, probeExecutable, probe, getEngineOutputs, getManagedDisplay, setManagedDisplay, platform = process.platform
+} = {}) {
   const nativeProbe = probe ? null : createWindowsProbe(dataDirectory, probeExecutable);
   let pending;
 
+  async function inspectMac() {
+    const base = {available: false, controllable: false, detected: false, enabled: false, modes: [], outputs: []};
+    let managed;
+    try {
+      managed = await getManagedDisplay?.();
+    } catch {
+      managed = null;
+    }
+    if (!managed) return {...base, reason: '启动服务后可管理 macOS 虚拟显示器。'};
+    if (!managed.available) return {...base, reason: '当前系统环境不支持 macOS 虚拟显示器。'};
+    const modes = supportedModes(managed.modes);
+    const mode = validMode(managed.mode) ? managed.mode : undefined;
+    const enabled = managed.enabled === true;
+    return {
+      available: true,
+      controllable: managed.controllable === true,
+      detected: true,
+      enabled,
+      modes,
+      outputs: enabled ? [{
+        displayName: managed.displayName ?? '',
+        modes,
+        ...(mode ? {mode} : {}),
+        ...(managed.outputId ? {outputId: managed.outputId} : {})
+      }] : [],
+      ...(enabled && managed.outputId ? {outputId: managed.outputId} : {}),
+      reason: enabled
+        ? 'SideLantern 虚拟副屏已启用，可在串流设置或支持无线副屏的客户端中选择。'
+        : 'macOS 虚拟显示器已就绪，可在此手动启用，或由支持无线副屏的客户端按需自动启用。'
+    };
+  }
+
   async function inspect() {
     const base = {available: false, controllable: false, detected: false, enabled: false, modes: [], outputs: []};
+    if (!probe && platform === 'darwin') {
+      return inspectMac();
+    }
     let observed;
     try {
       observed = await (probe ? probe() : nativeProbe.run());
@@ -127,7 +164,10 @@ function createVirtualDisplay({dataDirectory, probeExecutable, probe, getEngineO
       pending ??= inspect().finally(() => {pending = undefined;});
       return pending;
     },
-    async apply() {
+    async apply(payload) {
+      if (!probe && platform === 'darwin' && typeof setManagedDisplay === 'function') {
+        return setManagedDisplay(payload);
+      }
       const error = new Error('SideLantern 无法更改由系统或其他应用管理的虚拟显示器。');
       error.code = 'DISPLAY_NOT_OWNED';
       throw error;
