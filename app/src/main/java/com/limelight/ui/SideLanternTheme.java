@@ -1,24 +1,35 @@
 package com.limelight.ui;
 
+import android.app.Activity;
 import android.content.Context;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
 import android.util.TypedValue;
+import android.view.View;
+import android.view.Window;
 
 /**
- * Shared SideLantern color palette (light/dark adaptive) and view helpers
- * matching the iOS SideLantern visual design.
+ * Shared SideLantern adaptive light/dark color palette (pine-green brand accent,
+ * warm gold secondary, soft neutral surfaces) matching the SideLantern design system.
  */
 public final class SideLanternTheme {
-    public static final int ACCENT_BLUE = 0xFF0A84FF;
-    public static final int ACCENT_BLUE_LIGHT = 0xFF007AFF;
-    public static final int ACCENT_PURPLE = 0xFF735CC7;
-    public static final int STATUS_GREEN = 0xFF34C759;
-    public static final int STATUS_ORANGE = 0xFFFF9F0A;
+    public static final int ACCENT_PINE_LIGHT = 0xFF206247;
+    public static final int ACCENT_PINE_DARK = 0xFF9BD5AD;
+    public static final int ACCENT_BLUE = ACCENT_PINE_DARK;
+    public static final int ACCENT_BLUE_LIGHT = ACCENT_PINE_LIGHT;
+    public static final int ACCENT_PURPLE = 0xFF206247;
+    public static final int ACCENT_GOLD_LIGHT = 0xFFC98A1A;
+    public static final int ACCENT_GOLD_DARK = 0xFFFFE29E;
+    public static final int STATUS_GREEN = 0xFF206247;
+    public static final int STATUS_GREEN_BRIGHT = 0xFF34C759;
+    public static final int STATUS_ORANGE = 0xFFC98A1A;
     public static final int STATUS_GRAY = 0xFF8E8E93;
-    public static final int DANGER_RED = 0xFFFF453A;
-    public static final int BRAND_GREEN = 0xFF245742;
+    public static final int DANGER_RED_LIGHT = 0xFFC62828;
+    public static final int DANGER_RED_DARK = 0xFFFF6B6B;
+    public static final int DANGER_RED = DANGER_RED_DARK;
+    public static final int BRAND_GREEN = 0xFF206247;
 
     private SideLanternTheme() {}
 
@@ -28,31 +39,80 @@ public final class SideLanternTheme {
     }
 
     public static int background(Context context) {
-        return isDarkMode(context) ? 0xFF0E1113 : 0xFFF1F5F7;
+        return isDarkMode(context) ? 0xFF0E1210 : 0xFFF2F5F4;
     }
 
     public static int surface(Context context) {
-        return isDarkMode(context) ? 0xFF1C1F22 : 0xFFFFFFFF;
+        return isDarkMode(context) ? 0xFF1A221E : 0xFFFFFFFF;
     }
 
     public static int secondarySurface(Context context) {
-        return isDarkMode(context) ? 0xFF252A2E : 0xFFE9EFF2;
+        return isDarkMode(context) ? 0xFF222C26 : 0xFFE7ECE9;
     }
 
     public static int textPrimary(Context context) {
-        return isDarkMode(context) ? 0xFFF5F7FA : 0xFF111827;
+        return isDarkMode(context) ? 0xFFEBF2EC : 0xFF17241D;
     }
 
     public static int textSecondary(Context context) {
-        return isDarkMode(context) ? 0xFF9CA3AF : 0xFF6B7280;
+        return isDarkMode(context) ? 0xFF9EB0A3 : 0xFF5A6B60;
     }
 
     public static int divider(Context context) {
-        return isDarkMode(context) ? 0xFF2E343B : 0xFFDCE3E8;
+        return isDarkMode(context) ? 0xFF2A3630 : 0xFFD6DFDA;
     }
 
+    public static int accent(Context context) {
+        return isDarkMode(context) ? ACCENT_PINE_DARK : ACCENT_PINE_LIGHT;
+    }
+
+    /**
+     * Brand accent color (adaptive pine green). Preserved method name for callers.
+     */
     public static int accentBlue(Context context) {
-        return isDarkMode(context) ? ACCENT_BLUE : ACCENT_BLUE_LIGHT;
+        return accent(context);
+    }
+
+    public static int accentGold(Context context) {
+        return isDarkMode(context) ? ACCENT_GOLD_DARK : ACCENT_GOLD_LIGHT;
+    }
+
+    public static int dangerRed(Context context) {
+        return isDarkMode(context) ? DANGER_RED_DARK : DANGER_RED_LIGHT;
+    }
+
+    public static void applySystemBarAppearance(Activity activity) {
+        if (activity == null) {
+            return;
+        }
+        Window window = activity.getWindow();
+        if (window == null) {
+            return;
+        }
+        int bg = background(activity);
+        window.setStatusBarColor(bg);
+        window.setNavigationBarColor(bg);
+        View decor = window.getDecorView();
+        if (decor == null) {
+            return;
+        }
+        int flags = decor.getSystemUiVisibility();
+        boolean light = !isDarkMode(activity);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            if (light) {
+                flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+            } else {
+                flags &= ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            if (light) {
+                flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            } else {
+                flags &= ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            }
+        }
+        decor.setSystemUiVisibility(flags);
     }
 
     public static int dp(Context context, float dp) {
@@ -76,16 +136,16 @@ public final class SideLanternTheme {
     }
 
     public static GradientDrawable pillButtonBg(Context context) {
-        int blue = accentBlue(context);
-        int fill = (blue & 0x00FFFFFF) | 0x24000000;
-        int stroke = (blue & 0x00FFFFFF) | 0x4D000000;
+        int brand = accent(context);
+        int fill = (brand & 0x00FFFFFF) | (isDarkMode(context) ? 0x26000000 : 0x1A000000);
+        int stroke = (brand & 0x00FFFFFF) | 0x45000000;
         return roundedRectBordered(fill, stroke, dp(context, 1), dp(context, 999));
     }
 
     public static GradientDrawable coverPlaceholderGradient() {
         GradientDrawable d = new GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
-                new int[]{0xFF0A4D59, 0xFF26669E});
+                new int[]{0xFF174432, 0xFF2B6B51});
         return d;
     }
 

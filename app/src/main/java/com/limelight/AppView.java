@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import com.limelight.binding.PlatformBinding;
 import com.limelight.computers.ComputerManagerListener;
 import com.limelight.computers.ComputerManagerService;
 import com.limelight.files.FileTransferActivity;
@@ -32,6 +33,7 @@ import com.limelight.ui.SideLanternTheme;
 import com.limelight.utils.CacheHelper;
 import com.limelight.utils.Dialog;
 import com.limelight.utils.HelpLauncher;
+import com.limelight.utils.LockScreenPrompt;
 import com.limelight.utils.ServerHelper;
 import com.limelight.utils.ShortcutHelper;
 import com.limelight.utils.SpinnerDialog;
@@ -197,10 +199,7 @@ public class AppView extends Activity implements FileTransferManager.Listener {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         setContentView(scrollView);
         UiHelper.notifyNewRootView(this);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !SideLanternTheme.isDarkMode(this)) {
-            getWindow().getDecorView().setSystemUiVisibility(
-                    getWindow().getDecorView().getSystemUiVisibility() | View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
-        }
+        SideLanternTheme.applySystemBarAppearance(this);
         renderDetail();
     }
 
@@ -421,15 +420,6 @@ public class AppView extends Activity implements FileTransferManager.Listener {
         nameTv.setEllipsize(TextUtils.TruncateAt.END);
         topBar.addView(nameTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView moreBtn = new TextView(this);
-        moreBtn.setText("⋯");
-        moreBtn.setTextColor(primary);
-        moreBtn.setTextSize(22);
-        moreBtn.setGravity(Gravity.CENTER);
-        moreBtn.setContentDescription(getString(R.string.sl_more));
-        moreBtn.setOnClickListener(v -> showHostMoreMenu());
-        topBar.addView(moreBtn, new LinearLayout.LayoutParams(dp(40), dp(44)));
-
         ImageButton settingsBtn = new ImageButton(this);
         settingsBtn.setImageResource(R.drawable.ic_settings);
         settingsBtn.setColorFilter(primary);
@@ -437,6 +427,14 @@ public class AppView extends Activity implements FileTransferManager.Listener {
         settingsBtn.setContentDescription(getString(R.string.sl_settings));
         settingsBtn.setOnClickListener(v -> startActivity(new Intent(AppView.this, StreamSettings.class)));
         topBar.addView(settingsBtn, new LinearLayout.LayoutParams(dp(44), dp(44)));
+
+        ImageButton moreBtn = new ImageButton(this);
+        moreBtn.setImageResource(R.drawable.ic_sl_more);
+        moreBtn.setColorFilter(primary);
+        moreBtn.setBackgroundColor(Color.TRANSPARENT);
+        moreBtn.setContentDescription(getString(R.string.sl_more));
+        moreBtn.setOnClickListener(v -> showHostMoreMenu());
+        topBar.addView(moreBtn, new LinearLayout.LayoutParams(dp(40), dp(44)));
 
         contentStack.addView(topBar, topLp);
 
@@ -488,20 +486,24 @@ public class AppView extends Activity implements FileTransferManager.Listener {
         coverArea.setOnClickListener(v -> launchDesktopEntry(StreamModesResponse.MODE_PRIMARY));
         heroCard.addView(coverArea, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, coverHeight));
 
-        // 4-column feature bar: Files | Secondary only | Wireless display | More
+        // 3-column feature bar: File Transfer | Virtual Display | All Apps (monochrome vector icons)
         LinearLayout featureBar = new LinearLayout(this);
         featureBar.setOrientation(LinearLayout.HORIZONTAL);
         featureBar.setGravity(Gravity.CENTER_VERTICAL);
 
-        featureBar.addView(createFeatureItem("📁", getString(R.string.sl_files), filesSupported, v -> openFileTransfer()));
+        featureBar.addView(createFeatureItem(R.drawable.ic_sl_files, getString(R.string.sl_files),
+                filesSupported, v -> openFileTransfer()));
         featureBar.addView(createVerticalDivider(divider));
-        featureBar.addView(createFeatureItem("🖥", getString(R.string.sl_secondary_display), canStreamDesktop,
-                v -> launchDesktopEntry(StreamModesResponse.MODE_SECONDARY)));
+        featureBar.addView(createFeatureItem(R.drawable.ic_sl_display, getString(R.string.sl_display_modes),
+                canStreamDesktop, v -> showDisplayModePicker()));
         featureBar.addView(createVerticalDivider(divider));
-        featureBar.addView(createFeatureItem("⧉", getString(R.string.sl_wireless_display), canStreamDesktop,
-                v -> launchDesktopEntry(StreamModesResponse.MODE_EXTEND)));
-        featureBar.addView(createVerticalDivider(divider));
-        featureBar.addView(createFeatureItem("⊞", getString(R.string.sl_more), true, v -> showHostMoreMenu()));
+        featureBar.addView(createFeatureItem(R.drawable.ic_sl_apps,
+                getString(showAllApps ? R.string.sl_apps_quick_launch : R.string.sl_apps_all),
+                !allApps.isEmpty(), v -> {
+                    showAllApps = !showAllApps;
+                    lastRenderSignature = null;
+                    renderDetail();
+                }));
 
         heroCard.addView(featureBar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(72)));
         LinearLayout.LayoutParams heroLp = new LinearLayout.LayoutParams(
@@ -570,7 +572,7 @@ public class AppView extends Activity implements FileTransferManager.Listener {
         }
     }
 
-    private LinearLayout createFeatureItem(String glyph, String title, boolean enabled, View.OnClickListener listener) {
+    private LinearLayout createFeatureItem(int iconRes, String title, boolean enabled, View.OnClickListener listener) {
         LinearLayout item = new LinearLayout(this);
         item.setOrientation(LinearLayout.VERTICAL);
         item.setGravity(Gravity.CENTER);
@@ -579,12 +581,11 @@ public class AppView extends Activity implements FileTransferManager.Listener {
         item.setEnabled(enabled);
         item.setAlpha(enabled ? 1.0f : 0.35f);
 
-        TextView iconTv = new TextView(this);
-        iconTv.setText(glyph);
-        iconTv.setTextSize(19);
-        iconTv.setTextColor(SideLanternTheme.textPrimary(this));
-        iconTv.setGravity(Gravity.CENTER);
-        item.addView(iconTv);
+        ImageView iconIv = new ImageView(this);
+        iconIv.setImageResource(iconRes);
+        iconIv.setColorFilter(SideLanternTheme.textPrimary(this));
+        iconIv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        item.addView(iconIv, new LinearLayout.LayoutParams(dp(22), dp(22)));
 
         TextView labelTv = new TextView(this);
         labelTv.setText(title);
@@ -593,11 +594,29 @@ public class AppView extends Activity implements FileTransferManager.Listener {
         labelTv.setMaxLines(1);
         labelTv.setEllipsize(TextUtils.TruncateAt.END);
         labelTv.setGravity(Gravity.CENTER);
-        labelTv.setPadding(0, dp(4), 0, 0);
+        labelTv.setPadding(0, dp(5), 0, 0);
         item.addView(labelTv);
 
         item.setOnClickListener(listener);
         return item;
+    }
+
+    private void showDisplayModePicker() {
+        String[] options = new String[]{
+                getString(R.string.sl_secondary_display),
+                getString(R.string.sl_wireless_display)
+        };
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.sl_display_modes_title)
+                .setItems(options, (d, which) -> {
+                    if (which == 0) {
+                        launchDesktopEntry(StreamModesResponse.MODE_SECONDARY);
+                    } else if (which == 1) {
+                        launchDesktopEntry(StreamModesResponse.MODE_EXTEND);
+                    }
+                })
+                .setNegativeButton(R.string.sl_cancel, null)
+                .show();
     }
 
     private View createVerticalDivider(int color) {
@@ -770,20 +789,6 @@ public class AppView extends Activity implements FileTransferManager.Listener {
             actions.add(() -> ServerHelper.doStart(AppView.this, app, computer, managerBinder));
         }
 
-        if (lastRunningAppId != app.getAppId() || isHidden) {
-            labels.add((isHidden ? "✓ " : "") + getString(R.string.applist_menu_hide_app));
-            actions.add(() -> {
-                if (isHidden) hiddenAppIds.remove(app.getAppId());
-                else hiddenAppIds.add(app.getAppId());
-                saveHiddenApps();
-                lastRenderSignature = null;
-                renderDetail();
-            });
-        }
-
-        labels.add(getString(R.string.applist_menu_details));
-        actions.add(() -> Dialog.displayDialog(AppView.this, getString(R.string.title_details), app.toString(), false));
-
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && artCache.containsKey(app.getAppId())) {
             labels.add(getString(R.string.applist_menu_scut));
             actions.add(() -> {
@@ -851,51 +856,21 @@ public class AppView extends Activity implements FileTransferManager.Listener {
         List<String> labels = new ArrayList<>();
         List<Runnable> actions = new ArrayList<>();
 
-        labels.add(getString(R.string.sl_settings));
-        actions.add(() -> startActivity(new Intent(AppView.this, StreamSettings.class)));
+        boolean onlinePaired = computer.state == ComputerDetails.State.ONLINE
+                && computer.pairState == PairingManager.PairState.PAIRED;
 
-        if (computer.state != ComputerDetails.State.ONLINE) {
-            labels.add(getString(R.string.pcview_menu_send_wol));
-            actions.add(() -> new Thread(() -> {
-                String msg;
-                if (computer.macAddress == null) {
-                    msg = getString(R.string.wol_no_mac);
-                } else {
-                    try {
-                        WakeOnLanSender.sendWolPacket(computer);
-                        msg = getString(R.string.wol_waking_msg);
-                    } catch (IOException e) {
-                        msg = getString(R.string.wol_fail);
-                    }
-                }
-                final String finalMsg = msg;
-                runOnUiThread(() -> Toast.makeText(AppView.this, finalMsg, Toast.LENGTH_LONG).show());
-            }).start());
-        } else {
-            if (fileTransferManager != null && fileTransferManager.getCapabilities() != null) {
-                labels.add(getString(R.string.sl_ft_title));
-                actions.add(this::openFileTransfer);
-            }
-            labels.add(showAllApps ? getString(R.string.sl_apps_quick_launch) : getString(R.string.sl_apps_all));
-            actions.add(() -> {
-                showAllApps = !showAllApps;
-                lastRenderSignature = null;
-                renderDetail();
-            });
+        if (onlinePaired && computer.serverCert != null && managerBinder != null) {
+            labels.add(getString(R.string.sl_lock_screen_unlock_action));
+            actions.add(() -> LockScreenPrompt.promptManualUnlock(
+                    AppView.this, computer, managerBinder.getUniqueId()));
         }
 
-        if (computer.nvidiaServer) {
-            labels.add(getString(R.string.pcview_menu_eol));
-            actions.add(() -> HelpLauncher.launchGameStreamEolFaq(AppView.this));
+        if (onlinePaired && managerBinder != null) {
+            labels.add(getString(R.string.pcview_menu_unpair_pc));
+            actions.add(this::doUnpairHost);
         }
 
-        labels.add(getString(R.string.pcview_menu_test_network));
-        actions.add(() -> ServerHelper.doNetworkTest(AppView.this));
-
-        labels.add(getString(R.string.pcview_menu_details));
-        actions.add(() -> Dialog.displayDialog(AppView.this, getString(R.string.title_details), computer.toString(), false));
-
-        labels.add(getString(R.string.pcview_menu_delete_pc));
+        labels.add(getString(R.string.sl_remove_device));
         actions.add(() -> {
             if (ActivityManager.isUserAMonkey() || managerBinder == null) return;
             UiHelper.displayDeletePcConfirmationDialog(AppView.this, computer, () -> {
@@ -911,6 +886,40 @@ public class AppView extends Activity implements FileTransferManager.Listener {
                 .setItems(labels.toArray(new String[0]), (d, which) -> actions.get(which).run())
                 .setNegativeButton(R.string.sl_cancel, null)
                 .show();
+    }
+
+    private void doUnpairHost() {
+        if (computer == null || managerBinder == null || computer.activeAddress == null) {
+            return;
+        }
+        Toast.makeText(this, getString(R.string.unpairing), Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            String message;
+            try {
+                NvHTTP httpConn = new NvHTTP(
+                        ServerHelper.getCurrentAddressFromComputer(computer),
+                        computer.httpsPort,
+                        managerBinder.getUniqueId(),
+                        computer.serverCert,
+                        PlatformBinding.getCryptoProvider(AppView.this));
+                if (httpConn.getPairState() == PairingManager.PairState.PAIRED) {
+                    httpConn.unpair();
+                    message = httpConn.getPairState() == PairingManager.PairState.NOT_PAIRED
+                            ? getString(R.string.unpair_success)
+                            : getString(R.string.unpair_fail);
+                } else {
+                    message = getString(R.string.unpair_error);
+                }
+            } catch (Exception e) {
+                message = e.getMessage() != null ? e.getMessage() : getString(R.string.unpair_fail);
+            }
+            final String toastMsg = message;
+            runOnUiThread(() -> {
+                if (!isFinishing() && !isDestroyed()) {
+                    Toast.makeText(AppView.this, toastMsg, Toast.LENGTH_LONG).show();
+                }
+            });
+        }, "UnpairHost").start();
     }
 
     private void saveHiddenApps() {

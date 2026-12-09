@@ -78,6 +78,7 @@
     <string name="sl_sidebar_desktop">Desktop</string>
     <string name="sl_sidebar_pending">Coming soon</string>
     <string name="sl_sidebar_exit_stream">Exit Stream</string>
+    <string name="sl_sidebar_rotate_screen">Rotate Screen</string>
     <string name="sl_sidebar_exit_stream_hint">Disconnect and return to the home screen. The app on the host keeps running.</string>
     <string name="sl_stream_exit_tip">Open settings and choose Exit Stream to disconnect.</string>
     <string name="sl_manual_loading">Checking live video controls…</string>
@@ -189,4 +190,61 @@
     <string name="sl_shortcut_editor_modifiers">Modifier keys</string>
     <string name="sl_shortcut_editor_key">Key</string>
     <string name="sl_shortcut_editor_name_too_long">Names can contain up to 64 characters.</string>
+
+    <!-- Remote lock-screen unlock -->
+    <string name="sl_lock_screen_title">Mac is Locked</string>
+    <string name="sl_lock_screen_message">Enter your macOS login password to unlock the screen and start streaming.</string>
+    <string name="sl_lock_screen_password_hint">Password</string>
+    <string name="sl_lock_screen_unlock">Unlock</string>
+    <string name="sl_lock_screen_unlocking">Unlocking…</string>
+    <string name="sl_lock_screen_unsupported_message">Your Mac is locked and remote unlock is not enabled. To enable it on your Mac, open:\n\nSystem Settings → General → Sharing → Screen Sharing</string>
+    <string name="sl_lock_screen_continue_anyway">Continue Anyway</string>
+    <string name="sl_lock_screen_error_empty_password">Please enter your password.</string>
+    <string name="sl_lock_screen_error_invalid_credentials">Incorrect password. Please try again.</string>
+    <string name="sl_lock_screen_error_screen_sharing_disabled">Screen Sharing is disabled on your Mac. Enable it in System Settings → General → Sharing → Screen Sharing.</string>
+    <string name="sl_lock_screen_error_still_locked">The Mac is still locked. Please try again.</string>
+    <string name="sl_lock_screen_error_unsupported_platform">Remote unlock is not supported on this host.</string>
+    <string name="sl_lock_screen_error_invalid_request">Invalid unlock request. Please enter your password and try again.</string>
+    <string name="sl_lock_screen_error_connection">Could not reach the host to unlock. Check your connection and try again.</string>
+
+    <!-- Remote Access (Embedded Tailscale) -->
+    <string name="sl_ts_title">Remote Access</string>
+    <string name="sl_ts_dialog_title">Remote Access (Tailscale)</string>
+    <string name="sl_ts_enable">Enable Remote Access</string>
+    <string name="sl_ts_enable_hint">Connect to your SideLantern hosts over Tailscale without system VPN permissions.</string>
+    <string name="sl_ts_status_stopped">Stopped</string>
+    <string name="sl_ts_status_starting">Starting…</string>
+    <string name="sl_ts_status_needs_login">Sign in required</string>
+    <string name="sl_ts_status_needs_machine_auth">Waiting for Tailnet approval</string>
+    <string name="sl_ts_status_running">Connected</string>
+    <string name="sl_ts_status_error">Error</string>
+    <string name="sl_ts_sign_in">Sign In</string>
+    <string name="sl_ts_sign_out">Sign Out</string>
+    <string name="sl_ts_refresh_peers">Refresh</string>
+    <string name="sl_ts_peers_header">Tailnet Devices</string>
+    <string name="sl_ts_peers_empty">No Tailnet devices found yet.</string>
+    <string name="sl_ts_peer_sidelantern_badge">SideLantern</string>
+    <string name="sl_ts_peer_offline">Offline</string>
+    <string name="sl_ts_peer_connecting">Connecting to %1$s…</string>
+    <string name="sl_ts_peer_connect_failed">Could not reach %1$s over Tailscale. Make sure SideLantern is running on the host.</string>
+    <string name="sl_ts_auth_url_invalid">Unable to open Tailscale sign-in link.</string>
+    <string name="sl_ts_mode_direct">P2P Direct</string>
+    <string name="sl_ts_mode_relay">DERP Relay</string>
+    <string name="sl_ts_mode_relay_region">DERP Relay (%1$s)</string>
+
+    <!-- UX Redesign: Offline sheet, host management, display modes, 4-section settings -->
+    <string name="sl_offline_message">This device is currently offline or unreachable on the local network.</string>
+    <string name="sl_offline_connect_remote">Connect via Remote Access</string>
+    <string name="sl_offline_check_again">Check Again</string>
+    <string name="sl_offline_checking">Checking device availability…</string>
+    <string name="sl_remove_device">Remove Device</string>
+    <string name="sl_display_modes">Virtual Display</string>
+    <string name="sl_display_modes_title">Choose Display Mode</string>
+    <string name="sl_lock_screen_unlock_action">Remote Unlock</string>
+    <string name="sl_lock_screen_already_unlocked">This host is already unlocked.</string>
+    <string name="sl_lock_screen_not_supported_toast">Remote unlock is not available on this host.</string>
+    <string name="sl_settings_cat_video">Video &amp; Frame Rate</string>
+    <string name="sl_settings_cat_audio">Audio</string>
+    <string name="sl_settings_cat_input">Input &amp; Touch</string>
+    <string name="sl_settings_cat_advanced">Advanced</string>
 </resources>

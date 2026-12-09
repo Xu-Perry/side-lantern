@@ -32,6 +32,9 @@ import com.limelight.preferences.GlPreferences;
 import com.limelight.preferences.PreferenceConfiguration;
 import com.limelight.ui.DeviceBrowserPrefs;
 import com.limelight.ui.SideLanternTheme;
+import com.limelight.tailscale.TailscaleDialog;
+import com.limelight.tailscale.TailscaleManager;
+import com.limelight.tailscale.TailscaleState;
 import com.limelight.utils.CacheHelper;
 import com.limelight.utils.DeviceNameHelper;
 import com.limelight.utils.Dialog;
@@ -64,6 +67,7 @@ import android.view.ViewGroup;
 import android.view.Window;
 import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -85,7 +89,6 @@ public class PcView extends Activity {
     private ComputerManagerService.ComputerManagerBinder managerBinder;
     private boolean freezeUpdates, runningPolling, inForeground, completeOnCreateCalled;
     private boolean onlineOnly = false;
-    private final Set<Integer> collapsedGroups = new HashSet<>();
     private final Map<String, ComputerDetails> computersByUuid = new LinkedHashMap<>();
     private final Map<String, Bitmap> desktopCoverCache = new LinkedHashMap<>();
 
@@ -93,6 +96,12 @@ public class PcView extends Activity {
     private LinearLayout listStack;
     private TextView filterButton;
     private String lastSignature;
+    private TailscaleState tailscaleState = TailscaleState.stopped();
+    private final TailscaleManager.Listener tailscaleListener = state -> {
+        tailscaleState = state;
+        lastSignature = null;
+        renderDeviceList();
+    };
 
     private final ServiceConnection serviceConnection = new ServiceConnection() {
         public void onServiceConnected(ComponentName className, IBinder binder) {
@@ -126,6 +135,7 @@ public class PcView extends Activity {
     }
 
     private void initializeViews() {
+        SideLanternTheme.applySystemBarAppearance(this);
         int bg = SideLanternTheme.background(this);
         int primary = SideLanternTheme.textPrimary(this);
         int blue = SideLanternTheme.accentBlue(this);
@@ -246,8 +256,13 @@ public class PcView extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        SideLanternTheme.applySystemBarAppearance(this);
         UiHelper.showDecoderCrashDialog(this);
         inForeground = true;
+        TailscaleManager ts = TailscaleManager.getInstance(this);
+        tailscaleState = ts.getState();
+        ts.addListener(tailscaleListener);
+        ts.onAppForegrounded();
         startComputerUpdates();
         if (managerBinder != null) {
             managerBinder.refreshDiscovery();
@@ -262,6 +277,7 @@ public class PcView extends Activity {
     protected void onPause() {
         super.onPause();
         inForeground = false;
+        TailscaleManager.getInstance(this).removeListener(tailscaleListener);
         stopComputerUpdates(false);
     }
 
@@ -328,7 +344,8 @@ public class PcView extends Activity {
         int widthDp = getResources().getConfiguration().screenWidthDp;
         int columns = widthDp >= 720 ? 2 : 1;
         StringBuilder sig = new StringBuilder();
-        sig.append(onlineOnly).append('-').append(collapsedGroups).append('-').append(columns);
+        sig.append(onlineOnly).append('-').append(columns)
+                .append('-').append(tailscaleState.phase);
         for (ComputerDetails c : sorted) {
             sig.append('|').append(c.uuid).append(':').append(c.name)
                     .append(':').append(c.state).append(':').append(c.pairState)
@@ -347,13 +364,13 @@ public class PcView extends Activity {
         int secondary = SideLanternTheme.textSecondary(this);
         int blue = SideLanternTheme.accentBlue(this);
 
-        // Header row: "My Devices" + Filter pill button
+        // Header row: "My Devices" + Remote Access + Add (+)
         LinearLayout heading = new LinearLayout(this);
         heading.setOrientation(LinearLayout.HORIZONTAL);
         heading.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams headingLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        headingLp.bottomMargin = dp(16);
+        headingLp.bottomMargin = dp(12);
 
         TextView titleTv = new TextView(this);
         titleTv.setText(R.string.sl_devices_title);
@@ -362,16 +379,78 @@ public class PcView extends Activity {
         titleTv.setTypeface(null, Typeface.BOLD);
         heading.addView(titleTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        filterButton = new TextView(this);
-        filterButton.setText(onlineOnly ? R.string.sl_devices_online_only : R.string.sl_devices_all);
-        filterButton.setTextColor(blue);
-        filterButton.setTextSize(14);
-        filterButton.setTypeface(null, Typeface.BOLD);
-        filterButton.setBackground(SideLanternTheme.pillButtonBg(this));
-        filterButton.setPadding(dp(14), dp(9), dp(14), dp(9));
-        filterButton.setOnClickListener(v -> showFilterDialog());
-        heading.addView(filterButton);
+        LinearLayout remoteBtn = new LinearLayout(this);
+        remoteBtn.setOrientation(LinearLayout.HORIZONTAL);
+        remoteBtn.setGravity(Gravity.CENTER_VERTICAL);
+        remoteBtn.setBackground(SideLanternTheme.pillButtonBg(this));
+        remoteBtn.setPadding(dp(12), dp(8), dp(12), dp(8));
+        if (tailscaleState.isRunning()) {
+            View tsDot = new View(this);
+            tsDot.setBackground(SideLanternTheme.roundedRect(SideLanternTheme.STATUS_GREEN_BRIGHT, dp(4)));
+            LinearLayout.LayoutParams tsDotLp = new LinearLayout.LayoutParams(dp(7), dp(7));
+            tsDotLp.rightMargin = dp(6);
+            remoteBtn.addView(tsDot, tsDotLp);
+        }
+        TextView remoteTv = new TextView(this);
+        remoteTv.setText(R.string.sl_ts_title);
+        remoteTv.setTextColor(blue);
+        remoteTv.setTextSize(13);
+        remoteTv.setTypeface(null, Typeface.BOLD);
+        remoteBtn.addView(remoteTv);
+        remoteBtn.setOnClickListener(v -> TailscaleDialog.show(this, managerBinder, computer -> {
+            updateComputer(computer);
+            if (computer.pairState == PairState.PAIRED) {
+                doAppList(computer, false, false);
+            } else {
+                doPair(computer);
+            }
+        }));
+        LinearLayout.LayoutParams remoteLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        remoteLp.rightMargin = dp(6);
+        heading.addView(remoteBtn, remoteLp);
+
+        ImageButton addIconBtn = new ImageButton(this);
+        addIconBtn.setImageResource(R.drawable.ic_sl_add);
+        addIconBtn.setColorFilter(primary);
+        addIconBtn.setBackgroundColor(Color.TRANSPARENT);
+        addIconBtn.setContentDescription(getString(R.string.sl_devices_add));
+        addIconBtn.setOnClickListener(v -> startActivity(new Intent(PcView.this, AddComputerManually.class)));
+        heading.addView(addIconBtn, new LinearLayout.LayoutParams(dp(40), dp(40)));
         listStack.addView(heading, headingLp);
+
+        // Pure filter row: All / Online Only
+        LinearLayout filterRow = new LinearLayout(this);
+        filterRow.setOrientation(LinearLayout.HORIZONTAL);
+        filterRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams filterRowLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        filterRowLp.bottomMargin = dp(12);
+
+        TextView allPill = makeFilterPill(R.string.sl_devices_all, !onlineOnly, blue, secondary);
+        allPill.setOnClickListener(v -> {
+            if (onlineOnly) {
+                onlineOnly = false;
+                lastSignature = null;
+                renderDeviceList();
+            }
+        });
+        LinearLayout.LayoutParams allPillLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        allPillLp.rightMargin = dp(8);
+        filterRow.addView(allPill, allPillLp);
+
+        TextView onlinePill = makeFilterPill(R.string.sl_devices_online_only, onlineOnly, blue, secondary);
+        onlinePill.setOnClickListener(v -> {
+            if (!onlineOnly) {
+                onlineOnly = true;
+                lastSignature = null;
+                renderDeviceList();
+            }
+        });
+        filterRow.addView(onlinePill);
+        filterButton = onlineOnly ? onlinePill : allPill;
+        listStack.addView(filterRow, filterRowLp);
 
         int onlineCount = 0;
         for (int group = 0; group < 3; group++) {
@@ -387,8 +466,6 @@ public class PcView extends Activity {
             if (group == 0) onlineCount = groupHosts.size();
             if (groupHosts.isEmpty() && group != 0) continue;
 
-            final int groupIdx = group;
-            boolean collapsed = collapsedGroups.contains(groupIdx);
             int headerRes = group == 0 ? R.string.sl_devices_online_count
                     : (group == 1 ? R.string.sl_devices_connecting_count : R.string.sl_devices_offline_count);
 
@@ -402,21 +479,7 @@ public class PcView extends Activity {
             sectionTitle.setTextSize(14);
             sectionTitle.setTypeface(null, Typeface.BOLD);
             sectionHeader.addView(sectionTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-            TextView chevron = new TextView(this);
-            chevron.setText(collapsed ? "▾" : "▴");
-            chevron.setTextColor(secondary);
-            chevron.setTextSize(15);
-            sectionHeader.addView(chevron);
-            sectionHeader.setOnClickListener(v -> {
-                if (collapsedGroups.contains(groupIdx)) collapsedGroups.remove(groupIdx);
-                else collapsedGroups.add(groupIdx);
-                lastSignature = null;
-                renderDeviceList();
-            });
             listStack.addView(sectionHeader);
-
-            if (collapsed) continue;
 
             for (int i = 0; i < groupHosts.size(); i += columns) {
                 LinearLayout row = new LinearLayout(this);
@@ -475,6 +538,7 @@ public class PcView extends Activity {
         card.setOrientation(LinearLayout.HORIZONTAL);
         card.setBackground(SideLanternTheme.roundedRect(surface, dp(14)));
         card.setClipToOutline(true);
+        card.setAlpha(computer.state == ComputerDetails.State.OFFLINE ? 0.72f : 1.0f);
 
         // Left cover (35% width)
         FrameLayout coverBox = new FrameLayout(this);
@@ -585,45 +649,110 @@ public class PcView extends Activity {
         return pill;
     }
 
-    private void showFilterDialog() {
-        String[] options = new String[]{
-                getString(R.string.sl_devices_all),
-                getString(R.string.sl_devices_online_only),
-                getString(R.string.sl_devices_add)
-        };
+    private TextView makeFilterPill(int textRes, boolean selected, int accent, int secondary) {
+        TextView tv = new TextView(this);
+        tv.setText(textRes);
+        tv.setTextSize(13);
+        tv.setTypeface(null, selected ? Typeface.BOLD : Typeface.NORMAL);
+        tv.setTextColor(selected ? accent : secondary);
+        tv.setBackground(selected
+                ? SideLanternTheme.pillButtonBg(this)
+                : SideLanternTheme.roundedRect(SideLanternTheme.secondarySurface(this), dp(999)));
+        tv.setPadding(dp(14), dp(6), dp(14), dp(6));
+        return tv;
+    }
+
+    private void onDeviceCardClicked(ComputerDetails computer) {
+        if (computer.state != ComputerDetails.State.ONLINE) {
+            showOfflineHostDialog(computer);
+        } else if (computer.pairState == PairState.PAIRED) {
+            doAppList(computer, false, false);
+        } else {
+            doPair(computer);
+        }
+    }
+
+    private void showOfflineHostDialog(final ComputerDetails computer) {
+        final TailscaleState.Peer matchingPeer = tailscaleState.isRunning()
+                ? TailscaleState.findMatchingOnlinePeer(computer.name, tailscaleState.peers)
+                : null;
+
+        List<String> labels = new ArrayList<>();
+        List<Runnable> actions = new ArrayList<>();
+
+        if (matchingPeer != null) {
+            labels.add(getString(R.string.sl_offline_connect_remote));
+            actions.add(() -> connectOfflinePeerViaTailscale(matchingPeer));
+        }
+
+        labels.add(getString(R.string.sl_offline_check_again));
+        actions.add(() -> {
+            if (managerBinder != null) {
+                managerBinder.invalidateStateForComputer(computer.uuid);
+                managerBinder.refreshDiscovery();
+            }
+            Toast.makeText(PcView.this, R.string.sl_offline_checking, Toast.LENGTH_SHORT).show();
+        });
+
+        labels.add(getString(R.string.sl_remove_device));
+        actions.add(() -> {
+            if (ActivityManager.isUserAMonkey()) return;
+            UiHelper.displayDeletePcConfirmationDialog(PcView.this, computer, () -> {
+                if (managerBinder != null) {
+                    removeComputer(computer);
+                }
+            }, null);
+        });
+
         new AlertDialog.Builder(this)
-                .setTitle(R.string.sl_devices_filter)
-                .setItems(options, (dialog, which) -> {
-                    if (which == 0) {
-                        onlineOnly = false;
-                        lastSignature = null;
-                        renderDeviceList();
-                    } else if (which == 1) {
-                        onlineOnly = true;
-                        lastSignature = null;
-                        renderDeviceList();
-                    } else if (which == 2) {
-                        startActivity(new Intent(PcView.this, AddComputerManually.class));
-                    }
-                })
+                .setTitle(computer.name + " · " + getString(R.string.sl_offline))
+                .setItems(labels.toArray(new String[0]), (d, which) -> actions.get(which).run())
                 .setNegativeButton(R.string.sl_cancel, null)
                 .show();
     }
 
-    private void onDeviceCardClicked(ComputerDetails computer) {
-        if (computer.pairState == PairState.PAIRED) {
-            doAppList(computer, false, false);
-        } else if (computer.state == ComputerDetails.State.ONLINE) {
-            doPair(computer);
-        } else {
-            showHostActions(computer);
+    private void connectOfflinePeerViaTailscale(final TailscaleState.Peer peer) {
+        if (managerBinder == null || peer == null || peer.ip.isEmpty()) {
+            return;
         }
+        Toast.makeText(this, getString(R.string.sl_ts_peer_connecting, peer.displayName()), Toast.LENGTH_SHORT).show();
+        final TailscaleManager manager = TailscaleManager.getInstance(this);
+        new Thread(() -> {
+            ComputerDetails connected = null;
+            try {
+                manager.setTargetBlocking(peer.ip, TailscaleState.DEFAULT_BASE_PORT);
+                connected = managerBinder.connectViaLoopbackProxy(TailscaleState.DEFAULT_BASE_PORT);
+                if (connected != null && connected.uuid != null) {
+                    manager.setActiveTargetUuid(connected.uuid, peer.ip);
+                }
+            } catch (Exception ignored) {
+                connected = null;
+            }
+            final ComputerDetails result = connected;
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (result != null) {
+                    updateComputer(result);
+                    if (result.pairState == PairState.PAIRED) {
+                        doAppList(result, false, false);
+                    } else {
+                        doPair(result);
+                    }
+                } else {
+                    Toast.makeText(PcView.this,
+                            getString(R.string.sl_ts_peer_connect_failed, peer.displayName()),
+                            Toast.LENGTH_LONG).show();
+                }
+            });
+        }, "TailscaleOfflineConnect").start();
     }
 
     private void showHostActions(final ComputerDetails computer) {
-        if (computer.state == ComputerDetails.State.ONLINE
-                && computer.pairState == PairState.PAIRED
-                && computer.serverCert != null) {
+        if (computer.state != ComputerDetails.State.ONLINE) {
+            showOfflineHostDialog(computer);
+            return;
+        }
+        if (computer.pairState == PairState.PAIRED && computer.serverCert != null) {
             FileTransferManager ft = FileTransferClient.managerForHost(this, computer);
             if (ft != null && !ft.isCapabilitiesProbed()) {
                 ft.refreshCapabilities(() -> runOnUiThread(() -> {
@@ -639,13 +768,14 @@ public class PcView extends Activity {
     }
 
     private void presentHostActions(final ComputerDetails computer) {
+        if (computer.state != ComputerDetails.State.ONLINE) {
+            showOfflineHostDialog(computer);
+            return;
+        }
         List<String> labels = new ArrayList<>();
         List<Runnable> actions = new ArrayList<>();
 
-        if (computer.state != ComputerDetails.State.ONLINE) {
-            labels.add(getString(R.string.pcview_menu_send_wol));
-            actions.add(() -> doWakeOnLan(computer));
-        } else if (computer.pairState != PairState.PAIRED) {
+        if (computer.pairState != PairState.PAIRED) {
             labels.add(getString(R.string.pcview_menu_pair_pc));
             actions.add(() -> doPair(computer));
         } else {
@@ -677,25 +807,11 @@ public class PcView extends Activity {
             }
             labels.add(getString(R.string.pcview_menu_app_list));
             actions.add(() -> doAppList(computer, false, true));
-        }
-
-        if (computer.nvidiaServer) {
-            labels.add(getString(R.string.pcview_menu_eol));
-            actions.add(() -> HelpLauncher.launchGameStreamEolFaq(PcView.this));
-        }
-
-        labels.add(getString(R.string.pcview_menu_test_network));
-        actions.add(() -> ServerHelper.doNetworkTest(PcView.this));
-
-        labels.add(getString(R.string.pcview_menu_details));
-        actions.add(() -> Dialog.displayDialog(PcView.this, getString(R.string.title_details), computer.toString(), false));
-
-        if (computer.state == ComputerDetails.State.ONLINE && computer.pairState == PairState.PAIRED) {
             labels.add(getString(R.string.pcview_menu_unpair_pc));
             actions.add(() -> doUnpair(computer));
         }
 
-        labels.add(getString(R.string.pcview_menu_delete_pc));
+        labels.add(getString(R.string.sl_remove_device));
         actions.add(() -> {
             if (ActivityManager.isUserAMonkey()) return;
             UiHelper.displayDeletePcConfirmationDialog(PcView.this, computer, () -> {
@@ -705,10 +821,8 @@ public class PcView extends Activity {
             }, null);
         });
 
-        String statusStr = computer.state == ComputerDetails.State.ONLINE ? getString(R.string.sl_online)
-                : (computer.state == ComputerDetails.State.OFFLINE ? getString(R.string.sl_offline) : getString(R.string.sl_connecting));
         new AlertDialog.Builder(this)
-                .setTitle(computer.name + " - " + statusStr)
+                .setTitle(computer.name + " · " + getString(R.string.sl_online))
                 .setItems(labels.toArray(new String[0]), (d, which) -> actions.get(which).run())
                 .setNegativeButton(R.string.sl_cancel, null)
                 .show();

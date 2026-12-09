@@ -41,6 +41,7 @@ import com.limelight.nvstream.http.PairingManager;
 import com.limelight.nvstream.http.StreamModesResponse;
 import com.limelight.nvstream.input.MouseButtonPacket;
 import com.limelight.nvstream.jni.MoonBridge;
+import com.limelight.tailscale.TailscaleManager;
 
 public class NvConnection {
     // Context parameters
@@ -135,6 +136,11 @@ public class NvConnection {
     }
 
     private int detectServerConnectionType() {
+        // Embedded Tailscale proxies traffic over 127.0.0.1 -> WireGuard (1280B MTU).
+        // Treat it as remote so moonlight-common-c uses 1024B packets without fragmentation.
+        if (TailscaleManager.isActiveLoopbackTarget(context.serverAddress)) {
+            return StreamConfiguration.STREAM_CFG_REMOTE;
+        }
         ConnectivityManager connMgr = (ConnectivityManager) appContext.getSystemService(Context.CONNECTIVITY_SERVICE);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             Network activeNetwork = connMgr.getActiveNetwork();
@@ -328,6 +334,10 @@ public class NvConnection {
         else {
             context.negotiatedRemoteStreaming = context.streamConfig.getRemote();
             context.negotiatedPacketSize = context.streamConfig.getMaxPacketSize();
+        }
+        if (TailscaleManager.isActiveLoopbackTarget(context.serverAddress)) {
+            context.negotiatedRemoteStreaming = StreamConfiguration.STREAM_CFG_REMOTE;
+            context.negotiatedPacketSize = Math.min(context.negotiatedPacketSize, 1024);
         }
         
         //

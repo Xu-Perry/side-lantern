@@ -18,6 +18,7 @@ import com.limelight.R;
 import com.limelight.nvstream.http.ComputerDetails;
 import com.limelight.nvstream.http.NvHTTP;
 import com.limelight.nvstream.jni.MoonBridge;
+import com.limelight.ui.SideLanternTheme;
 import com.limelight.utils.Dialog;
 import com.limelight.utils.ServerHelper;
 import com.limelight.utils.SpinnerDialog;
@@ -273,6 +274,7 @@ public class AddComputerManually extends Activity {
         setContentView(R.layout.activity_add_computer_manually);
 
         UiHelper.notifyNewRootView(this);
+        SideLanternTheme.applySystemBarAppearance(this);
 
         this.hostText = findViewById(R.id.hostTextView);
         hostText.setHint(R.string.sl_devices_address_placeholder);

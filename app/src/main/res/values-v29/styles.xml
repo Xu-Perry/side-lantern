@@ -1,8 +1,13 @@
 <resources>
-    <style name="AppBaseTheme" parent="android:Theme.Material">
-        <item name="android:navigationBarColor">@android:color/transparent</item>
-        <item name="android:statusBarColor">@android:color/transparent</item>
-        <!-- Avoid some systems like MIUI which break the visibility of games title -->
+    <style name="AppBaseTheme" parent="android:Theme.Material.Light">
+        <item name="android:colorPrimary">#206247</item>
+        <item name="android:colorPrimaryDark">#F2F5F4</item>
+        <item name="android:colorAccent">#206247</item>
+        <item name="android:windowBackground">#F2F5F4</item>
+        <item name="android:statusBarColor">#F2F5F4</item>
+        <item name="android:navigationBarColor">#F2F5F4</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
         <item name="android:forceDarkAllowed">false</item>
     </style>
 </resources>

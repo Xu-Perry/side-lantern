@@ -78,6 +78,7 @@
     <string name="sl_sidebar_desktop">显示桌面</string>
     <string name="sl_sidebar_pending">待实现</string>
     <string name="sl_sidebar_exit_stream">退出串流</string>
+    <string name="sl_sidebar_rotate_screen">旋转屏幕</string>
     <string name="sl_sidebar_exit_stream_hint">断开连接并返回首页，主机上的应用继续运行。</string>
     <string name="sl_stream_exit_tip">打开设置，点击“退出串流”即可断开连接。</string>
     <string name="sl_manual_loading">正在查询实时画质调整能力…</string>
@@ -189,4 +190,61 @@
     <string name="sl_shortcut_editor_modifiers">修饰键</string>
     <string name="sl_shortcut_editor_key">按键</string>
     <string name="sl_shortcut_editor_name_too_long">名称最多 64 个字符。</string>
+
+    <!-- Remote lock-screen unlock -->
+    <string name="sl_lock_screen_title">Mac 已锁定</string>
+    <string name="sl_lock_screen_message">请输入 macOS 登录密码以解锁屏幕并开始串流。</string>
+    <string name="sl_lock_screen_password_hint">密码</string>
+    <string name="sl_lock_screen_unlock">解锁</string>
+    <string name="sl_lock_screen_unlocking">正在解锁…</string>
+    <string name="sl_lock_screen_unsupported_message">您的 Mac 已锁定，且尚未启用远程解锁。如需远程解锁，请在 Mac 上开启：\n\n系统设置 → 通用 → 共享 → 屏幕共享</string>
+    <string name="sl_lock_screen_continue_anyway">仍然继续</string>
+    <string name="sl_lock_screen_error_empty_password">请输入密码。</string>
+    <string name="sl_lock_screen_error_invalid_credentials">密码不正确，请重试。</string>
+    <string name="sl_lock_screen_error_screen_sharing_disabled">Mac 未开启“屏幕共享”。请在“系统设置 → 通用 → 共享 → 屏幕共享”中开启。</string>
+    <string name="sl_lock_screen_error_still_locked">Mac 仍处于锁定状态，请重试。</string>
+    <string name="sl_lock_screen_error_unsupported_platform">当前主机不支持远程解锁。</string>
+    <string name="sl_lock_screen_error_invalid_request">解锁请求无效，请输入密码后重试。</string>
+    <string name="sl_lock_screen_error_connection">无法连接主机进行解锁，请检查网络后重试。</string>
+
+    <!-- Remote Access (Embedded Tailscale) -->
+    <string name="sl_ts_title">远程访问</string>
+    <string name="sl_ts_dialog_title">远程访问（Tailscale）</string>
+    <string name="sl_ts_enable">启用远程访问</string>
+    <string name="sl_ts_enable_hint">无需系统 VPN 权限，直接通过 Tailscale 远程连接您的 SideLantern 主机。</string>
+    <string name="sl_ts_status_stopped">已停止</string>
+    <string name="sl_ts_status_starting">正在启动…</string>
+    <string name="sl_ts_status_needs_login">需要登录</string>
+    <string name="sl_ts_status_needs_machine_auth">等待 Tailnet 管理员批准</string>
+    <string name="sl_ts_status_running">已连接</string>
+    <string name="sl_ts_status_error">连接出错</string>
+    <string name="sl_ts_sign_in">登录</string>
+    <string name="sl_ts_sign_out">退出登录</string>
+    <string name="sl_ts_refresh_peers">刷新</string>
+    <string name="sl_ts_peers_header">Tailnet 设备</string>
+    <string name="sl_ts_peers_empty">暂未发现 Tailnet 设备。</string>
+    <string name="sl_ts_peer_sidelantern_badge">SideLantern</string>
+    <string name="sl_ts_peer_offline">离线</string>
+    <string name="sl_ts_peer_connecting">正在连接 %1$s…</string>
+    <string name="sl_ts_peer_connect_failed">无法通过 Tailscale 连接 %1$s，请确认主机上的 SideLantern 正在运行。</string>
+    <string name="sl_ts_auth_url_invalid">无法打开 Tailscale 登录链接。</string>
+    <string name="sl_ts_mode_direct">P2P 直连</string>
+    <string name="sl_ts_mode_relay">DERP 中继</string>
+    <string name="sl_ts_mode_relay_region">DERP 中继 (%1$s)</string>
+
+    <!-- UX Redesign: Offline sheet, host management, display modes, 4-section settings -->
+    <string name="sl_offline_message">此设备当前处于离线状态，或在局域网内无法连接。</string>
+    <string name="sl_offline_connect_remote">通过远程访问连接</string>
+    <string name="sl_offline_check_again">重新检测状态</string>
+    <string name="sl_offline_checking">正在重新检测设备状态…</string>
+    <string name="sl_remove_device">移除设备</string>
+    <string name="sl_display_modes">虚拟副屏</string>
+    <string name="sl_display_modes_title">选择显示模式</string>
+    <string name="sl_lock_screen_unlock_action">远程解锁</string>
+    <string name="sl_lock_screen_already_unlocked">此主机当前未锁屏。</string>
+    <string name="sl_lock_screen_not_supported_toast">此主机暂不支持远程解锁。</string>
+    <string name="sl_settings_cat_video">画面与帧率</string>
+    <string name="sl_settings_cat_audio">音频</string>
+    <string name="sl_settings_cat_input">键鼠与触控</string>
+    <string name="sl_settings_cat_advanced">进阶选项</string>
 </resources>

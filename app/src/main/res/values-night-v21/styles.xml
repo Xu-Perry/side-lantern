@@ -1,0 +1,10 @@
+<resources>
+    <style name="AppBaseTheme" parent="android:Theme.Material">
+        <item name="android:colorPrimary">#9BD5AD</item>
+        <item name="android:colorPrimaryDark">#0E1210</item>
+        <item name="android:colorAccent">#9BD5AD</item>
+        <item name="android:windowBackground">#0E1210</item>
+        <item name="android:statusBarColor">#0E1210</item>
+        <item name="android:navigationBarColor">#0E1210</item>
+    </style>
+</resources>

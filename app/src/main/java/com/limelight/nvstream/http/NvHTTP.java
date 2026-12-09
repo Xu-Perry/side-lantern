@@ -51,6 +51,7 @@ import com.limelight.LimeLog;
 import com.limelight.nvstream.ConnectionContext;
 import com.limelight.nvstream.http.PairingManager.PairState;
 import com.limelight.nvstream.jni.MoonBridge;
+import com.limelight.tailscale.TailscaleManager;
 import com.limelight.utils.DeviceNameHelper;
 
 import okhttp3.ConnectionPool;
@@ -70,6 +71,7 @@ public class NvHTTP {
     public static final int SHORT_CONNECTION_TIMEOUT = 3000;
     public static final int LONG_CONNECTION_TIMEOUT = 5000;
     public static final int READ_TIMEOUT = 7000;
+    public static final int TAILSCALE_DERP_TIMEOUT = 12000;
 
     // Print URL and content to logcat on debug builds
     private static boolean verbose = BuildConfig.DEBUG;
@@ -110,7 +112,7 @@ public class NvHTTP {
         throw new IllegalStateException("No X509 trust manager found");
     }
 
-    private void initializeHttpState(final LimelightCryptoProvider cryptoProvider) {
+    private void initializeHttpState(final LimelightCryptoProvider cryptoProvider, boolean useDerpTimeouts) {
         keyManager = new X509KeyManager() {
             public String chooseClientAlias(String[] keyTypes,
                     Principal[] issuers, Socket socket) { return "Limelight-RSA"; }
@@ -173,17 +175,21 @@ public class NvHTTP {
             }
         };
 
+        int longConnectMs = useDerpTimeouts ? TAILSCALE_DERP_TIMEOUT : LONG_CONNECTION_TIMEOUT;
+        int shortConnectMs = useDerpTimeouts ? TAILSCALE_DERP_TIMEOUT : SHORT_CONNECTION_TIMEOUT;
+        int readMs = useDerpTimeouts ? TAILSCALE_DERP_TIMEOUT : READ_TIMEOUT;
+
         httpClientLongConnectTimeout = new OkHttpClient.Builder()
                 .connectionPool(new ConnectionPool(0, 1, TimeUnit.MILLISECONDS))
                 .hostnameVerifier(hv)
-                .readTimeout(READ_TIMEOUT, TimeUnit.MILLISECONDS)
-                .connectTimeout(LONG_CONNECTION_TIMEOUT, TimeUnit.MILLISECONDS)
+                .readTimeout(readMs, TimeUnit.MILLISECONDS)
+                .connectTimeout(longConnectMs, TimeUnit.MILLISECONDS)
                 .proxy(Proxy.NO_PROXY)
                 .fastFallback(false)
                 .build();
 
         httpClientShortConnectTimeout = httpClientLongConnectTimeout.newBuilder()
-                .connectTimeout(SHORT_CONNECTION_TIMEOUT, TimeUnit.MILLISECONDS)
+                .connectTimeout(shortConnectMs, TimeUnit.MILLISECONDS)
                 .build();
 
         httpClientLongConnectNoReadTimeout = httpClientLongConnectTimeout.newBuilder()
@@ -208,7 +214,7 @@ public class NvHTTP {
 
         this.serverCert = serverCert;
 
-        initializeHttpState(cryptoProvider);
+        initializeHttpState(cryptoProvider, TailscaleManager.isActiveLoopbackTarget(address));
 
         this.httpsPort = httpsPort;
 
@@ -473,6 +479,49 @@ public class NvHTTP {
         } catch (IOException e) {
             LimeLog.warning("Manual video request failed: " + e.getMessage());
             return new ManualVideoSettings.Response(0, null);
+        }
+    }
+
+    public LockScreenStatus getLockScreenStatus() {
+        if (serverCert == null) {
+            return LockScreenStatus.unsupported(0);
+        }
+        try {
+            HttpUrl httpsBase = getHttpsUrl(true);
+            Request request = LockScreenStatus.buildStatusRequest(httpsBase);
+            if (request == null) {
+                return LockScreenStatus.unsupported(0);
+            }
+            LockScreenClient.HttpResponse response = LockScreenClient.executeWithClient(
+                    createPairedHttpsClient(LockScreenClient.STATUS_TIMEOUT_SECONDS, false), request);
+            return LockScreenStatus.parse(response.code, response.body);
+        } catch (IOException e) {
+            LimeLog.warning("Failed to query /sidelantern/v1/lock-screen: " + e.getMessage());
+            return LockScreenStatus.unsupported(0);
+        }
+    }
+
+    public LockScreenStatus.UnlockResult unlockLockScreen(String password) {
+        if (password == null || password.isEmpty()) {
+            return new LockScreenStatus.UnlockResult(
+                    400, false, true, LockScreenStatus.REASON_INVALID_REQUEST, false);
+        }
+        if (serverCert == null) {
+            return LockScreenStatus.UnlockResult.networkFailure();
+        }
+        try {
+            HttpUrl httpsBase = getHttpsUrl(true);
+            Request request = LockScreenStatus.buildUnlockRequest(httpsBase, password);
+            if (request == null) {
+                return new LockScreenStatus.UnlockResult(
+                        400, false, true, LockScreenStatus.REASON_INVALID_REQUEST, false);
+            }
+            LockScreenClient.HttpResponse response = LockScreenClient.executeWithClient(
+                    createPairedHttpsClient(LockScreenClient.UNLOCK_TIMEOUT_SECONDS, false), request);
+            return LockScreenStatus.UnlockResult.parse(response.code, response.body);
+        } catch (IOException e) {
+            LimeLog.warning("Lock screen unlock request failed: " + e.getClass().getSimpleName());
+            return LockScreenStatus.UnlockResult.networkFailure();
         }
     }
 

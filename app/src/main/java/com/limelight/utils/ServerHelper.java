@@ -97,7 +97,9 @@ public class ServerHelper {
             Toast.makeText(parent, parent.getResources().getString(R.string.pair_pc_offline), Toast.LENGTH_SHORT).show();
             return;
         }
-        parent.startActivity(createStartIntent(parent, app, computer, managerBinder, sideLanternMode, resumeAnyRunningSession));
+        final Intent launchIntent = createStartIntent(parent, app, computer, managerBinder, sideLanternMode, resumeAnyRunningSession);
+        LockScreenPrompt.checkAndLaunch(parent, computer, managerBinder.getUniqueId(),
+                () -> parent.startActivity(launchIntent));
     }
 
     public static void doNetworkTest(final Activity parent) {

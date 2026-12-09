@@ -21,6 +21,8 @@ import com.limelight.nvstream.http.ComputerDetails;
 import com.limelight.nvstream.http.NvApp;
 import com.limelight.nvstream.http.NvHTTP;
 import com.limelight.nvstream.http.PairingManager;
+import com.limelight.tailscale.TailscaleManager;
+import com.limelight.tailscale.TailscaleState;
 import com.limelight.nvstream.mdns.MdnsComputer;
 import com.limelight.nvstream.mdns.MdnsDiscoveryListener;
 import com.limelight.utils.CacheHelper;
@@ -260,6 +262,10 @@ public class ComputerManagerService extends Service {
 
         public boolean addComputerBlocking(ComputerDetails fakeDetails) throws InterruptedException {
             return ComputerManagerService.this.addComputerBlocking(fakeDetails);
+        }
+
+        public ComputerDetails connectViaLoopbackProxy(int port) {
+            return ComputerManagerService.this.connectViaLoopbackProxy(port);
         }
 
         public void removeComputer(ComputerDetails computer) {
@@ -507,6 +513,58 @@ public class ComputerManagerService extends Service {
         }
     }
 
+    /**
+     * Probes the currently active embedded Tailscale loopback proxy at 127.0.0.1:{@code port},
+     * reuses any existing pinned serverCert for the discovered UUID, and updates the host's
+     * transient activeAddress without persisting 127.0.0.1 into manualAddress.
+     */
+    public ComputerDetails connectViaLoopbackProxy(int port) {
+        ComputerDetails.AddressTuple loopback = new ComputerDetails.AddressTuple(
+                TailscaleState.LOOPBACK_HOST,
+                port > 0 ? port : TailscaleState.DEFAULT_BASE_PORT);
+
+        ComputerDetails probe = new ComputerDetails();
+        ComputerDetails initial = tryPollIp(probe, loopback);
+        if (initial == null || initial.uuid == null) {
+            return null;
+        }
+
+        ComputerDetails existing = null;
+        synchronized (pollingTuples) {
+            for (PollingTuple tuple : pollingTuples) {
+                if (initial.uuid.equals(tuple.computer.uuid)) {
+                    existing = tuple.computer;
+                    break;
+                }
+            }
+        }
+
+        ComputerDetails target = existing != null ? existing : new ComputerDetails();
+        if (existing == null) {
+            target.uuid = initial.uuid;
+        }
+
+        ComputerDetails verified = tryPollIp(target, loopback);
+        if (verified == null) {
+            verified = initial;
+        }
+        verified.activeAddress = loopback;
+        verified.state = ComputerDetails.State.ONLINE;
+        target.update(verified);
+
+        if (getLocalDatabaseReference()) {
+            dbManager.updateComputer(target);
+            releaseLocalDatabaseReference();
+        }
+        if (existing == null) {
+            addTuple(target);
+        }
+        if (listener != null) {
+            listener.notifyComputerUpdated(target);
+        }
+        return target;
+    }
+
     public void removeComputer(ComputerDetails computer) {
         if (!getLocalDatabaseReference()) {
             return;
@@ -636,6 +694,28 @@ public class ComputerManagerService extends Service {
     }
 
     private ComputerDetails parallelPollPc(ComputerDetails details) throws InterruptedException {
+        // When this host is explicitly routed through the embedded Tailscale 127.0.0.1
+        // loopback proxy, poll ONLY 127.0.0.1 so corporate Wi-Fi LAN/WAN addresses never
+        // overwrite activeAddress and transient DERP relay latency never flips it OFFLINE.
+        if (TailscaleManager.isLoopbackTargetForUuid(details.uuid)) {
+            ComputerDetails.AddressTuple loopbackAddr = new ComputerDetails.AddressTuple(
+                    TailscaleState.LOOPBACK_HOST, TailscaleManager.getActiveTargetBasePort());
+            ComputerDetails polled = tryPollIp(details, loopbackAddr);
+            if (polled != null) {
+                polled.activeAddress = loopbackAddr;
+                return polled;
+            }
+            if (details.state == ComputerDetails.State.ONLINE
+                    && TailscaleManager.isLoopbackTargetRunningForUuid(details.uuid)) {
+                ComputerDetails preserved = new ComputerDetails();
+                preserved.update(details);
+                preserved.activeAddress = loopbackAddr;
+                preserved.state = ComputerDetails.State.ONLINE;
+                return preserved;
+            }
+            return null;
+        }
+
         ParallelPollTuple localInfo = new ParallelPollTuple(details.localAddress, details);
         ParallelPollTuple manualInfo = new ParallelPollTuple(details.manualAddress, details);
         ParallelPollTuple remoteInfo = new ParallelPollTuple(details.remoteAddress, details);

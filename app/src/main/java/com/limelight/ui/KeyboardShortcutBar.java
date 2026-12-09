@@ -77,7 +77,7 @@ public class KeyboardShortcutBar extends LinearLayout implements KeyboardShortcu
 
         setOrientation(HORIZONTAL);
         setGravity(Gravity.CENTER_VERTICAL);
-        setBackgroundColor(0xFF1C1C1E);
+        setBackgroundColor(SideLanternTheme.surface(context));
         setPadding(dp(6), dp(4), dp(4), dp(4));
 
         DragAwareHorizontalScrollView scroll = new DragAwareHorizontalScrollView(context);
@@ -97,11 +97,11 @@ public class KeyboardShortcutBar extends LinearLayout implements KeyboardShortcu
 
         TextView dismissBtn = new TextView(context);
         dismissBtn.setText("⌨▾");
-        dismissBtn.setTextColor(Color.WHITE);
+        dismissBtn.setTextColor(SideLanternTheme.textPrimary(context));
         dismissBtn.setTextSize(16);
         dismissBtn.setGravity(Gravity.CENTER);
         dismissBtn.setContentDescription(context.getString(R.string.sl_kb_hide));
-        dismissBtn.setBackground(SideLanternTheme.roundedRect(0xFF2C2C2E, dp(8)));
+        dismissBtn.setBackground(SideLanternTheme.roundedRect(SideLanternTheme.secondarySurface(context), dp(8)));
         dismissBtn.setOnClickListener(v -> {
             if (callbacks != null) callbacks.onDismissKeyboard();
         });
@@ -116,10 +116,13 @@ public class KeyboardShortcutBar extends LinearLayout implements KeyboardShortcu
 
     public void setActiveModifiers(int modifiers) {
         this.activeModifiers = modifiers;
+        Context ctx = getContext();
+        int onAccent = SideLanternTheme.isDarkMode(ctx) ? 0xFF0E1210 : Color.WHITE;
         for (Map.Entry<Integer, TextView> entry : modifierButtons.entrySet()) {
             boolean selected = (modifiers & entry.getKey()) != 0;
+            entry.getValue().setTextColor(selected ? onAccent : SideLanternTheme.textPrimary(ctx));
             entry.getValue().setBackground(SideLanternTheme.roundedRect(
-                    selected ? SideLanternTheme.ACCENT_PURPLE : 0xFF2C2C2E, dp(8)));
+                    selected ? SideLanternTheme.accent(ctx) : SideLanternTheme.secondarySurface(ctx), dp(8)));
             entry.getValue().setSelected(selected);
         }
     }
@@ -187,16 +190,17 @@ public class KeyboardShortcutBar extends LinearLayout implements KeyboardShortcu
     }
 
     private TextView makeKeyButton(String title) {
-        TextView btn = new TextView(getContext());
+        Context ctx = getContext();
+        TextView btn = new TextView(ctx);
         btn.setText(title);
-        btn.setTextColor(Color.WHITE);
+        btn.setTextColor(SideLanternTheme.textPrimary(ctx));
         btn.setTextSize(13);
         btn.setTypeface(null, Typeface.BOLD);
         btn.setGravity(Gravity.CENTER);
         btn.setSingleLine(true);
         btn.setMinWidth(dp(44));
         btn.setPadding(dp(11), dp(6), dp(11), dp(6));
-        btn.setBackground(SideLanternTheme.roundedRect(0xFF2C2C2E, dp(8)));
+        btn.setBackground(SideLanternTheme.roundedRect(SideLanternTheme.secondarySurface(ctx), dp(8)));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, dp(40));
         lp.rightMargin = dp(6);

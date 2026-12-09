@@ -31,8 +31,11 @@ import com.limelight.LimeLog;
 import com.limelight.PcView;
 import com.limelight.R;
 import com.limelight.binding.video.MediaCodecHelper;
+import com.limelight.ui.SideLanternTheme;
 import com.limelight.utils.Dialog;
 import com.limelight.utils.UiHelper;
+
+import android.widget.TextView;
 
 import java.lang.reflect.Method;
 import java.util.Arrays;
@@ -65,6 +68,29 @@ public class StreamSettings extends Activity {
         setContentView(R.layout.activity_stream_settings);
 
         UiHelper.notifyNewRootView(this);
+        SideLanternTheme.applySystemBarAppearance(this);
+
+        View rootView = findViewById(R.id.settings_root);
+        if (rootView != null) {
+            rootView.setBackgroundColor(SideLanternTheme.background(this));
+        }
+        View topBar = findViewById(R.id.settings_top_bar);
+        if (topBar != null) {
+            topBar.setBackgroundColor(SideLanternTheme.surface(this));
+        }
+        View divider = findViewById(R.id.settings_divider);
+        if (divider != null) {
+            divider.setBackgroundColor(SideLanternTheme.divider(this));
+        }
+        TextView backBtn = findViewById(R.id.settings_back_btn);
+        if (backBtn != null) {
+            backBtn.setTextColor(SideLanternTheme.textPrimary(this));
+            backBtn.setOnClickListener(v -> finish());
+        }
+        TextView titleTv = findViewById(R.id.settings_title);
+        if (titleTv != null) {
+            titleTv.setTextColor(SideLanternTheme.textPrimary(this));
+        }
     }
 
     @Override
@@ -270,6 +296,28 @@ public class StreamSettings extends Activity {
             return view;
         }
 
+        private void removePreferenceByKey(PreferenceScreen screen, String key) {
+            if (screen == null || key == null) {
+                return;
+            }
+            Preference target = findPreference(key);
+            if (target == null) {
+                return;
+            }
+            for (int i = 0; i < screen.getPreferenceCount(); i++) {
+                Preference p = screen.getPreference(i);
+                if (p == target) {
+                    screen.removePreference(target);
+                    return;
+                }
+                if (p instanceof PreferenceCategory) {
+                    if (((PreferenceCategory) p).removePreference(target)) {
+                        return;
+                    }
+                }
+            }
+        }
+
         @Override
         public void onCreate(Bundle savedInstanceState) {
             super.onCreate(savedInstanceState);
@@ -277,44 +325,38 @@ public class StreamSettings extends Activity {
             addPreferencesFromResource(R.xml.preferences);
             PreferenceScreen screen = getPreferenceScreen();
 
-            // hide on-screen controls category on non touch screen devices
+            // hide on-screen controls on non touch screen devices
             if (!getActivity().getPackageManager().hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)) {
-                PreferenceCategory category =
-                        (PreferenceCategory) findPreference("category_onscreen_controls");
-                screen.removePreference(category);
+                removePreferenceByKey(screen, "checkbox_show_onscreen_controls");
+                removePreferenceByKey(screen, "checkbox_vibrate_osc");
+                removePreferenceByKey(screen, "checkbox_only_show_L3R3");
+                removePreferenceByKey(screen, "checkbox_show_guide_button");
+                removePreferenceByKey(screen, "seekbar_osc_opacity");
             }
 
             // Hide remote desktop mouse mode on pre-Oreo (which doesn't have pointer capture)
             // and NVIDIA SHIELD devices (which support raw mouse input in pointer capture mode)
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
                     getActivity().getPackageManager().hasSystemFeature("com.nvidia.feature.shield")) {
-                PreferenceCategory category =
-                        (PreferenceCategory) findPreference("category_input_settings");
-                category.removePreference(findPreference("checkbox_absolute_mouse_mode"));
+                removePreferenceByKey(screen, "checkbox_absolute_mouse_mode");
             }
 
             // Hide gamepad motion sensor option when running on OSes before Android 12.
             // Support for motion, LED, battery, and other extensions were introduced in S.
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
-                PreferenceCategory category =
-                        (PreferenceCategory) findPreference("category_gamepad_settings");
-                category.removePreference(findPreference("checkbox_gamepad_motion_sensors"));
+                removePreferenceByKey(screen, "checkbox_gamepad_motion_sensors");
             }
 
             // Hide gamepad motion sensor fallback option if the device has no gyro or accelerometer
             if (!getActivity().getPackageManager().hasSystemFeature(PackageManager.FEATURE_SENSOR_ACCELEROMETER) &&
                     !getActivity().getPackageManager().hasSystemFeature(PackageManager.FEATURE_SENSOR_GYROSCOPE)) {
-                PreferenceCategory category =
-                        (PreferenceCategory) findPreference("category_gamepad_settings");
-                category.removePreference(findPreference("checkbox_gamepad_motion_fallback"));
+                removePreferenceByKey(screen, "checkbox_gamepad_motion_fallback");
             }
 
             // Hide USB driver options on devices without USB host support
             if (!getActivity().getPackageManager().hasSystemFeature(PackageManager.FEATURE_USB_HOST)) {
-                PreferenceCategory category =
-                        (PreferenceCategory) findPreference("category_gamepad_settings");
-                category.removePreference(findPreference("checkbox_usb_bind_all"));
-                category.removePreference(findPreference("checkbox_usb_driver"));
+                removePreferenceByKey(screen, "checkbox_usb_bind_all");
+                removePreferenceByKey(screen, "checkbox_usb_driver");
             }
 
             // Remove PiP mode on devices pre-Oreo, where the feature is not available (some low RAM devices),
@@ -322,33 +364,19 @@ public class StreamSettings extends Activity {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
                     !getActivity().getPackageManager().hasSystemFeature("android.software.picture_in_picture") ||
                     getActivity().getPackageManager().hasSystemFeature("com.amazon.software.fireos")) {
-                PreferenceCategory category =
-                        (PreferenceCategory) findPreference("category_ui_settings");
-                category.removePreference(findPreference("checkbox_enable_pip"));
+                removePreferenceByKey(screen, "checkbox_enable_pip");
             }
 
-            // Fire TV apps are not allowed to use WebViews or browsers, so hide the Help category
-            /*if (getActivity().getPackageManager().hasSystemFeature("amazon.hardware.fire_tv")) {
-                PreferenceCategory category =
-                        (PreferenceCategory) findPreference("category_help");
-                screen.removePreference(category);
-            }*/
-            PreferenceCategory category_gamepad_settings =
-                    (PreferenceCategory) findPreference("category_gamepad_settings");
             // Remove the vibration options if the device can't vibrate
             if (!((Vibrator)getActivity().getSystemService(Context.VIBRATOR_SERVICE)).hasVibrator()) {
-                category_gamepad_settings.removePreference(findPreference("checkbox_vibrate_fallback"));
-                category_gamepad_settings.removePreference(findPreference("seekbar_vibrate_fallback_strength"));
-                // The entire OSC category may have already been removed by the touchscreen check above
-                PreferenceCategory category = (PreferenceCategory) findPreference("category_onscreen_controls");
-                if (category != null) {
-                    category.removePreference(findPreference("checkbox_vibrate_osc"));
-                }
+                removePreferenceByKey(screen, "checkbox_vibrate_fallback");
+                removePreferenceByKey(screen, "seekbar_vibrate_fallback_strength");
+                removePreferenceByKey(screen, "checkbox_vibrate_osc");
             }
             else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
                     !((Vibrator)getActivity().getSystemService(Context.VIBRATOR_SERVICE)).hasAmplitudeControl() ) {
-                // Remove the vibration strength selector of the device doesn't have amplitude control
-                category_gamepad_settings.removePreference(findPreference("seekbar_vibrate_fallback_strength"));
+                // Remove the vibration strength selector if the device doesn't have amplitude control
+                removePreferenceByKey(screen, "seekbar_vibrate_fallback_strength");
             }
 
             Display display = getActivity().getWindowManager().getDefaultDisplay();
@@ -551,9 +579,7 @@ public class StreamSettings extends Activity {
             // Remove HDR preference for devices below Nougat
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
                 LimeLog.info("Excluding HDR toggle based on OS");
-                PreferenceCategory category =
-                        (PreferenceCategory) findPreference("category_advanced_settings");
-                category.removePreference(findPreference("checkbox_enable_hdr"));
+                removePreferenceByKey(screen, "checkbox_enable_hdr");
             }
             else {
                 Display.HdrCapabilities hdrCaps = display.getHdrCapabilities();
@@ -572,18 +598,16 @@ public class StreamSettings extends Activity {
 
                 if (!foundHdr10) {
                     LimeLog.info("Excluding HDR toggle based on display capabilities");
-                    PreferenceCategory category =
-                            (PreferenceCategory) findPreference("category_advanced_settings");
-                    category.removePreference(findPreference("checkbox_enable_hdr"));
+                    removePreferenceByKey(screen, "checkbox_enable_hdr");
                 }
                 else if (PreferenceConfiguration.isShieldAtvFirmwareWithBrokenHdr()) {
                     LimeLog.info("Disabling HDR toggle on old broken SHIELD TV firmware");
-                    PreferenceCategory category =
-                            (PreferenceCategory) findPreference("category_advanced_settings");
-                    CheckBoxPreference hdrPref = (CheckBoxPreference) category.findPreference("checkbox_enable_hdr");
-                    hdrPref.setEnabled(false);
-                    hdrPref.setChecked(false);
-                    hdrPref.setSummary("Update the firmware on your NVIDIA SHIELD Android TV to enable HDR");
+                    CheckBoxPreference hdrPref = (CheckBoxPreference) findPreference("checkbox_enable_hdr");
+                    if (hdrPref != null) {
+                        hdrPref.setEnabled(false);
+                        hdrPref.setChecked(false);
+                        hdrPref.setSummary("Update the firmware on your Android TV to enable HDR");
+                    }
                 }
             }
 
