@@ -42,3 +42,8 @@ app/.externalNativeBuild/
 
 # NDK stuff
 .cxx/
+
+# Downloaded prebuilt tsnet AAR (fetched at build time by Gradle)
+app/libs/tsnet-mobile.aar
+app/libs/tsnet-mobile.aar.tmp
+app/libs/tsnet-mobile-sources.jar
