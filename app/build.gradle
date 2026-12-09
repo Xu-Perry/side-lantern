@@ -1,5 +1,9 @@
 apply plugin: 'com.android.application'
 
+base {
+    archivesName = "SideLantern"
+}
+
 android {
     ndkVersion "29.0.14206865"
 
