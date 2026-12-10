@@ -784,6 +784,7 @@ function registerIpc() {
           riKeyHex: session.riKeyHex,
           riKeyId: session.riKeyId,
           captureSystemKeys: clientSettings.captureSystemKeys,
+          showStatsOverlay: clientSettings.showStatsOverlay,
           mouseMode: clientSettings.mouseMode,
           fullscreen: clientSettings.windowMode === 'fullscreen',
           title: appTitle ? `${device.name} · ${appTitle}` : device.name
@@ -817,6 +818,9 @@ function registerIpc() {
       await clientStore.updateStreamSettings(patch);
       if (typeof patch?.captureSystemKeys === 'boolean' && player.getState().phase !== 'idle') {
         await player.setCaptureKeys(patch.captureSystemKeys).catch(() => {});
+      }
+      if (typeof patch?.showStatsOverlay === 'boolean' && player.getState().phase !== 'idle') {
+        await player.setStatsOverlay(patch.showStatsOverlay).catch(() => {});
       }
       return state();
     },

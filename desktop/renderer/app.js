@@ -828,6 +828,7 @@ function renderClientSettings(snapshot) {
   if (clientFields.codec) clientFields.codec.value = cs.codec;
   if (clientFields.displayMode) clientFields.displayMode.value = cs.displayMode;
   if (clientFields.captureSystemKeys) clientFields.captureSystemKeys.checked = cs.captureSystemKeys === true;
+  if (clientFields.showStatsOverlay) clientFields.showStatsOverlay.checked = cs.showStatsOverlay === true;
   if (clientFields.mouseMode) clientFields.mouseMode.value = cs.mouseMode;
   if (clientFields.windowMode) clientFields.windowMode.value = cs.windowMode;
   if (clientFields.hostAudio) clientFields.hostAudio.checked = cs.hostAudio === true;
@@ -1299,6 +1300,7 @@ byId('client-settings-form')?.addEventListener('change', async () => {
     codec: clientFields.codec?.value,
     displayMode: clientFields.displayMode?.value,
     captureSystemKeys: Boolean(clientFields.captureSystemKeys?.checked),
+    showStatsOverlay: Boolean(clientFields.showStatsOverlay?.checked),
     mouseMode: clientFields.mouseMode?.value,
     windowMode: clientFields.windowMode?.value,
     hostAudio: Boolean(clientFields.hostAudio?.checked)

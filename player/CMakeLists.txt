@@ -161,6 +161,7 @@ add_library(sidelantern_player_core STATIC
     src/ipc.cpp
     src/stream_config.cpp
     src/input_map.cpp
+    src/stats_overlay.cpp
     src/video_decoder.cpp
     src/audio_player.cpp
     src/player_app.cpp

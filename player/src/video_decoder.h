@@ -113,6 +113,13 @@ namespace sidelantern::player {
     void take_frame_counters(uint64_t &received_out, uint64_t &decoded_out);
 
     /**
+     * @brief Atomically take and reset total received encoded video bytes since the last call.
+     *
+     * @return Encoded bytes submitted since the previous call.
+     */
+    uint64_t take_received_bytes();
+
+    /**
      * @brief Return the most recently decoded frame width in pixels.
      *
      * @return Frame width in pixels.
@@ -186,6 +193,7 @@ namespace sidelantern::player {
     std::function<void()> on_frame_ready_;  ///< Wake callback invoked after publishing a frame.
 
     std::atomic<uint64_t> received_frames_ {0};  ///< Decode units received since last stats tick.
+    std::atomic<uint64_t> received_bytes_ {0};  ///< Encoded video bytes received since last stats tick.
     std::atomic<uint64_t> decoded_frames_ {0};  ///< Frames decoded since last stats tick.
     std::atomic<int> active_width_ {0};  ///< Most recent decoded width.
     std::atomic<int> active_height_ {0};  ///< Most recent decoded height.

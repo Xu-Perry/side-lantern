@@ -34,7 +34,7 @@ function mount(initialState, approvePairing, setPreferences, applicationBridge) 
     ['encoder', 'maxBitrateMbps', 'hevc', 'av1', 'audio'].map((name) => [name, createElement()])
   );
   element('client-settings-form').elements = Object.fromEntries(
-    ['resolution', 'fps', 'bitrateMbps', 'codec', 'displayMode', 'captureSystemKeys', 'mouseMode', 'windowMode', 'hostAudio']
+    ['resolution', 'fps', 'bitrateMbps', 'codec', 'displayMode', 'captureSystemKeys', 'showStatsOverlay', 'mouseMode', 'windowMode', 'hostAudio']
       .map((name) => [name, createElement()])
   );
   let update;
@@ -623,6 +623,7 @@ test('dual-role remote devices dashboard supports filtering, adding custom-port 
   cf.codec.value = 'hevc';
   cf.displayMode.value = 'extend';
   cf.captureSystemKeys.checked = true;
+  cf.showStatsOverlay.checked = true;
   cf.mouseMode.value = 'absolute';
   cf.windowMode.value = 'fullscreen';
   cf.hostAudio.checked = false;
@@ -632,6 +633,7 @@ test('dual-role remote devices dashboard supports filtering, adding custom-port 
   assert.equal(lastCall[1].resolution, '3840x2160');
   assert.equal(lastCall[1].bitrateKbps, 40000);
   assert.equal(lastCall[1].captureSystemKeys, true);
+  assert.equal(lastCall[1].showStatsOverlay, true);
 });
 
 test('remote device unpair, async player.error surfacing, and host unpair error handling', async () => {

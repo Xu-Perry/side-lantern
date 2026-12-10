@@ -111,6 +111,8 @@
     windowModeFullscreen: ['Fullscreen', '全屏'],
     clientHostAudio: ['Play audio on remote host', '在远端主机同时播放声音'],
     clientHostAudioHelp: ['Keep sound playing on the remote computer while streaming.', '串流时仍在远端电脑本机保留声音输出。'],
+    clientStatsOverlay: ['Performance overlay', '性能浮层'],
+    clientStatsOverlayHelp: ['Show resolution, FPS, decoder, bitrate, and latency on the stream window (also toggleable via Ctrl+Alt+Shift+S).', '在串流画面左上角显示分辨率、帧率、解码器、码率与延迟（串流中也可按 Ctrl+Alt+Shift+S 开关）。'],
     clientSettingsSaved: ['Client settings saved.', '客户端设置已保存。'],
 
     // Existing host keys (preserved for full compatibility)

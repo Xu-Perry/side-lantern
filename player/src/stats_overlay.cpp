@@ -1,0 +1,253 @@
+/**
+ * @file player/src/stats_overlay.cpp
+ * @brief Lightweight zero-dependency SDL2 bitmap-font performance overlay implementation.
+ */
+
+#include "stats_overlay.h"
+
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <cstdio>
+#include <Limelight.h>
+
+namespace sidelantern::player {
+
+  namespace {
+
+    constexpr int GLYPH_W = 5;
+    constexpr int GLYPH_H = 7;
+    constexpr int GLYPH_ADV = 6;
+    constexpr int LINE_ADV = 10;
+
+    /**
+     * @brief Look up a 5x7 monochrome glyph bitmap (7 rows, bit 4 = leftmost pixel).
+     *
+     * @param ch ASCII character (lowercase letters are folded to uppercase).
+     * @return 7-row bitmask array for `ch`.
+     */
+    std::array<uint8_t, GLYPH_H> glyph_rows(char ch) {
+      const char c = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+      switch (c) {
+        case '0':
+          return {0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E};
+        case '1':
+          return {0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E};
+        case '2':
+          return {0x0E, 0x11, 0x01, 0x06, 0x08, 0x10, 0x1F};
+        case '3':
+          return {0x1F, 0x02, 0x04, 0x02, 0x01, 0x11, 0x0E};
+        case '4':
+          return {0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02};
+        case '5':
+          return {0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E};
+        case '6':
+          return {0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E};
+        case '7':
+          return {0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08};
+        case '8':
+          return {0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E};
+        case '9':
+          return {0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C};
+        case 'A':
+          return {0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11};
+        case 'B':
+          return {0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E};
+        case 'C':
+          return {0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E};
+        case 'D':
+          return {0x1C, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1C};
+        case 'E':
+          return {0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F};
+        case 'F':
+          return {0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10};
+        case 'G':
+          return {0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F};
+        case 'H':
+          return {0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11};
+        case 'I':
+          return {0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E};
+        case 'J':
+          return {0x07, 0x02, 0x02, 0x02, 0x02, 0x12, 0x0C};
+        case 'K':
+          return {0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11};
+        case 'L':
+          return {0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F};
+        case 'M':
+          return {0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11};
+        case 'N':
+          return {0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11};
+        case 'O':
+          return {0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E};
+        case 'P':
+          return {0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10};
+        case 'Q':
+          return {0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D};
+        case 'R':
+          return {0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11};
+        case 'S':
+          return {0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E};
+        case 'T':
+          return {0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04};
+        case 'U':
+          return {0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E};
+        case 'V':
+          return {0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04};
+        case 'W':
+          return {0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11};
+        case 'X':
+          return {0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11};
+        case 'Y':
+          return {0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04};
+        case 'Z':
+          return {0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F};
+        case '.':
+          return {0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C};
+        case ':':
+          return {0x00, 0x0C, 0x0C, 0x00, 0x0C, 0x0C, 0x00};
+        case '/':
+          return {0x01, 0x02, 0x02, 0x04, 0x08, 0x08, 0x10};
+        case '-':
+          return {0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00};
+        case '+':
+          return {0x00, 0x04, 0x04, 0x1F, 0x04, 0x04, 0x00};
+        case '(':
+          return {0x02, 0x04, 0x08, 0x08, 0x08, 0x04, 0x02};
+        case ')':
+          return {0x08, 0x04, 0x02, 0x02, 0x02, 0x04, 0x08};
+        default:
+          return {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+      }
+    }
+
+    /**
+     * @brief Draw one ASCII string using scaled pixel rectangles on `renderer`.
+     */
+    void draw_text(SDL_Renderer *renderer, int x, int y, int scale, const std::string &text) {
+      int cursor_x = x;
+      for (const char ch : text) {
+        if (ch != ' ') {
+          const auto rows = glyph_rows(ch);
+          for (int row = 0; row < GLYPH_H; ++row) {
+            const uint8_t bits = rows[row];
+            for (int col = 0; col < GLYPH_W; ++col) {
+              if ((bits & (1u << (GLYPH_W - 1 - col))) != 0) {
+                const SDL_Rect px {cursor_x + col * scale, y + row * scale, scale, scale};
+                SDL_RenderFillRect(renderer, &px);
+              }
+            }
+          }
+        }
+        cursor_x += GLYPH_ADV * scale;
+      }
+    }
+
+  }  // namespace
+
+  std::string video_format_label(int video_format) {
+    if ((video_format & VIDEO_FORMAT_MASK_H264) != 0) {
+      return "H.264";
+    }
+    if ((video_format & VIDEO_FORMAT_MASK_H265) != 0) {
+      return "HEVC";
+    }
+    if ((video_format & VIDEO_FORMAT_MASK_AV1) != 0) {
+      return "AV1";
+    }
+    return "VIDEO";
+  }
+
+  std::vector<std::string> format_stats_overlay_lines(const OverlayMetrics &metrics) {
+    char line1[96];
+    std::snprintf(
+      line1,
+      sizeof(line1),
+      "VIDEO  %dx%d  %.1f / %.1f FPS",
+      metrics.width,
+      metrics.height,
+      metrics.rx_fps,
+      metrics.dec_fps
+    );
+
+    char line2[96];
+    std::snprintf(
+      line2,
+      sizeof(line2),
+      "CODEC  %s (%s)",
+      metrics.codec_label.empty() ? "VIDEO" : metrics.codec_label.c_str(),
+      metrics.hardware_decode ? "HW" : "SW"
+    );
+
+    char line3[96];
+    std::snprintf(
+      line3,
+      sizeof(line3),
+      "NET    RTT %u MS  %.1f MBPS",
+      static_cast<unsigned int>(metrics.rtt_ms),
+      metrics.bitrate_mbps
+    );
+
+    return {
+      std::string(line1),
+      std::string(line2),
+      std::string(line3),
+      "HUD    CTRL+ALT+SHIFT+S TOGGLE",
+    };
+  }
+
+  void render_stats_overlay(SDL_Renderer *renderer, int output_w, int output_h, const OverlayMetrics &metrics) {
+    if (renderer == nullptr || output_w <= 0 || output_h <= 0) {
+      return;
+    }
+
+    const auto lines = format_stats_overlay_lines(metrics);
+    if (lines.empty()) {
+      return;
+    }
+
+    const int scale = (output_h >= 1440) ? 3 : 2;
+    size_t max_chars = 0;
+    for (const auto &line : lines) {
+      max_chars = std::max(max_chars, line.size());
+    }
+
+    const int pad_x = 10 * scale;
+    const int pad_y = 8 * scale;
+    const int margin = 12 * scale;
+    const int content_w = static_cast<int>(max_chars) * GLYPH_ADV * scale;
+    const int content_h = (static_cast<int>(lines.size()) - 1) * LINE_ADV * scale + GLYPH_H * scale;
+    const SDL_Rect panel {
+      margin,
+      margin,
+      std::min(content_w + pad_x * 2, std::max(0, output_w - margin * 2)),
+      std::min(content_h + pad_y * 2, std::max(0, output_h - margin * 2)),
+    };
+    if (panel.w <= 0 || panel.h <= 0) {
+      return;
+    }
+
+    SDL_BlendMode prev_blend = SDL_BLENDMODE_NONE;
+    SDL_GetRenderDrawBlendMode(renderer, &prev_blend);
+    SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
+
+    SDL_SetRenderDrawColor(renderer, 14, 18, 22, 196);
+    SDL_RenderFillRect(renderer, &panel);
+
+    SDL_SetRenderDrawColor(renderer, 255, 255, 255, 52);
+    SDL_RenderDrawRect(renderer, &panel);
+
+    int y = panel.y + pad_y;
+    for (size_t i = 0; i < lines.size(); ++i) {
+      if (i + 1 == lines.size()) {
+        SDL_SetRenderDrawColor(renderer, 176, 194, 206, 215);
+      } else {
+        SDL_SetRenderDrawColor(renderer, 236, 245, 240, 245);
+      }
+      draw_text(renderer, panel.x + pad_x, y, scale, lines[i]);
+      y += LINE_ADV * scale;
+    }
+
+    SDL_SetRenderDrawBlendMode(renderer, prev_blend);
+  }
+
+}  // namespace sidelantern::player

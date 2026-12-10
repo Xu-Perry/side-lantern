@@ -67,6 +67,7 @@ test('player controller sends secrets via stdin NDJSON only, never argv, and han
     riKeyHex: secretKey,
     riKeyId: 12345,
     captureSystemKeys: false,
+    showStatsOverlay: true,
     mouseMode: 'absolute',
     fullscreen: false,
     title: 'STUDIO-PC · Desktop'
@@ -81,6 +82,7 @@ test('player controller sends secrets via stdin NDJSON only, never argv, and han
   assert.equal(spawnedProc.commands[0].riKeyHex, secretKey);
   assert.equal(spawnedProc.commands[0].width, 2560);
   assert.equal(spawnedProc.commands[0].mouseMode, 'absolute');
+  assert.equal(spawnedProc.commands[0].showStatsOverlay, true);
   assert.equal(controller.getState().phase, 'connecting');
 
   spawnedProc.emitEvent({ type: 'state', phase: 'streaming' });
@@ -92,6 +94,10 @@ test('player controller sends secrets via stdin NDJSON only, never argv, and han
   await controller.setCaptureKeys(true);
   await new Promise(r => setImmediate(r));
   assert.deepEqual(spawnedProc.commands.at(-1), { type: 'set_capture_keys', enabled: true });
+
+  await controller.setStatsOverlay(false);
+  await new Promise(r => setImmediate(r));
+  assert.deepEqual(spawnedProc.commands.at(-1), { type: 'set_stats_overlay', enabled: false });
 
   const stopPromise = controller.stop();
   await new Promise(r => setImmediate(r));

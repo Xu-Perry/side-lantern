@@ -256,6 +256,7 @@ namespace sidelantern::player {
     uint32_t sdl_wake_event_ = 0;  ///< Main-thread cached SDL wake event ID.
 
     bool capture_system_keys_ = false;  ///< Current `captureSystemKeys` setting.
+    bool show_stats_overlay_ = false;  ///< Current `showStatsOverlay` HUD visibility flag.
     bool absolute_mouse_mode_ = false;  ///< `true` when configured for absolute mouse mode.
     bool mouse_captured_ = false;  ///< Current relative mouse capture toggle.
     bool initial_grab_applied_ = false;  ///< Ensures auto-capture runs only once on stream start.
@@ -272,6 +273,9 @@ namespace sidelantern::player {
     std::atomic<int> exit_code_ {0};  ///< Process return code.
 
     std::chrono::steady_clock::time_point last_stats_time_;  ///< Timestamp of last emitted `stats` event.
+    PlayerStats last_stats_ {};  ///< Most recently computed stats snapshot for the on-screen HUD.
+    double measured_bitrate_mbps_ = 0.0;  ///< Most recently measured incoming video bitrate in Mbps.
+    std::atomic<int> active_video_format_ {0};  ///< Negotiated `VIDEO_FORMAT_*` from `cb_video_setup`.
     mutable std::mutex gamepads_mutex_;  ///< Guards `gamepads_` against rumble callbacks.
     std::array<GamepadSlot, 16> gamepads_ {};  ///< Connected SDL game controller slots.
   };

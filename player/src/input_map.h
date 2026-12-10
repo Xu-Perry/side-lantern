@@ -26,6 +26,7 @@ namespace sidelantern::player {
     Quit,  ///< `Ctrl+Alt+Shift+Q`: disconnect and exit cleanly.
     ToggleGrab,  ///< `Ctrl+Alt+Shift+Z`: toggle mouse/keyboard grab.
     ToggleFullscreen,  ///< `Ctrl+Alt+Shift+F`: toggle fullscreen window mode.
+    ToggleStatsOverlay,  ///< `Ctrl+Alt+Shift+S`: toggle on-screen performance overlay HUD.
   };
 
   /**

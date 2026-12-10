@@ -199,6 +199,8 @@ namespace sidelantern::player {
         return LocalHotkey::ToggleGrab;
       case SDL_SCANCODE_F:
         return LocalHotkey::ToggleFullscreen;
+      case SDL_SCANCODE_S:
+        return LocalHotkey::ToggleStatsOverlay;
       default:
         return LocalHotkey::None;
     }

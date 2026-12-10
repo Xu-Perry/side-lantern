@@ -33,6 +33,7 @@ namespace sidelantern::player {
     uint32_t ri_key_id = 0;  ///< Remote input AES IV identifier.
     int packet_size = 1024;  ///< Maximum RTP video packet payload size in bytes.
     bool capture_system_keys = false;  ///< Whether to grab OS system shortcuts on the SDL window.
+    bool show_stats_overlay = false;  ///< Whether to display the on-screen performance HUD overlay.
     std::string mouse_mode = "relative";  ///< Mouse capture mode (`"relative"` or `"absolute"`).
     bool fullscreen = false;  ///< Whether to open the SDL window in fullscreen desktop mode.
     std::string title = "SideLantern";  ///< SDL window title.
@@ -49,6 +50,7 @@ namespace sidelantern::player {
   enum class IpcCommandType {
     Start,  ///< Start streaming with the provided `StartCommand`.
     SetCaptureKeys,  ///< Dynamically toggle keyboard grab (`SDL_SetWindowKeyboardGrab`).
+    SetStatsOverlay,  ///< Dynamically toggle the on-screen performance overlay HUD.
     Stop,  ///< Gracefully stop streaming and exit.
   };
 
@@ -59,6 +61,7 @@ namespace sidelantern::player {
     IpcCommandType type = IpcCommandType::Stop;  ///< Discriminator for this command.
     StartCommand start;  ///< Start payload when `type == IpcCommandType::Start`.
     bool capture_keys_enabled = false;  ///< Capture flag when `type == IpcCommandType::SetCaptureKeys`.
+    bool stats_overlay_enabled = false;  ///< Overlay flag when `type == IpcCommandType::SetStatsOverlay`.
   };
 
   /**

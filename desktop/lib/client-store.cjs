@@ -18,6 +18,7 @@ const DEFAULT_STREAM_SETTINGS = Object.freeze({
   codec: 'auto',
   displayMode: 'primary',
   captureSystemKeys: false,
+  showStatsOverlay: false,
   mouseMode: 'relative',
   windowMode: 'windowed',
   hostAudio: false
@@ -55,6 +56,7 @@ function validateStreamSettings(input, base = DEFAULT_STREAM_SETTINGS) {
     codec: merged.codec,
     displayMode: merged.displayMode,
     captureSystemKeys: Boolean(merged.captureSystemKeys),
+    showStatsOverlay: Boolean(merged.showStatsOverlay),
     mouseMode: merged.mouseMode,
     windowMode: merged.windowMode,
     hostAudio: Boolean(merged.hostAudio)

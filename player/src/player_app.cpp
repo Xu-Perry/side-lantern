@@ -4,6 +4,7 @@
  */
 #include "player_app.h"
 
+#include "stats_overlay.h"
 #include "stream_config.h"
 
 #include <algorithm>
@@ -334,11 +335,17 @@ namespace sidelantern::player {
     SDL_RenderPresent(renderer_);
 
     capture_system_keys_ = cmd.capture_system_keys;
+    show_stats_overlay_ = cmd.show_stats_overlay;
     absolute_mouse_mode_ = (cmd.mouse_mode == "absolute");
     fullscreen_ = cmd.fullscreen;
     mouse_captured_ = false;
     initial_grab_applied_ = false;
     initial_gamepads_announced_ = false;
+    last_stats_ = PlayerStats {};
+    last_stats_.width = cmd.width;
+    last_stats_.height = cmd.height;
+    measured_bitrate_mbps_ = static_cast<double>(cmd.bitrate_kbps) / 1000.0;
+    active_video_format_.store(0, std::memory_order_release);
     pressed_keys_.clear();
     apply_input_grab();
 
@@ -504,6 +511,10 @@ namespace sidelantern::player {
           capture_system_keys_ = cmd.capture_keys_enabled;
           apply_input_grab();
           break;
+        case IpcCommandType::SetStatsOverlay:
+          show_stats_overlay_ = cmd.stats_overlay_enabled;
+          render_if_needed(true);
+          break;
         case IpcCommandType::Stop:
           exited_by_stdin_ = true;
           running_ = false;
@@ -639,6 +650,12 @@ namespace sidelantern::player {
             if (hotkey == LocalHotkey::ToggleFullscreen) {
               release_pressed_keys();
               toggle_fullscreen();
+              return;
+            }
+            if (hotkey == LocalHotkey::ToggleStatsOverlay) {
+              release_pressed_keys();
+              show_stats_overlay_ = !show_stats_overlay_;
+              render_if_needed(true);
               return;
             }
           }
@@ -860,6 +877,18 @@ namespace sidelantern::player {
       const SDL_Rect dst = compute_video_dst_rect(out_w, out_h, texture_width_, texture_height_);
       SDL_RenderCopy(renderer_, texture_, nullptr, &dst);
     }
+    if (show_stats_overlay_) {
+      OverlayMetrics metrics;
+      metrics.width = last_stats_.width > 0 ? last_stats_.width : (texture_width_ > 0 ? texture_width_ : active_start_.width);
+      metrics.height = last_stats_.height > 0 ? last_stats_.height : (texture_height_ > 0 ? texture_height_ : active_start_.height);
+      metrics.rx_fps = last_stats_.fps;
+      metrics.dec_fps = last_stats_.decoded_fps;
+      metrics.rtt_ms = last_stats_.rtt_ms;
+      metrics.bitrate_mbps = measured_bitrate_mbps_;
+      metrics.codec_label = video_format_label(active_video_format_.load(std::memory_order_acquire));
+      metrics.hardware_decode = video_decoder_.using_hardware();
+      render_stats_overlay(renderer_, out_w, out_h, metrics);
+    }
     SDL_RenderPresent(renderer_);
   }
 
@@ -877,6 +906,7 @@ namespace sidelantern::player {
     uint64_t received = 0;
     uint64_t decoded = 0;
     video_decoder_.take_frame_counters(received, decoded);
+    const uint64_t received_bytes = video_decoder_.take_received_bytes();
 
     uint32_t rtt_ms = 0;
     uint32_t rtt_var = 0;
@@ -888,8 +918,15 @@ namespace sidelantern::player {
     stats.rtt_ms = rtt_ms;
     stats.width = video_decoder_.active_width() > 0 ? video_decoder_.active_width() : active_start_.width;
     stats.height = video_decoder_.active_height() > 0 ? video_decoder_.active_height() : active_start_.height;
+    last_stats_ = stats;
+    if (received_bytes > 0) {
+      measured_bitrate_mbps_ = (static_cast<double>(received_bytes) * 8.0) / (elapsed_sec * 1000000.0);
+    }
     shared_->emitter->emit_stats(stats);
     last_stats_time_ = now;
+    if (show_stats_overlay_) {
+      render_if_needed(true);
+    }
   }
 
   void PlayerApp::add_gamepad(int device_index) {
@@ -1094,7 +1131,11 @@ namespace sidelantern::player {
     if (self == nullptr) {
       self = g_active_player.load(std::memory_order_acquire);
     }
-    return self != nullptr ? self->video_decoder_.setup(video_format, width, height, redraw_rate) : -1;
+    if (self == nullptr) {
+      return -1;
+    }
+    self->active_video_format_.store(video_format, std::memory_order_release);
+    return self->video_decoder_.setup(video_format, width, height, redraw_rate);
   }
 
   void PlayerApp::cb_video_start() {

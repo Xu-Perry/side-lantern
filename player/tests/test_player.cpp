@@ -5,6 +5,7 @@
 #include "input_map.h"
 #include "ipc.h"
 #include "player_app.h"
+#include "stats_overlay.h"
 #include "stream_config.h"
 #include "video_decoder.h"
 
@@ -401,6 +402,43 @@ namespace {
     decoder.cleanup();
   }
 
+  /**
+   * @brief Verify stats overlay IPC parsing, hotkey detection, and HUD line formatting.
+   */
+  void test_stats_overlay() {
+    IpcCommand cmd;
+    std::string code;
+    std::string msg;
+    CHECK(parse_ipc_command(R"({"type":"set_stats_overlay","enabled":true})", cmd, code, msg));
+    CHECK(cmd.type == IpcCommandType::SetStatsOverlay);
+    CHECK(cmd.stats_overlay_enabled);
+    CHECK(!parse_ipc_command(R"({"type":"set_stats_overlay","enabled":"yes"})", cmd, code, msg));
+
+    CHECK(
+      detect_local_hotkey(SDL_SCANCODE_S, static_cast<uint16_t>(KMOD_LCTRL | KMOD_LALT | KMOD_LSHIFT)) ==
+      LocalHotkey::ToggleStatsOverlay
+    );
+
+    CHECK(video_format_label(VIDEO_FORMAT_H264) == "H.264");
+    CHECK(video_format_label(VIDEO_FORMAT_H265) == "HEVC");
+    CHECK(video_format_label(VIDEO_FORMAT_AV1_MAIN8) == "AV1");
+
+    OverlayMetrics metrics;
+    metrics.width = 2560;
+    metrics.height = 1440;
+    metrics.rx_fps = 60.0;
+    metrics.dec_fps = 59.8;
+    metrics.rtt_ms = 3;
+    metrics.bitrate_mbps = 22.5;
+    metrics.codec_label = "HEVC";
+    metrics.hardware_decode = true;
+    const auto lines = format_stats_overlay_lines(metrics);
+    CHECK(lines.size() == 4);
+    CHECK(lines[0] == "VIDEO  2560x1440  60.0 / 59.8 FPS");
+    CHECK(lines[1] == "CODEC  HEVC (HW)");
+    CHECK(lines[2] == "NET    RTT 3 MS  22.5 MBPS");
+  }
+
 }  // namespace
 
 /**
@@ -416,6 +454,7 @@ int main() {
   test_input_mapping_and_layout();
   test_player_app_headless_ipc();
   test_video_decoder_setup();
+  test_stats_overlay();
 
   if (g_failures == 0) {
     std::cout << "All sidelantern-player unit tests passed.\n";

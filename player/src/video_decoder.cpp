@@ -282,6 +282,7 @@ namespace sidelantern::player {
     }
 
     received_frames_.fetch_add(1);
+    received_bytes_.fetch_add(static_cast<uint64_t>(decode_unit->fullLength));
 
     const size_t full_len = static_cast<size_t>(decode_unit->fullLength);
     packet_buffer_.resize(full_len + AV_INPUT_BUFFER_PADDING_SIZE);
@@ -405,6 +406,10 @@ namespace sidelantern::player {
   void VideoDecoder::take_frame_counters(uint64_t &received_out, uint64_t &decoded_out) {
     received_out = received_frames_.exchange(0);
     decoded_out = decoded_frames_.exchange(0);
+  }
+
+  uint64_t VideoDecoder::take_received_bytes() {
+    return received_bytes_.exchange(0);
   }
 
   int VideoDecoder::active_width() const {

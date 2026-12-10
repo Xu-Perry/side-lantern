@@ -22,7 +22,8 @@ function createPlayerController({
     message: '',
     error: null,
     stats: null,
-    captureSystemKeys: false
+    captureSystemKeys: false,
+    showStatsOverlay: false
   };
 
   let child = null;
@@ -203,6 +204,7 @@ function createPlayerController({
       });
 
       const captureSystemKeys = Boolean(options.captureSystemKeys);
+      const showStatsOverlay = Boolean(options.showStatsOverlay);
       update({
         phase: 'connecting',
         hostId: options.hostId ?? null,
@@ -211,7 +213,8 @@ function createPlayerController({
         message: '',
         error: null,
         stats: null,
-        captureSystemKeys
+        captureSystemKeys,
+        showStatsOverlay
       });
 
       const startCommand = {
@@ -232,6 +235,7 @@ function createPlayerController({
         riKeyId: Number(options.riKeyId || 0),
         packetSize: Number(options.packetSize || 1024),
         captureSystemKeys,
+        showStatsOverlay,
         mouseMode: options.mouseMode === 'absolute' ? 'absolute' : 'relative',
         fullscreen: Boolean(options.fullscreen),
         title: options.title || options.hostName || 'SideLantern'
@@ -245,6 +249,15 @@ function createPlayerController({
       update({ captureSystemKeys: next });
       if (child) {
         sendCommand({ type: 'set_capture_keys', enabled: next });
+      }
+      return { ...state };
+    }),
+
+    setStatsOverlay: (enabled) => schedule(async () => {
+      const next = Boolean(enabled);
+      update({ showStatsOverlay: next });
+      if (child) {
+        sendCommand({ type: 'set_stats_overlay', enabled: next });
       }
       return { ...state };
     }),
