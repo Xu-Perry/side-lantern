@@ -409,10 +409,12 @@ namespace {
     IpcCommand cmd;
     std::string code;
     std::string msg;
-    CHECK(parse_ipc_command(R"({"type":"set_stats_overlay","enabled":true})", cmd, code, msg));
+    std::string raw_ok = R"({"type":"set_stats_overlay","enabled":true})";
+    CHECK(parse_ipc_command(raw_ok, cmd, code, msg));
     CHECK(cmd.type == IpcCommandType::SetStatsOverlay);
     CHECK(cmd.stats_overlay_enabled);
-    CHECK(!parse_ipc_command(R"({"type":"set_stats_overlay","enabled":"yes"})", cmd, code, msg));
+    std::string raw_bad = R"({"type":"set_stats_overlay","enabled":"yes"})";
+    CHECK(!parse_ipc_command(raw_bad, cmd, code, msg));
 
     CHECK(
       detect_local_hotkey(SDL_SCANCODE_S, static_cast<uint16_t>(KMOD_LCTRL | KMOD_LALT | KMOD_LSHIFT)) ==
