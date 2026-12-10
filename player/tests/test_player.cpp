@@ -1,0 +1,418 @@
+/**
+ * @file player/tests/test_player.cpp
+ * @brief Unit tests for sidelantern-player IPC, stream config, input mapping, and lifecycle.
+ */
+#include "input_map.h"
+#include "ipc.h"
+#include "player_app.h"
+#include "stream_config.h"
+#include "video_decoder.h"
+
+#include <array>
+#include <cstring>
+#include <iostream>
+#include <nlohmann/json.hpp>
+#include <sstream>
+#include <string>
+#include <vector>
+
+namespace {
+
+  using namespace sidelantern::player;
+
+  int g_failures = 0;
+
+  /**
+   * @brief Record a failed assertion with source line and diagnostic message.
+   *
+   * @param expr Stringified failing expression.
+   * @param line Source line number.
+   */
+  void fail_check(const char *expr, int line) {
+    std::cerr << "FAIL [line " << line << "]: " << expr << '\n';
+    ++g_failures;
+  }
+
+#define CHECK(expr) \
+  do { \
+    if (!(expr)) { \
+      fail_check(#expr, __LINE__); \
+    } \
+  } while (false)
+
+  /**
+   * @brief Verify hexadecimal 16-byte key decoding and error rejection.
+   */
+  void test_decode_hex_key_16() {
+    std::array<uint8_t, 16> out {};
+    std::string err;
+
+    CHECK(decode_hex_key_16("00112233445566778899AABBCCDDEEFF", out, err));
+    const std::array<uint8_t, 16> expected {
+      0x00,
+      0x11,
+      0x22,
+      0x33,
+      0x44,
+      0x55,
+      0x66,
+      0x77,
+      0x88,
+      0x99,
+      0xAA,
+      0xBB,
+      0xCC,
+      0xDD,
+      0xEE,
+      0xFF,
+    };
+    CHECK(out == expected);
+
+    CHECK(decode_hex_key_16("deadbeef0123456789abcdefCAFEBABE", out, err));
+    CHECK(out[0] == 0xDE && out[1] == 0xAD && out[14] == 0xBA && out[15] == 0xBE);
+
+    CHECK(!decode_hex_key_16("", out, err));
+    CHECK(!err.empty());
+    CHECK(!decode_hex_key_16("00112233", out, err));
+    CHECK(!decode_hex_key_16("00112233445566778899AABBCCDDEEFF00", out, err));
+    CHECK(!decode_hex_key_16("00112233445566778899AABBCCDDEEFG", out, err));
+  }
+
+  /**
+   * @brief Verify NDJSON command parsing, defaults, validation, and secret line cleansing.
+   */
+  void test_parse_ipc_commands() {
+    IpcCommand cmd;
+    std::string code;
+    std::string msg;
+
+    std::string start_line = R"({
+      "type": "start",
+      "hostAddress": "127.0.0.1",
+      "httpPort": 51001,
+      "httpsPort": 51002,
+      "rtspSessionUrl": "rtsp://127.0.0.1:51003",
+      "appVersion": "7.1.431.-1",
+      "gfeVersion": "3.23.0.74",
+      "serverCodecModeSupport": 257,
+      "width": 2560,
+      "height": 1440,
+      "fps": 120,
+      "bitrateKbps": 45000,
+      "codec": "HEVC",
+      "riKeyHex": "0123456789ABCDEF0123456789ABCDEF",
+      "riKeyId": 305419896,
+      "packetSize": 1392,
+      "captureSystemKeys": true,
+      "fullscreen": true,
+      "title": "Studio PC · Desktop"
+    })";
+
+    CHECK(parse_ipc_command(start_line, cmd, code, msg));
+    // Raw line containing riKeyHex must be cleansed.
+    CHECK(start_line.empty());
+    CHECK(cmd.type == IpcCommandType::Start);
+    CHECK(cmd.start.host_address == "127.0.0.1");
+    CHECK(cmd.start.http_port == 51001);
+    CHECK(cmd.start.https_port == 51002);
+    CHECK(cmd.start.rtsp_session_url == "rtsp://127.0.0.1:51003");
+    CHECK(cmd.start.server_codec_mode_support == 257);
+    CHECK(cmd.start.width == 2560);
+    CHECK(cmd.start.height == 1440);
+    CHECK(cmd.start.fps == 120);
+    CHECK(cmd.start.bitrate_kbps == 45000);
+    CHECK(cmd.start.codec == "hevc");
+    CHECK(cmd.start.ri_key[0] == 0x01 && cmd.start.ri_key[7] == 0xEF && cmd.start.ri_key[15] == 0xEF);
+    CHECK(cmd.start.ri_key_id == 0x12345678U);
+    CHECK(cmd.start.packet_size == 1392);
+    CHECK(cmd.start.capture_system_keys);
+    CHECK(cmd.start.fullscreen);
+    CHECK(cmd.start.title == "Studio PC · Desktop");
+
+    // Minimal valid start command checks defaults.
+    std::string minimal_start =
+      R"({"type":"start","hostAddress":"192.168.1.5","rtspSessionUrl":"rtsp://192.168.1.5:48010","riKeyHex":"00000000000000000000000000000000"})";
+    CHECK(parse_ipc_command(minimal_start, cmd, code, msg));
+    CHECK(cmd.start.width == 1920);
+    CHECK(cmd.start.height == 1080);
+    CHECK(cmd.start.fps == 60);
+    CHECK(cmd.start.bitrate_kbps == 20000);
+    CHECK(cmd.start.codec == "auto");
+    CHECK(cmd.start.packet_size == 1024);
+    CHECK(!cmd.start.capture_system_keys);
+    CHECK(!cmd.start.fullscreen);
+
+    // set_capture_keys
+    std::string cap_on = R"({"type":"set_capture_keys","enabled":true})";
+    CHECK(parse_ipc_command(cap_on, cmd, code, msg));
+    CHECK(cmd.type == IpcCommandType::SetCaptureKeys);
+    CHECK(cmd.capture_keys_enabled);
+
+    std::string cap_bad = R"({"type":"set_capture_keys","enabled":"yes"})";
+    CHECK(!parse_ipc_command(cap_bad, cmd, code, msg));
+    CHECK(code == "INVALID_COMMAND");
+
+    // stop
+    std::string stop_line = R"({"type":"stop"})";
+    CHECK(parse_ipc_command(stop_line, cmd, code, msg));
+    CHECK(cmd.type == IpcCommandType::Stop);
+
+    // Error cases
+    std::string bad_json = "{not json";
+    CHECK(!parse_ipc_command(bad_json, cmd, code, msg));
+    CHECK(code == "INVALID_JSON");
+
+    std::string unknown_type = R"({"type":"ping"})";
+    CHECK(!parse_ipc_command(unknown_type, cmd, code, msg));
+    CHECK(code == "UNKNOWN_COMMAND");
+
+    std::string bad_key =
+      R"({"type":"start","hostAddress":"127.0.0.1","rtspSessionUrl":"rtsp://127.0.0.1:48010","riKeyHex":"short"})";
+    CHECK(!parse_ipc_command(bad_key, cmd, code, msg));
+    CHECK(code == "INVALID_RI_KEY");
+
+    std::string bad_codec =
+      R"({"type":"start","hostAddress":"127.0.0.1","rtspSessionUrl":"rtsp://127.0.0.1:48010","riKeyHex":"00112233445566778899AABBCCDDEEFF","codec":"vp9"})";
+    CHECK(!parse_ipc_command(bad_codec, cmd, code, msg));
+    CHECK(code == "INVALID_CODEC");
+
+    std::string bad_dims =
+      R"({"type":"start","hostAddress":"127.0.0.1","rtspSessionUrl":"rtsp://127.0.0.1:48010","riKeyHex":"00112233445566778899AABBCCDDEEFF","width":0})";
+    CHECK(!parse_ipc_command(bad_dims, cmd, code, msg));
+    CHECK(code == "INVALID_START_PARAMS");
+  }
+
+  /**
+   * @brief Verify NDJSON event serialization and IpcEmitter formatting.
+   */
+  void test_event_serialization() {
+    auto state_json = nlohmann::json::parse(serialize_state_event("streaming", "Streaming"));
+    CHECK(state_json["type"] == "state");
+    CHECK(state_json["phase"] == "streaming");
+    CHECK(state_json["message"] == "Streaming");
+
+    auto err_json = nlohmann::json::parse(serialize_error_event("STAGE_FAILED", "RTSP handshake failed"));
+    CHECK(err_json["type"] == "error");
+    CHECK(err_json["code"] == "STAGE_FAILED");
+    CHECK(err_json["message"] == "RTSP handshake failed");
+
+    PlayerStats stats {59.94, 59.86, 12, 1920, 1080};
+    auto stats_json = nlohmann::json::parse(serialize_stats_event(stats));
+    CHECK(stats_json["type"] == "stats");
+    CHECK(stats_json["fps"] == 59.9);
+    CHECK(stats_json["decodedFps"] == 59.9);
+    CHECK(stats_json["rttMs"] == 12);
+    CHECK(stats_json["width"] == 1920);
+    CHECK(stats_json["height"] == 1080);
+
+    std::ostringstream oss;
+    IpcEmitter emitter(oss);
+    emitter.emit_state("connecting", "Connecting");
+    emitter.emit_error("TEST_ERR", "Boom");
+    emitter.emit_stats(stats);
+
+    std::istringstream iss(oss.str());
+    std::vector<std::string> lines;
+    std::string line;
+    while (std::getline(iss, line)) {
+      lines.push_back(line);
+    }
+    CHECK(lines.size() == 3);
+    CHECK(nlohmann::json::parse(lines[0])["type"] == "state");
+    CHECK(nlohmann::json::parse(lines[1])["type"] == "error");
+    CHECK(nlohmann::json::parse(lines[2])["type"] == "stats");
+  }
+
+  /**
+   * @brief Verify codec selection and moonlight-common-c stream/server config builders.
+   */
+  void test_stream_configuration() {
+    CHECK(select_supported_video_formats("h264", SCM_HEVC | SCM_H264) == VIDEO_FORMAT_H264);
+    CHECK(select_supported_video_formats("hevc", SCM_H264) == VIDEO_FORMAT_H265);
+    CHECK(select_supported_video_formats("h265", 0) == VIDEO_FORMAT_H265);
+    CHECK(select_supported_video_formats("av1", SCM_AV1_MAIN8) == VIDEO_FORMAT_AV1_MAIN8);
+    CHECK(select_supported_video_formats("auto", SCM_H264 | SCM_HEVC) == (VIDEO_FORMAT_H265 | VIDEO_FORMAT_H264));
+    CHECK(select_supported_video_formats("auto", SCM_H264) == VIDEO_FORMAT_H264);
+    CHECK(select_supported_video_formats("auto", 0) == VIDEO_FORMAT_H264);
+
+    StartCommand cmd;
+    cmd.host_address = "100.64.0.42";
+    cmd.rtsp_session_url = "rtsp://127.0.0.1:52010";
+    cmd.app_version = "7.1.431.-1";
+    cmd.gfe_version = "3.23.0.74";
+    cmd.server_codec_mode_support = SCM_H264 | SCM_HEVC;
+    cmd.width = 1920;
+    cmd.height = 1080;
+    cmd.fps = 60;
+    cmd.bitrate_kbps = 25000;
+    cmd.codec = "auto";
+    cmd.packet_size = 1024;
+    cmd.ri_key = {0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80, 0x90, 0xA0, 0xB0, 0xC0, 0xD0, 0xE0, 0xF0, 0x01};
+    cmd.ri_key_id = 0x12345678U;
+
+    STREAM_CONFIGURATION sc {};
+    populate_stream_configuration(cmd, sc);
+    CHECK(sc.width == 1920);
+    CHECK(sc.height == 1080);
+    CHECK(sc.fps == 60);
+    CHECK(sc.bitrate == 25000);
+    CHECK(sc.packetSize == 1024);
+    CHECK(sc.audioConfiguration == AUDIO_CONFIGURATION_STEREO);
+    CHECK(sc.supportedVideoFormats == (VIDEO_FORMAT_H265 | VIDEO_FORMAT_H264));
+    CHECK(sc.clientRefreshRateX100 == 6000);
+    CHECK(sc.encryptionFlags == ENCFLG_ALL);
+    CHECK(std::memcmp(sc.remoteInputAesKey, cmd.ri_key.data(), 16) == 0);
+    CHECK(static_cast<uint8_t>(sc.remoteInputAesIv[0]) == 0x12);
+    CHECK(static_cast<uint8_t>(sc.remoteInputAesIv[1]) == 0x34);
+    CHECK(static_cast<uint8_t>(sc.remoteInputAesIv[2]) == 0x56);
+    CHECK(static_cast<uint8_t>(sc.remoteInputAesIv[3]) == 0x78);
+    for (int i = 4; i < 16; ++i) {
+      CHECK(sc.remoteInputAesIv[i] == 0);
+    }
+
+    SERVER_INFORMATION si {};
+    populate_server_information(cmd, si);
+    CHECK(std::string(si.address) == "100.64.0.42");
+    CHECK(std::string(si.rtspSessionUrl) == "rtsp://127.0.0.1:52010");
+    CHECK(std::string(si.serverInfoAppVersion) == "7.1.431.-1");
+    CHECK(std::string(si.serverInfoGfeVersion) == "3.23.0.74");
+    CHECK(si.serverCodecModeSupport == (SCM_H264 | SCM_HEVC));
+  }
+
+  /**
+   * @brief Verify SDL scancode -> Windows VK mapping, modifiers, hotkeys, mouse/gamepad maps, and aspect math.
+   */
+  void test_input_mapping_and_layout() {
+    auto a = sdl_scancode_to_vk(SDL_SCANCODE_A);
+    CHECK(a.vk == 0x41 && !a.extended);
+    auto z = sdl_scancode_to_vk(SDL_SCANCODE_Z);
+    CHECK(z.vk == 0x5A && !z.extended);
+    auto d0 = sdl_scancode_to_vk(SDL_SCANCODE_0);
+    CHECK(d0.vk == 0x30 && !d0.extended);
+    auto d9 = sdl_scancode_to_vk(SDL_SCANCODE_9);
+    CHECK(d9.vk == 0x39 && !d9.extended);
+    auto f1 = sdl_scancode_to_vk(SDL_SCANCODE_F1);
+    CHECK(f1.vk == 0x70 && !f1.extended);
+    auto f12 = sdl_scancode_to_vk(SDL_SCANCODE_F12);
+    CHECK(f12.vk == 0x7B && !f12.extended);
+    auto ret = sdl_scancode_to_vk(SDL_SCANCODE_RETURN);
+    CHECK(ret.vk == 0x0D && !ret.extended);
+    auto kp_ret = sdl_scancode_to_vk(SDL_SCANCODE_KP_ENTER);
+    CHECK(kp_ret.vk == 0x0D && kp_ret.extended);
+    auto left = sdl_scancode_to_vk(SDL_SCANCODE_LEFT);
+    CHECK(left.vk == 0x25 && left.extended);
+    auto rctrl = sdl_scancode_to_vk(SDL_SCANCODE_RCTRL);
+    CHECK(rctrl.vk == 0xA3 && rctrl.extended);
+    auto lshift = sdl_scancode_to_vk(SDL_SCANCODE_LSHIFT);
+    CHECK(lshift.vk == 0xA0 && !lshift.extended);
+    auto unk = sdl_scancode_to_vk(SDL_SCANCODE_UNKNOWN);
+    CHECK(unk.vk == 0 && !unk.extended);
+
+    const char mods = sdl_keymod_to_li_modifiers(KMOD_LCTRL | KMOD_RSHIFT | KMOD_LALT | KMOD_LGUI, true);
+    CHECK(mods == (MODIFIER_CTRL | MODIFIER_SHIFT | MODIFIER_ALT | MODIFIER_META | MODIFIER_EXTENDED));
+
+    const uint16_t chord = KMOD_LCTRL | KMOD_LALT | KMOD_LSHIFT;
+    CHECK(detect_local_hotkey(SDL_SCANCODE_Q, chord) == LocalHotkey::Quit);
+    CHECK(detect_local_hotkey(SDL_SCANCODE_Z, chord) == LocalHotkey::ToggleGrab);
+    CHECK(detect_local_hotkey(SDL_SCANCODE_F, chord) == LocalHotkey::ToggleFullscreen);
+    CHECK(detect_local_hotkey(SDL_SCANCODE_Q, KMOD_LCTRL | KMOD_LSHIFT) == LocalHotkey::None);
+    CHECK(detect_local_hotkey(SDL_SCANCODE_A, chord) == LocalHotkey::None);
+
+    CHECK(sdl_mouse_button_to_li(SDL_BUTTON_LEFT) == BUTTON_LEFT);
+    CHECK(sdl_mouse_button_to_li(SDL_BUTTON_RIGHT) == BUTTON_RIGHT);
+    CHECK(sdl_mouse_button_to_li(SDL_BUTTON_MIDDLE) == BUTTON_MIDDLE);
+    CHECK(sdl_mouse_button_to_li(SDL_BUTTON_X1) == BUTTON_X1);
+    CHECK(sdl_mouse_button_to_li(SDL_BUTTON_X2) == BUTTON_X2);
+    CHECK(sdl_mouse_button_to_li(99) == 0);
+
+    CHECK(sdl_controller_button_to_li_flag(SDL_CONTROLLER_BUTTON_A) == A_FLAG);
+    CHECK(sdl_controller_button_to_li_flag(SDL_CONTROLLER_BUTTON_START) == PLAY_FLAG);
+    CHECK(sdl_controller_button_to_li_flag(SDL_CONTROLLER_BUTTON_DPAD_UP) == UP_FLAG);
+    CHECK(sdl_controller_button_to_li_flag(SDL_CONTROLLER_BUTTON_GUIDE) == SPECIAL_FLAG);
+
+    // Aspect-ratio-preserving dst rect tests
+    auto fit = compute_video_dst_rect(1920, 1080, 1920, 1080);
+    CHECK(fit.x == 0 && fit.y == 0 && fit.w == 1920 && fit.h == 1080);
+
+    auto letterbox = compute_video_dst_rect(1920, 1200, 1920, 1080);
+    CHECK(letterbox.x == 0 && letterbox.y == 60 && letterbox.w == 1920 && letterbox.h == 1080);
+
+    auto pillarbox = compute_video_dst_rect(2560, 1080, 1920, 1080);
+    CHECK(pillarbox.x == 320 && pillarbox.y == 0 && pillarbox.w == 1920 && pillarbox.h == 1080);
+  }
+
+  /**
+   * @brief Verify headless PlayerApp IPC handling for invalid commands and clean stop/EOF exit.
+   */
+  void test_player_app_headless_ipc() {
+    {
+      std::istringstream in("{bad-json}\n{\"type\":\"set_capture_keys\",\"enabled\":true}\n{\"type\":\"stop\"}\n");
+      std::ostringstream out;
+      PlayerApp app(in, out);
+      CHECK(app.run() == 0);
+
+      std::istringstream lines(out.str());
+      std::string line1;
+      std::string line2;
+      CHECK(static_cast<bool>(std::getline(lines, line1)));
+      CHECK(static_cast<bool>(std::getline(lines, line2)));
+      auto ev1 = nlohmann::json::parse(line1);
+      auto ev2 = nlohmann::json::parse(line2);
+      CHECK(ev1["type"] == "error" && ev1["code"] == "INVALID_JSON");
+      CHECK(ev2["type"] == "state" && ev2["phase"] == "stopped");
+    }
+
+    {
+      std::istringstream in("");
+      std::ostringstream out;
+      PlayerApp app(in, out);
+      CHECK(app.run() == 0);
+      auto ev = nlohmann::json::parse(out.str());
+      CHECK(ev["type"] == "state" && ev["phase"] == "stopped");
+    }
+  }
+
+  /**
+   * @brief Verify FFmpeg decoder initialization for H.264, HEVC, AV1, and invalid format handling.
+   */
+  void test_video_decoder_setup() {
+    VideoDecoder decoder;
+    CHECK(decoder.setup(0, 1920, 1080, 60) != 0);
+
+    CHECK(decoder.setup(VIDEO_FORMAT_H264, 1920, 1080, 60) == 0);
+    CHECK(decoder.active_width() == 1920);
+    CHECK(decoder.active_height() == 1080);
+    decoder.cleanup();
+
+    CHECK(decoder.setup(VIDEO_FORMAT_H265, 2560, 1440, 60) == 0);
+    CHECK(decoder.active_width() == 2560);
+    CHECK(decoder.active_height() == 1440);
+    decoder.cleanup();
+
+    CHECK(decoder.setup(VIDEO_FORMAT_AV1_MAIN8, 1920, 1080, 60) == 0);
+    decoder.cleanup();
+  }
+
+}  // namespace
+
+/**
+ * @brief Run all sidelantern-player C++ unit tests.
+ *
+ * @return `0` if every test passes, `1` otherwise.
+ */
+int main() {
+  test_decode_hex_key_16();
+  test_parse_ipc_commands();
+  test_event_serialization();
+  test_stream_configuration();
+  test_input_mapping_and_layout();
+  test_player_app_headless_ipc();
+  test_video_decoder_setup();
+
+  if (g_failures == 0) {
+    std::cout << "All sidelantern-player unit tests passed.\n";
+    return 0;
+  }
+  std::cerr << g_failures << " sidelantern-player unit test assertion(s) failed.\n";
+  return 1;
+}

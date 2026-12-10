@@ -1,0 +1,422 @@
+/**
+ * @file player/src/video_decoder.cpp
+ * @brief FFmpeg video decoder with VideoToolbox/D3D11VA hardware acceleration and software fallback.
+ */
+#include "video_decoder.h"
+
+#include <algorithm>
+#include <cstring>
+#include <thread>
+
+namespace sidelantern::player {
+
+  namespace {
+
+    /**
+     * @brief Map a Moonlight `VIDEO_FORMAT_*` constant to an FFmpeg `AVCodecID`.
+     *
+     * @param video_format Negotiated Moonlight video format.
+     * @return Matching FFmpeg codec ID, or `AV_CODEC_ID_NONE` if unsupported.
+     */
+    AVCodecID moonlight_format_to_avcodec(int video_format) {
+      if ((video_format & VIDEO_FORMAT_MASK_H264) != 0) {
+        return AV_CODEC_ID_H264;
+      }
+      if ((video_format & VIDEO_FORMAT_MASK_H265) != 0) {
+        return AV_CODEC_ID_HEVC;
+      }
+      if ((video_format & VIDEO_FORMAT_MASK_AV1) != 0) {
+        return AV_CODEC_ID_AV1;
+      }
+      return AV_CODEC_ID_NONE;
+    }
+
+    /**
+     * @brief Return the preferred FFmpeg hardware acceleration backend for this OS.
+     *
+     * @return Platform `AVHWDeviceType` (`VIDEOTOOLBOX`, `D3D11VA`, or `NONE`).
+     */
+    AVHWDeviceType preferred_hw_device_type() {
+#if defined(__APPLE__)
+      return AV_HWDEVICE_TYPE_VIDEOTOOLBOX;
+#elif defined(_WIN32)
+      return AV_HWDEVICE_TYPE_D3D11VA;
+#else
+      return AV_HWDEVICE_TYPE_NONE;
+#endif
+    }
+
+    /**
+     * @brief Copy a 2D pixel plane line-by-line into a tightly packed vector.
+     *
+     * @param src Source plane pointer.
+     * @param src_stride Source row stride in bytes.
+     * @param row_bytes Active bytes per row.
+     * @param rows Number of rows to copy.
+     * @param dst Destination contiguous byte vector.
+     */
+    void copy_plane_packed(
+      const uint8_t *src,
+      int src_stride,
+      int row_bytes,
+      int rows,
+      std::vector<uint8_t> &dst
+    ) {
+      dst.resize(static_cast<size_t>(row_bytes) * static_cast<size_t>(rows));
+      for (int y = 0; y < rows; ++y) {
+        std::memcpy(
+          dst.data() + static_cast<size_t>(y) * static_cast<size_t>(row_bytes),
+          src + static_cast<ptrdiff_t>(y) * static_cast<ptrdiff_t>(src_stride),
+          static_cast<size_t>(row_bytes)
+        );
+      }
+    }
+
+  }  // namespace
+
+  VideoDecoder::VideoDecoder() = default;
+
+  VideoDecoder::~VideoDecoder() {
+    cleanup();
+  }
+
+  void VideoDecoder::set_frame_ready_callback(std::function<void()> callback) {
+    std::lock_guard<std::mutex> lock(frame_mutex_);
+    on_frame_ready_ = std::move(callback);
+  }
+
+  AVPixelFormat VideoDecoder::select_hw_pixel_format(AVCodecContext *ctx, const AVPixelFormat *pix_fmts) {
+    const auto *self = static_cast<const VideoDecoder *>(ctx->opaque);
+    for (const AVPixelFormat *p = pix_fmts; p != nullptr && *p != AV_PIX_FMT_NONE; ++p) {
+      if (self != nullptr && *p == self->hw_pix_fmt_) {
+        return *p;
+      }
+    }
+    // Fall back to the first software format offered by FFmpeg.
+    for (const AVPixelFormat *p = pix_fmts; p != nullptr && *p != AV_PIX_FMT_NONE; ++p) {
+      if (*p == AV_PIX_FMT_NV12 || *p == AV_PIX_FMT_YUV420P) {
+        return *p;
+      }
+    }
+    return pix_fmts != nullptr ? pix_fmts[0] : AV_PIX_FMT_NONE;
+  }
+
+  bool VideoDecoder::open_decoder(AVCodecID codec_id, bool allow_hw) {
+    release_ffmpeg();
+
+    const AVCodec *codec = avcodec_find_decoder(codec_id);
+    if (codec == nullptr) {
+      return false;
+    }
+
+    codec_ctx_ = avcodec_alloc_context3(codec);
+    if (codec_ctx_ == nullptr) {
+      release_ffmpeg();
+      return false;
+    }
+
+    codec_ctx_->flags |= AV_CODEC_FLAG_LOW_DELAY;
+    codec_ctx_->flags2 |= AV_CODEC_FLAG2_FAST;
+    codec_ctx_->opaque = this;
+
+    hw_active_ = false;
+    hw_pix_fmt_ = AV_PIX_FMT_NONE;
+    has_decoded_hw_frame_ = false;
+
+    const AVHWDeviceType hw_type = allow_hw ? preferred_hw_device_type() : AV_HWDEVICE_TYPE_NONE;
+    if (hw_type != AV_HWDEVICE_TYPE_NONE) {
+      for (int i = 0;; ++i) {
+        const AVCodecHWConfig *config = avcodec_get_hw_config(codec, i);
+        if (config == nullptr) {
+          break;
+        }
+        if ((config->methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX) != 0 && config->device_type == hw_type) {
+          if (av_hwdevice_ctx_create(&hw_device_ctx_, hw_type, nullptr, nullptr, 0) == 0) {
+            hw_pix_fmt_ = config->pix_fmt;
+            codec_ctx_->hw_device_ctx = av_buffer_ref(hw_device_ctx_);
+            codec_ctx_->get_format = &VideoDecoder::select_hw_pixel_format;
+            hw_active_ = true;
+          }
+          break;
+        }
+      }
+    }
+
+    if (!hw_active_) {
+      const unsigned int cores = std::thread::hardware_concurrency();
+      codec_ctx_->thread_type = FF_THREAD_SLICE;
+      codec_ctx_->thread_count = static_cast<int>(std::clamp(cores == 0 ? 4U : cores, 1U, 4U));
+    } else {
+      codec_ctx_->thread_count = 1;
+    }
+
+    if (avcodec_open2(codec_ctx_, codec, nullptr) < 0) {
+      release_ffmpeg();
+      if (allow_hw) {
+        return open_decoder(codec_id, false);
+      }
+      return false;
+    }
+
+    packet_ = av_packet_alloc();
+    frame_ = av_frame_alloc();
+    sw_frame_ = av_frame_alloc();
+    converted_frame_ = av_frame_alloc();
+    if (packet_ == nullptr || frame_ == nullptr || sw_frame_ == nullptr || converted_frame_ == nullptr) {
+      release_ffmpeg();
+      return false;
+    }
+
+    codec_id_ = codec_id;
+    return true;
+  }
+
+  int VideoDecoder::setup(int video_format, int width, int height, int fps) {
+    std::lock_guard<std::mutex> lock(decode_mutex_);
+    const AVCodecID codec_id = moonlight_format_to_avcodec(video_format);
+    if (codec_id == AV_CODEC_ID_NONE) {
+      return -1;
+    }
+
+    active_width_.store(width);
+    active_height_.store(height);
+    received_frames_.store(0);
+    decoded_frames_.store(0);
+
+    if (!open_decoder(codec_id, true)) {
+      return -2;
+    }
+    return 0;
+  }
+
+  bool VideoDecoder::publish_software_frame(const AVFrame *src_frame) {
+    if (src_frame == nullptr || src_frame->width <= 0 || src_frame->height <= 0) {
+      return false;
+    }
+
+    const AVFrame *ready = src_frame;
+    if (src_frame->format != AV_PIX_FMT_NV12 && src_frame->format != AV_PIX_FMT_YUV420P) {
+      sws_ctx_ = sws_getCachedContext(
+        sws_ctx_,
+        src_frame->width,
+        src_frame->height,
+        static_cast<AVPixelFormat>(src_frame->format),
+        src_frame->width,
+        src_frame->height,
+        AV_PIX_FMT_NV12,
+        SWS_BILINEAR,
+        nullptr,
+        nullptr,
+        nullptr
+      );
+      if (sws_ctx_ == nullptr) {
+        return false;
+      }
+
+      if (converted_frame_->width != src_frame->width || converted_frame_->height != src_frame->height || converted_frame_->format != AV_PIX_FMT_NV12) {
+        av_frame_unref(converted_frame_);
+        converted_frame_->format = AV_PIX_FMT_NV12;
+        converted_frame_->width = src_frame->width;
+        converted_frame_->height = src_frame->height;
+        if (av_frame_get_buffer(converted_frame_, 32) < 0) {
+          return false;
+        }
+      }
+
+      sws_scale(
+        sws_ctx_,
+        src_frame->data,
+        src_frame->linesize,
+        0,
+        src_frame->height,
+        converted_frame_->data,
+        converted_frame_->linesize
+      );
+      ready = converted_frame_;
+    }
+
+    const int width = ready->width;
+    const int height = ready->height;
+    const int chroma_height = (height + 1) / 2;
+
+    std::function<void()> callback;
+    {
+      std::lock_guard<std::mutex> lock(frame_mutex_);
+      latest_frame_.width = width;
+      latest_frame_.height = height;
+      latest_frame_.y_pitch = width;
+
+      if (ready->format == AV_PIX_FMT_NV12) {
+        latest_frame_.format = FramePixelFormat::NV12;
+        latest_frame_.uv_pitch = width;
+        copy_plane_packed(ready->data[0], ready->linesize[0], width, height, latest_frame_.y_plane);
+        copy_plane_packed(ready->data[1], ready->linesize[1], width, chroma_height, latest_frame_.u_or_uv_plane);
+        latest_frame_.v_plane.clear();
+      } else {
+        const int chroma_width = (width + 1) / 2;
+        latest_frame_.format = FramePixelFormat::YUV420P;
+        latest_frame_.uv_pitch = chroma_width;
+        copy_plane_packed(ready->data[0], ready->linesize[0], width, height, latest_frame_.y_plane);
+        copy_plane_packed(ready->data[1], ready->linesize[1], chroma_width, chroma_height, latest_frame_.u_or_uv_plane);
+        copy_plane_packed(ready->data[2], ready->linesize[2], chroma_width, chroma_height, latest_frame_.v_plane);
+      }
+
+      latest_frame_.frame_index = next_frame_index_++;
+      has_new_frame_ = true;
+      callback = on_frame_ready_;
+    }
+
+    active_width_.store(width);
+    active_height_.store(height);
+    decoded_frames_.fetch_add(1);
+    if (callback) {
+      callback();
+    }
+    return true;
+  }
+
+  int VideoDecoder::submit_decode_unit(PDECODE_UNIT decode_unit) {
+    std::lock_guard<std::mutex> lock(decode_mutex_);
+    if (codec_ctx_ == nullptr || decode_unit == nullptr || decode_unit->fullLength <= 0) {
+      return DR_OK;
+    }
+
+    received_frames_.fetch_add(1);
+
+    const size_t full_len = static_cast<size_t>(decode_unit->fullLength);
+    packet_buffer_.resize(full_len + AV_INPUT_BUFFER_PADDING_SIZE);
+    size_t offset = 0;
+    for (PLENTRY entry = decode_unit->bufferList; entry != nullptr; entry = entry->next) {
+      if (entry->data == nullptr || entry->length <= 0) {
+        continue;
+      }
+      const size_t chunk = static_cast<size_t>(entry->length);
+      if (offset + chunk > full_len) {
+        return DR_NEED_IDR;
+      }
+      std::memcpy(packet_buffer_.data() + offset, entry->data, chunk);
+      offset += chunk;
+    }
+    std::memset(packet_buffer_.data() + offset, 0, AV_INPUT_BUFFER_PADDING_SIZE);
+
+    av_packet_unref(packet_);
+    packet_->data = packet_buffer_.data();
+    packet_->size = static_cast<int>(offset);
+    packet_->pts = static_cast<int64_t>(decode_unit->presentationTimeUs);
+    if (decode_unit->frameType == FRAME_TYPE_IDR) {
+      packet_->flags |= AV_PKT_FLAG_KEY;
+    }
+
+    const int send_err = avcodec_send_packet(codec_ctx_, packet_);
+    if (send_err < 0) {
+      if (hw_active_ && !has_decoded_hw_frame_) {
+        open_decoder(codec_id_, false);
+      }
+      return DR_NEED_IDR;
+    }
+
+    while (true) {
+      av_frame_unref(frame_);
+      const int recv_err = avcodec_receive_frame(codec_ctx_, frame_);
+      if (recv_err == AVERROR(EAGAIN) || recv_err == AVERROR_EOF) {
+        break;
+      }
+      if (recv_err < 0) {
+        if (hw_active_ && !has_decoded_hw_frame_) {
+          open_decoder(codec_id_, false);
+        }
+        return DR_NEED_IDR;
+      }
+
+      const AVFrame *software_frame = frame_;
+      if (hw_active_ && frame_->format == hw_pix_fmt_) {
+        av_frame_unref(sw_frame_);
+        sw_frame_->format = AV_PIX_FMT_NV12;
+        if (av_hwframe_transfer_data(sw_frame_, frame_, 0) < 0) {
+          av_frame_unref(sw_frame_);
+          sw_frame_->format = AV_PIX_FMT_NONE;
+          if (av_hwframe_transfer_data(sw_frame_, frame_, 0) < 0) {
+            if (!has_decoded_hw_frame_) {
+              open_decoder(codec_id_, false);
+            }
+            return DR_NEED_IDR;
+          }
+        }
+        has_decoded_hw_frame_ = true;
+        software_frame = sw_frame_;
+      }
+
+      publish_software_frame(software_frame);
+    }
+
+    return DR_OK;
+  }
+
+  void VideoDecoder::release_ffmpeg() {
+    if (sws_ctx_ != nullptr) {
+      sws_freeContext(sws_ctx_);
+      sws_ctx_ = nullptr;
+    }
+    if (converted_frame_ != nullptr) {
+      av_frame_free(&converted_frame_);
+    }
+    if (sw_frame_ != nullptr) {
+      av_frame_free(&sw_frame_);
+    }
+    if (frame_ != nullptr) {
+      av_frame_free(&frame_);
+    }
+    if (packet_ != nullptr) {
+      av_packet_free(&packet_);
+    }
+    if (codec_ctx_ != nullptr) {
+      avcodec_free_context(&codec_ctx_);
+    }
+    if (hw_device_ctx_ != nullptr) {
+      av_buffer_unref(&hw_device_ctx_);
+    }
+    hw_active_ = false;
+    hw_pix_fmt_ = AV_PIX_FMT_NONE;
+    has_decoded_hw_frame_ = false;
+  }
+
+  void VideoDecoder::cleanup() {
+    std::lock_guard<std::mutex> lock(decode_mutex_);
+    release_ffmpeg();
+    packet_buffer_.clear();
+    packet_buffer_.shrink_to_fit();
+    {
+      std::lock_guard<std::mutex> frame_lock(frame_mutex_);
+      has_new_frame_ = false;
+      latest_frame_ = DecodedFrame {};
+    }
+  }
+
+  bool VideoDecoder::consume_latest_frame(DecodedFrame &out) {
+    std::lock_guard<std::mutex> lock(frame_mutex_);
+    if (!has_new_frame_) {
+      return false;
+    }
+    std::swap(out, latest_frame_);
+    has_new_frame_ = false;
+    return true;
+  }
+
+  void VideoDecoder::take_frame_counters(uint64_t &received_out, uint64_t &decoded_out) {
+    received_out = received_frames_.exchange(0);
+    decoded_out = decoded_frames_.exchange(0);
+  }
+
+  int VideoDecoder::active_width() const {
+    return active_width_.load();
+  }
+
+  int VideoDecoder::active_height() const {
+    return active_height_.load();
+  }
+
+  bool VideoDecoder::using_hardware() const {
+    return hw_active_;
+  }
+
+}  // namespace sidelantern::player

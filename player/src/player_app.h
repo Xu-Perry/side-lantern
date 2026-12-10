@@ -1,0 +1,262 @@
+/**
+ * @file player/src/player_app.h
+ * @brief Main-thread SDL2 window/renderer/input loop and moonlight-common-c session manager.
+ */
+#pragma once
+
+#include "audio_player.h"
+#include "input_map.h"
+#include "ipc.h"
+#include "video_decoder.h"
+
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <Limelight.h>
+#include <memory>
+#include <mutex>
+#include <queue>
+#include <SDL.h>
+#include <string>
+#include <thread>
+
+namespace sidelantern::player {
+
+  /**
+   * @brief Compute an aspect-ratio-preserving letterbox/pillarbox destination rectangle.
+   *
+   * @param output_w Render target width in pixels.
+   * @param output_h Render target height in pixels.
+   * @param video_w Video frame width in pixels.
+   * @param video_h Video frame height in pixels.
+   * @return Centered destination `SDL_Rect`.
+   */
+  SDL_Rect compute_video_dst_rect(int output_w, int output_h, int video_w, int video_h);
+
+  /**
+   * @brief Coordinates stdin NDJSON IPC, moonlight-common-c streaming, and main-thread SDL2 UI.
+   */
+  class PlayerApp {
+  public:
+    /**
+     * @brief Construct the player application wired to the given input/output streams.
+     *
+     * @param input Stdin stream for NDJSON commands (defaults to `std::cin`).
+     * @param output Stdout stream for NDJSON events (defaults to `std::cout`).
+     */
+    explicit PlayerApp(std::istream &input = std::cin, std::ostream &output = std::cout);
+
+    /**
+     * @brief Destroy the player application and release any remaining resources.
+     */
+    ~PlayerApp();
+
+    PlayerApp(const PlayerApp &) = delete;
+    PlayerApp &operator=(const PlayerApp &) = delete;
+
+    /**
+     * @brief Run the `--ipc-stdio` session lifecycle on the calling (main) thread.
+     *
+     * @return Process exit code (`0` on clean exit, non-zero on fatal failure).
+     */
+    int run();
+
+  private:
+    /**
+     * @brief Shared synchronization state safely held by both `PlayerApp` and the stdin reader thread.
+     */
+    struct SharedIpcState {
+      std::mutex mutex;  ///< Guards `commands` and `stdin_eof`.
+      std::condition_variable cv;  ///< Signals newly queued commands or stdin EOF.
+      std::queue<IpcCommand> commands;  ///< Pending parsed IPC commands.
+      bool stdin_eof = false;  ///< `true` once stdin reaches EOF or error.
+      std::atomic<bool> stop_requested {false};  ///< Set when stop/quit has been requested.
+      std::atomic<uint32_t> sdl_wake_event {0};  ///< Registered SDL user event ID for waking main loop.
+      std::shared_ptr<IpcEmitter> emitter;  ///< Thread-safe stdout NDJSON emitter.
+    };
+
+    /**
+     * @brief Tracked state for one connected `SDL_GameController`.
+     */
+    struct GamepadSlot {
+      SDL_GameController *controller = nullptr;  ///< Opened SDL controller handle.
+      SDL_JoystickID instance_id = -1;  ///< SDL joystick instance ID.
+      int buttons = 0;  ///< Current Moonlight button bitmask.
+      uint8_t left_trigger = 0;  ///< Normalized left trigger `[0, 255]`.
+      uint8_t right_trigger = 0;  ///< Normalized right trigger `[0, 255]`.
+      int16_t lx = 0;  ///< Left stick X axis.
+      int16_t ly = 0;  ///< Left stick Y axis (up-positive for Moonlight).
+      int16_t rx = 0;  ///< Right stick X axis.
+      int16_t ry = 0;  ///< Right stick Y axis (up-positive for Moonlight).
+    };
+
+    /**
+     * @brief Wake the main-thread SDL event loop if SDL is active.
+     *
+     * @param shared Shared IPC state containing the registered SDL event type.
+     */
+    static void push_sdl_wake_event(const std::shared_ptr<SharedIpcState> &shared);
+
+    /**
+     * @brief Background reader loop parsing NDJSON commands from stdin.
+     *
+     * @param input Input stream to read lines from.
+     * @param shared Shared IPC state for queuing commands and emitting parse errors.
+     */
+    static void stdin_reader_loop(std::istream *input, std::shared_ptr<SharedIpcState> shared);
+
+    /**
+     * @brief Initialize SDL2 window, renderer, texture state, and attached gamepads on the main thread.
+     *
+     * @param cmd Start parameters controlling title, dimensions, fullscreen, and key grab.
+     * @param error_out Human-readable error message on failure.
+     * @return `true` on success, `false` otherwise.
+     */
+    bool init_sdl_session(const StartCommand &cmd, std::string &error_out);
+
+    /**
+     * @brief Tear down SDL2 window, renderer, texture, gamepads, and SDL subsystems on the main thread.
+     */
+    void shutdown_sdl_session();
+
+    /**
+     * @brief Start `LiStartConnection` on a background worker thread.
+     */
+    void start_connection_worker();
+
+    /**
+     * @brief Interrupt and cleanly stop the active `moonlight-common-c` session.
+     */
+    void stop_connection_worker();
+
+    /**
+     * @brief Process queued IPC commands from stdin while the SDL loop is active.
+     */
+    void drain_ipc_commands();
+
+    /**
+     * @brief Handle one SDL event on the main thread.
+     *
+     * @param event SDL event polled from the OS queue.
+     */
+    void handle_sdl_event(const SDL_Event &event);
+
+    /**
+     * @brief Apply keyboard grab and relative mouse mode based on current capture state.
+     */
+    void apply_input_grab();
+
+    /**
+     * @brief Toggle fullscreen desktop mode on the SDL window.
+     */
+    void toggle_fullscreen();
+
+    /**
+     * @brief Upload the latest decoded frame (if any) and present to the SDL renderer.
+     *
+     * @param force_redraw `true` to re-present the existing texture (e.g. after window resize).
+     */
+    void render_if_needed(bool force_redraw);
+
+    /**
+     * @brief Emit a `stats` NDJSON event once per second while streaming.
+     */
+    void maybe_emit_stats();
+
+    /**
+     * @brief Open a newly attached game controller and notify the host via Moonlight.
+     *
+     * @param device_index SDL joystick device index.
+     */
+    void add_gamepad(int device_index);
+
+    /**
+     * @brief Close a detached game controller and notify the host of removal.
+     *
+     * @param instance_id SDL joystick instance ID.
+     */
+    void remove_gamepad(SDL_JoystickID instance_id);
+
+    /**
+     * @brief Find the slot index for an attached controller instance ID.
+     *
+     * @param instance_id SDL joystick instance ID.
+     * @return Slot index in `[0, 15]`, or `-1` if not found.
+     */
+    int find_gamepad_slot(SDL_JoystickID instance_id) const;
+
+    /**
+     * @brief Compute the 16-bit active gamepad bitmask across all attached slots.
+     *
+     * @return Bitmask of connected controller slots.
+     */
+    uint16_t active_gamepad_mask() const;
+
+    /**
+     * @brief Transmit current state for the specified controller slot to the host.
+     *
+     * @param slot_index Slot index in `[0, 15]`.
+     */
+    void send_gamepad_state(int slot_index);
+
+    // moonlight-common-c static callback trampolines
+    static void cb_stage_starting(int stage);
+    static void cb_stage_complete(int stage);
+    static void cb_stage_failed(int stage, int error_code);
+    static void cb_connection_started();
+    static void cb_connection_terminated(int error_code);
+    static void cb_log_message(const char *format, ...);
+    static void cb_rumble(unsigned short controller_number, unsigned short low_freq, unsigned short high_freq);
+    static void cb_rumble_triggers(uint16_t controller_number, uint16_t left_trigger, uint16_t right_trigger);
+
+    static int cb_video_setup(int video_format, int width, int height, int redraw_rate, void *context, int dr_flags);
+    static void cb_video_start();
+    static void cb_video_stop();
+    static void cb_video_cleanup();
+    static int cb_video_submit(PDECODE_UNIT decode_unit);
+
+    static int cb_audio_init(int audio_config, const POPUS_MULTISTREAM_CONFIGURATION opus_config, void *context, int ar_flags);
+    static void cb_audio_start();
+    static void cb_audio_stop();
+    static void cb_audio_cleanup();
+    static void cb_audio_decode_and_play(char *sample_data, int sample_length);
+
+    std::istream &input_;  ///< Stdin reference for the reader thread.
+    std::shared_ptr<SharedIpcState> shared_;  ///< Shared IPC queue & emitter state.
+    std::thread stdin_thread_;  ///< Dedicated stdin NDJSON reader thread.
+    std::thread connection_thread_;  ///< Background `LiStartConnection` worker thread.
+
+    StartCommand active_start_;  ///< Active session parameters (kept alive for `SERVER_INFORMATION`).
+    VideoDecoder video_decoder_;  ///< FFmpeg video decoder.
+    AudioPlayer audio_player_;  ///< Opus + SDL2 audio player.
+
+    SDL_Window *window_ = nullptr;  ///< Main SDL2 presentation window.
+    SDL_Renderer *renderer_ = nullptr;  ///< Accelerated/vsync SDL2 renderer.
+    SDL_Texture *texture_ = nullptr;  ///< Streaming NV12/IYUV video texture.
+    int texture_width_ = 0;  ///< Current texture width in pixels.
+    int texture_height_ = 0;  ///< Current texture height in pixels.
+    FramePixelFormat texture_format_ = FramePixelFormat::None;  ///< Current texture pixel format.
+    DecodedFrame render_frame_;  ///< Main-thread reusable frame buffer.
+    bool sdl_initialized_ = false;  ///< `true` when `SDL_Init` succeeded.
+
+    bool capture_system_keys_ = false;  ///< Current `captureSystemKeys` setting.
+    bool mouse_captured_ = false;  ///< Current relative mouse capture toggle.
+    bool initial_grab_applied_ = false;  ///< Ensures auto-capture runs only once on stream start.
+    bool fullscreen_ = false;  ///< Current fullscreen desktop mode state.
+    bool running_ = false;  ///< Main-thread SDL event loop active flag.
+    bool exited_by_stdin_ = false;  ///< `true` when exit originated from stdin `stop` or EOF.
+
+    std::atomic<bool> connecting_ {false};  ///< `true` while `LiStartConnection` is in progress.
+    std::atomic<bool> streaming_ {false};  ///< `true` while connected and streaming media.
+    std::atomic<bool> connection_started_ {false};  ///< `true` if `LiStartConnection` succeeded.
+    std::atomic<bool> terminal_event_emitted_ {false};  ///< Prevents duplicate `stopped`/`error` events.
+    std::atomic<int> exit_code_ {0};  ///< Process return code.
+
+    std::chrono::steady_clock::time_point last_stats_time_;  ///< Timestamp of last emitted `stats` event.
+    mutable std::mutex gamepads_mutex_;  ///< Guards `gamepads_` against rumble callbacks.
+    std::array<GamepadSlot, 16> gamepads_ {};  ///< Connected SDL game controller slots.
+  };
+
+}  // namespace sidelantern::player

@@ -93,6 +93,14 @@ func (f *TCPForwarder) handleConn(src net.Conn) {
 }
 
 func relayTCP(ctx context.Context, src, dst net.Conn) {
+	relayTCPWithServerCopy(ctx, src, dst, nil)
+}
+
+func relayTCPWithServerCopy(
+	ctx context.Context,
+	src, dst net.Conn,
+	serverToClientCopy func(dst io.Writer, src io.Reader) (int64, error),
+) {
 	done := make(chan struct{}, 2)
 	stopWatch := make(chan struct{})
 	go func() {
@@ -109,13 +117,181 @@ func relayTCP(ctx context.Context, src, dst net.Conn) {
 		done <- struct{}{}
 	}()
 	go func() {
-		_, _ = io.Copy(src, dst)
+		if serverToClientCopy != nil {
+			_, _ = serverToClientCopy(src, dst)
+		} else {
+			_, _ = io.Copy(src, dst)
+		}
 		closeWrite(src)
 		done <- struct{}{}
 	}()
 	<-done
 	<-done
 	close(stopWatch)
+}
+
+const rtspServerPortPrefix = "server_port="
+
+func longestPrefixMatchSuffix(data []byte, prefix string) int {
+	maxLen := len(prefix) - 1
+	if len(data) < maxLen {
+		maxLen = len(data)
+	}
+	for n := maxLen; n > 0; n-- {
+		match := true
+		offset := len(data) - n
+		for i := 0; i < n; i++ {
+			if data[offset+i] != prefix[i] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return n
+		}
+	}
+	return 0
+}
+
+// copyWithRTSPServerPortRewrite copies an RTSP server->client byte stream from src to dst,
+// rewriting matching "server_port=<remotePort>" tokens to their local loopback proxy ports
+// safely across arbitrary TCP chunk boundaries.
+func copyWithRTSPServerPortRewrite(dst io.Writer, src io.Reader, portMap map[int]int) (int64, error) {
+	if len(portMap) == 0 {
+		return io.Copy(dst, src)
+	}
+
+	var written int64
+	writeOut := func(b []byte) error {
+		if len(b) == 0 {
+			return nil
+		}
+		n, err := dst.Write(b)
+		written += int64(n)
+		if err != nil {
+			return err
+		}
+		if n != len(b) {
+			return io.ErrShortWrite
+		}
+		return nil
+	}
+
+	prefixBytes := []byte(rtspServerPortPrefix)
+	buf := make([]byte, 32*1024)
+	var pending []byte
+
+	process := func(eof bool) error {
+		for len(pending) > 0 {
+			idx := indexBytes(pending, prefixBytes)
+			if idx < 0 {
+				keep := 0
+				if !eof {
+					keep = longestPrefixMatchSuffix(pending, rtspServerPortPrefix)
+				}
+				flushLen := len(pending) - keep
+				if err := writeOut(pending[:flushLen]); err != nil {
+					return err
+				}
+				if keep > 0 {
+					copy(pending[:keep], pending[flushLen:])
+					pending = pending[:keep]
+				} else {
+					pending = pending[:0]
+				}
+				return nil
+			}
+
+			if idx > 0 {
+				if err := writeOut(pending[:idx]); err != nil {
+					return err
+				}
+				pending = pending[idx:]
+			}
+
+			rest := pending[len(prefixBytes):]
+			d := 0
+			for d < len(rest) && rest[d] >= '0' && rest[d] <= '9' {
+				d++
+			}
+			// Wait for more bytes if the port digits may still be incomplete at chunk end.
+			if d == len(rest) && !eof && d <= 5 {
+				// Compact to avoid unbounded backing-array growth across chunks.
+				compacted := make([]byte, len(pending))
+				copy(compacted, pending)
+				pending = compacted
+				return nil
+			}
+
+			tokenLen := len(prefixBytes) + d
+			rewritten := false
+			if d >= 1 && d <= 5 {
+				if remotePort, err := strconv.Atoi(string(rest[:d])); err == nil {
+					if localPort, ok := portMap[remotePort]; ok {
+						replacement := rtspServerPortPrefix + strconv.Itoa(localPort)
+						if err := writeOut([]byte(replacement)); err != nil {
+							return err
+						}
+						rewritten = true
+					}
+				}
+			}
+			if !rewritten {
+				if err := writeOut(pending[:tokenLen]); err != nil {
+					return err
+				}
+			}
+			pending = pending[tokenLen:]
+		}
+		return nil
+	}
+
+	for {
+		n, readErr := src.Read(buf)
+		if n > 0 {
+			pending = append(pending, buf[:n]...)
+			if err := process(false); err != nil {
+				return written, err
+			}
+		}
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) {
+				if err := process(true); err != nil {
+					return written, err
+				}
+				return written, nil
+			}
+			_ = process(true)
+			return written, readErr
+		}
+	}
+}
+
+func indexBytes(haystack, needle []byte) int {
+	if len(needle) == 0 {
+		return 0
+	}
+	if len(needle) > len(haystack) {
+		return -1
+	}
+	first := needle[0]
+	limit := len(haystack) - len(needle)
+	for i := 0; i <= limit; i++ {
+		if haystack[i] != first {
+			continue
+		}
+		match := true
+		for j := 1; j < len(needle); j++ {
+			if haystack[i+j] != needle[j] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return i
+		}
+	}
+	return -1
 }
 
 func closeWrite(conn net.Conn) {
@@ -452,29 +628,63 @@ func (p *PortProxy) Close() error {
 
 // OutboundTCPForwarder accepts loopback TCP connections on 127.0.0.1 and dials targetAddr via Dialer.
 type OutboundTCPForwarder struct {
-	listener   net.Listener
-	dialer     Dialer
-	network    string
-	targetAddr string
-	ctx        context.Context
-	cancel     context.CancelFunc
-	alive      atomic.Bool
-	wg         sync.WaitGroup
+	listener           net.Listener
+	dialer             Dialer
+	network            string
+	targetAddr         string
+	serverToClientCopy func(dst io.Writer, src io.Reader) (int64, error)
+	ctx                context.Context
+	cancel             context.CancelFunc
+	alive              atomic.Bool
+	wg                 sync.WaitGroup
 }
 
 // NewOutboundTCPForwarder starts accepting TCP connections on listener and forwarding to targetAddr.
 func NewOutboundTCPForwarder(parent context.Context, listener net.Listener, dialer Dialer, network, targetAddr string) *OutboundTCPForwarder {
+	return newOutboundTCPForwarder(parent, listener, dialer, network, targetAddr, nil)
+}
+
+// NewOutboundRTSPForwarder starts an outbound TCP forwarder that rewrites RTSP SETUP
+// server_port=<remotePort> responses to the bound local loopback UDP proxy ports.
+func NewOutboundRTSPForwarder(
+	parent context.Context,
+	listener net.Listener,
+	dialer Dialer,
+	network, targetAddr string,
+	rtspServerPortMap map[int]int,
+) *OutboundTCPForwarder {
+	portMapCopy := make(map[int]int, len(rtspServerPortMap))
+	for k, v := range rtspServerPortMap {
+		portMapCopy[k] = v
+	}
+	var copyFn func(dst io.Writer, src io.Reader) (int64, error)
+	if len(portMapCopy) > 0 {
+		copyFn = func(dst io.Writer, src io.Reader) (int64, error) {
+			return copyWithRTSPServerPortRewrite(dst, src, portMapCopy)
+		}
+	}
+	return newOutboundTCPForwarder(parent, listener, dialer, network, targetAddr, copyFn)
+}
+
+func newOutboundTCPForwarder(
+	parent context.Context,
+	listener net.Listener,
+	dialer Dialer,
+	network, targetAddr string,
+	serverToClientCopy func(dst io.Writer, src io.Reader) (int64, error),
+) *OutboundTCPForwarder {
 	if network == "" {
 		network = "tcp4"
 	}
 	ctx, cancel := context.WithCancel(parent)
 	f := &OutboundTCPForwarder{
-		listener:   listener,
-		dialer:     dialer,
-		network:    network,
-		targetAddr: targetAddr,
-		ctx:        ctx,
-		cancel:     cancel,
+		listener:           listener,
+		dialer:             dialer,
+		network:            network,
+		targetAddr:         targetAddr,
+		serverToClientCopy: serverToClientCopy,
+		ctx:                ctx,
+		cancel:             cancel,
 	}
 	f.alive.Store(true)
 	f.wg.Add(1)
@@ -529,7 +739,7 @@ func (f *OutboundTCPForwarder) handleConn(src net.Conn) {
 		_ = tcpConn.SetNoDelay(true)
 	}
 
-	relayTCP(f.ctx, src, dst)
+	relayTCPWithServerCopy(f.ctx, src, dst, f.serverToClientCopy)
 }
 
 // Close stops accepting connections and waits for active relays to exit.
@@ -840,19 +1050,8 @@ func (p *OutboundProxy) SelectTarget(ctx context.Context, dialer Dialer, targetI
 
 	p.closeLocked()
 
-	tcpPorts := make([]int, 0, len(spec.TCP))
-	for _, remotePort := range spec.TCP {
-		ln, err := net.Listen("tcp4", "127.0.0.1:0")
-		if err != nil {
-			p.closeLocked()
-			return LocalPorts{}, fmt.Errorf("listen loopback tcp for remote %d: %w", remotePort, err)
-		}
-		targetAddr := net.JoinHostPort(canonicalIP, strconv.Itoa(remotePort))
-		fwd := NewOutboundTCPForwarder(ctx, ln, dialer, tcpNet, targetAddr)
-		p.tcps = append(p.tcps, fwd)
-		tcpPorts = append(tcpPorts, fwd.Port())
-	}
-
+	// Bind UDP forwarders first so the RTSP TCP proxy can rewrite remote server_port=
+	// values in SETUP responses to the ephemeral loopback UDP ports.
 	udpPorts := make([]int, 0, len(spec.UDP))
 	for _, remotePort := range spec.UDP {
 		pc, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
@@ -864,6 +1063,30 @@ func (p *OutboundProxy) SelectTarget(ctx context.Context, dialer Dialer, targetI
 		fwd := NewOutboundUDPForwarder(ctx, pc, dialer, udpNet, targetAddr, defaultUDPIdle)
 		p.udps = append(p.udps, fwd)
 		udpPorts = append(udpPorts, fwd.Port())
+	}
+
+	rtspPortMap := map[int]int{
+		spec.UDP[0]: udpPorts[0], // video
+		spec.UDP[1]: udpPorts[1], // control
+		spec.UDP[2]: udpPorts[2], // audio
+	}
+
+	tcpPorts := make([]int, 0, len(spec.TCP))
+	for _, remotePort := range spec.TCP {
+		ln, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			p.closeLocked()
+			return LocalPorts{}, fmt.Errorf("listen loopback tcp for remote %d: %w", remotePort, err)
+		}
+		targetAddr := net.JoinHostPort(canonicalIP, strconv.Itoa(remotePort))
+		var fwd *OutboundTCPForwarder
+		if remotePort == basePort+21 {
+			fwd = NewOutboundRTSPForwarder(ctx, ln, dialer, tcpNet, targetAddr, rtspPortMap)
+		} else {
+			fwd = NewOutboundTCPForwarder(ctx, ln, dialer, tcpNet, targetAddr)
+		}
+		p.tcps = append(p.tcps, fwd)
+		tcpPorts = append(tcpPorts, fwd.Port())
 	}
 
 	p.targetIP = canonicalIP

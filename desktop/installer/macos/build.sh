@@ -8,6 +8,8 @@ REPO_DIR="$(cd "$DESKTOP_DIR/.." && pwd)"
 ELECTRON_APP="$DESKTOP_DIR/node_modules/electron/dist/Electron.app"
 ENGINE_APP="$REPO_DIR/cmake-build-sidelantern/Sunshine.app"
 TSNET_BIN="$DESKTOP_DIR/native/tsnet/bin/side-lantern-tsnet"
+PLAYER_BIN="$REPO_DIR/cmake-build-player/sidelantern-player"
+PLAYER_BIN_EXPLICIT=0
 OUTPUT_DIR="$DESKTOP_DIR/dist/macos"
 SIGN_IDENTITY="${SIGN_IDENTITY:-}"
 SKIP_CODESIGN=0
@@ -20,6 +22,7 @@ Usage: build.sh [options]
   --electron-app <path>     Path to Electron.app (default: desktop/node_modules/electron/dist/Electron.app)
   --engine-app <path>       Path to built Sunshine.app (default: cmake-build-sidelantern/Sunshine.app)
   --tsnet-bin <path>        Path to side-lantern-tsnet (default: desktop/native/tsnet/bin/side-lantern-tsnet)
+  --player-bin <path>       Path to sidelantern-player (default: cmake-build-player/sidelantern-player, optional)
   --output-dir <path>       Output directory (default: desktop/dist/macos)
   --sign-identity <id>      Signing identity (or set SIGN_IDENTITY env; auto-detects Developer ID / Apple Development by default)
   --skip-codesign           Use ad-hoc signing (-) for local Apple Silicon testing
@@ -33,6 +36,7 @@ while [[ $# -gt 0 ]]; do
     --electron-app) ELECTRON_APP="$2"; shift 2 ;;
     --engine-app) ENGINE_APP="$2"; shift 2 ;;
     --tsnet-bin) TSNET_BIN="$2"; shift 2 ;;
+    --player-bin) PLAYER_BIN="$2"; PLAYER_BIN_EXPLICIT=1; shift 2 ;;
     --output-dir) OUTPUT_DIR="$2"; shift 2 ;;
     --sign-identity) SIGN_IDENTITY="$2"; shift 2 ;;
     --skip-codesign) SKIP_CODESIGN=1; shift ;;
@@ -61,6 +65,17 @@ require_arm64() {
 require_arm64 "$ELECTRON_APP/Contents/MacOS/Electron"
 require_arm64 "$ENGINE_APP/Contents/MacOS/Sunshine"
 require_arm64 "$TSNET_BIN"
+
+INCLUDE_PLAYER=0
+if [[ -x "$PLAYER_BIN" ]]; then
+  require_arm64 "$PLAYER_BIN"
+  INCLUDE_PLAYER=1
+elif [[ "$PLAYER_BIN_EXPLICIT" -eq 1 ]]; then
+  echo "Missing sidelantern-player binary: $PLAYER_BIN" >&2
+  exit 1
+else
+  echo "Warning: sidelantern-player not found at $PLAYER_BIN; bundling without native player."
+fi
 
 VERSION="$(node -p "require('$DESKTOP_DIR/package.json').version")"
 mkdir -p "$OUTPUT_DIR"
@@ -195,6 +210,7 @@ SUNSHINE_BIN="$ENGINE_DEST/MacOS/Sunshine"
 relocate_target() {
   local target="$1"
   local loader_prefix="$2"
+  local frameworks_dir="${3:-$FRAMEWORKS_DIR}"
   local target_dir
   target_dir="$(cd "$(dirname "$target")" && pwd)"
 
@@ -216,7 +232,7 @@ relocate_target() {
         fi
         local base_rel
         base_rel="$(basename "$rel")"
-        if [[ -f "$FRAMEWORKS_DIR/$base_rel" ]]; then
+        if [[ -f "$frameworks_dir/$base_rel" ]]; then
           chmod u+w "$target"
           install_name_tool -change "$dep" "${loader_prefix}/$base_rel" "$target"
         fi
@@ -231,22 +247,38 @@ relocate_target() {
 
     local base
     base="$(basename "$dep")"
-    local copied="$FRAMEWORKS_DIR/$base"
+    local copied="$frameworks_dir/$base"
     if [[ ! -f "$copied" ]]; then
       cp -L "$dep" "$copied"
       chmod 755 "$copied"
       install_name_tool -id "@loader_path/$base" "$copied"
-      relocate_target "$copied" "@loader_path"
+      relocate_target "$copied" "@loader_path" "$frameworks_dir"
     fi
     chmod u+w "$target"
     install_name_tool -change "$dep" "${loader_prefix}/$base" "$target"
   done
 }
 
-relocate_target "$SUNSHINE_BIN" "@loader_path/../Frameworks"
-relocate_target "$ENGINE_DEST/MacOS/side-lantern-tsnet" "@loader_path/../Frameworks"
+relocate_target "$SUNSHINE_BIN" "@loader_path/../Frameworks" "$FRAMEWORKS_DIR"
+relocate_target "$ENGINE_DEST/MacOS/side-lantern-tsnet" "@loader_path/../Frameworks" "$FRAMEWORKS_DIR"
 
-for binary in "$SUNSHINE_BIN" "$ENGINE_DEST/MacOS/side-lantern-tsnet" "$FRAMEWORKS_DIR"/*.dylib; do
+PLAYER_DEST="$APP_BUNDLE/Contents/Resources/player"
+PLAYER_FRAMEWORKS_DIR="$PLAYER_DEST/Frameworks"
+PLAYER_BIN_DEST="$PLAYER_DEST/sidelantern-player"
+if [[ "$INCLUDE_PLAYER" -eq 1 ]]; then
+  echo "Staging sidelantern-player and relocating its dylibs..."
+  mkdir -p "$PLAYER_FRAMEWORKS_DIR"
+  cp "$PLAYER_BIN" "$PLAYER_BIN_DEST"
+  chmod +x "$PLAYER_BIN_DEST"
+  relocate_target "$PLAYER_BIN_DEST" "@loader_path/Frameworks" "$PLAYER_FRAMEWORKS_DIR"
+fi
+
+verify_relocated_list=("$SUNSHINE_BIN" "$ENGINE_DEST/MacOS/side-lantern-tsnet" "$FRAMEWORKS_DIR"/*.dylib)
+if [[ "$INCLUDE_PLAYER" -eq 1 ]]; then
+  verify_relocated_list+=("$PLAYER_BIN_DEST" "$PLAYER_FRAMEWORKS_DIR"/*.dylib)
+fi
+
+for binary in "${verify_relocated_list[@]}"; do
   [[ -e "$binary" ]] || continue
   while IFS= read -r dep; do
     [[ -z "$dep" ]] && continue
@@ -357,6 +389,14 @@ for dylib in "$FRAMEWORKS_DIR"/*.dylib; do
 done
 codesign_item "$ENGINE_DEST/MacOS/side-lantern-tsnet" "$SCRIPT_DIR/entitlements-engine.plist"
 codesign_item "$SUNSHINE_BIN" "$SCRIPT_DIR/entitlements-engine.plist"
+
+if [[ "$INCLUDE_PLAYER" -eq 1 ]]; then
+  for dylib in "$PLAYER_FRAMEWORKS_DIR"/*.dylib; do
+    [[ -e "$dylib" ]] || continue
+    codesign_item "$dylib"
+  done
+  codesign_item "$PLAYER_BIN_DEST" "$SCRIPT_DIR/entitlements-engine.plist"
+fi
 
 if [[ -d "$APP_BUNDLE/Contents/Frameworks" ]]; then
   while IFS= read -r item; do

@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -282,5 +283,139 @@ func TestPortProxyBindsConcreteUDPAddresses(t *testing.T) {
 
 	if err := proxy.Close(); err != nil {
 		t.Fatalf("Close failed: %v", err)
+	}
+}
+
+type chunkedReader struct {
+	chunks [][]byte
+	idx    int
+}
+
+func (r *chunkedReader) Read(p []byte) (int, error) {
+	if r.idx >= len(r.chunks) {
+		return 0, io.EOF
+	}
+	c := r.chunks[r.idx]
+	r.idx++
+	n := copy(p, c)
+	return n, nil
+}
+
+func TestCopyWithRTSPServerPortRewriteSplitChunks(t *testing.T) {
+	portMap := map[int]int{
+		47998: 51001,
+		47999: 51002,
+		48000: 51003,
+	}
+
+	input := strings.Join([]string{
+		"RTSP/1.0 200 OK\r\nCSeq: 2\r\nTransport: unicast;server_port=47998-47999;source=100.64.0.50\r\n\r\n",
+		"RTSP/1.0 200 OK\r\nCSeq: 3\r\nTransport: unicast;server_port=47999\r\n\r\n",
+		"RTSP/1.0 200 OK\r\nCSeq: 4\r\nTransport: unicast;server_port=48000;source=100.64.0.50\r\n\r\n",
+		"RTSP/1.0 200 OK\r\nCSeq: 5\r\nTransport: unicast;server_port=12345;server_port=479980\r\n\r\n",
+	}, "")
+
+	want := strings.Join([]string{
+		"RTSP/1.0 200 OK\r\nCSeq: 2\r\nTransport: unicast;server_port=51001-47999;source=100.64.0.50\r\n\r\n",
+		"RTSP/1.0 200 OK\r\nCSeq: 3\r\nTransport: unicast;server_port=51002\r\n\r\n",
+		"RTSP/1.0 200 OK\r\nCSeq: 4\r\nTransport: unicast;server_port=51003;source=100.64.0.50\r\n\r\n",
+		"RTSP/1.0 200 OK\r\nCSeq: 5\r\nTransport: unicast;server_port=12345;server_port=479980\r\n\r\n",
+	}, "")
+
+	// Test 1-byte chunks, 3-byte chunks, 7-byte chunks, and full buffer.
+	for _, chunkSize := range []int{1, 2, 3, 5, 7, 13, len(input)} {
+		var chunks [][]byte
+		raw := []byte(input)
+		for i := 0; i < len(raw); i += chunkSize {
+			end := i + chunkSize
+			if end > len(raw) {
+				end = len(raw)
+			}
+			chunks = append(chunks, raw[i:end])
+		}
+		var out bytes.Buffer
+		if _, err := copyWithRTSPServerPortRewrite(&out, &chunkedReader{chunks: chunks}, portMap); err != nil {
+			t.Fatalf("chunkSize=%d: unexpected error: %v", chunkSize, err)
+		}
+		if out.String() != want {
+			t.Fatalf("chunkSize=%d:\ngot:  %q\nwant: %q", chunkSize, out.String(), want)
+		}
+	}
+}
+
+func TestOutboundProxyRewritesRTSPSetupServerPorts(t *testing.T) {
+	rtspServer, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen mock rtsp: %v", err)
+	}
+	defer rtspServer.Close()
+
+	go func() {
+		conn, err := rtspServer.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+
+		// Read client's RTSP SETUP request prefix.
+		reqBuf := make([]byte, 256)
+		_, _ = conn.Read(reqBuf)
+
+		// Send responses split across awkward boundaries without closing early.
+		chunks := []string{
+			"RTSP/1.0 200 OK\r\nCSeq: 1\r\nTransport: unicast;serv",
+			"er_port=479",
+			"98\r\n\r\n",
+			"RTSP/1.0 200 OK\r\nCSeq: 2\r\nTransport: unicast;server_port=47999;source=100.64.0.50\r\n\r\n",
+			"RTSP/1.0 200 OK\r\nCSeq: 3\r\nTransport: unicast;server_port=48000-48001\r\n\r\n",
+		}
+		for _, ch := range chunks {
+			_, _ = conn.Write([]byte(ch))
+			time.Sleep(5 * time.Millisecond)
+		}
+	}()
+
+	dialer := &fakeDialer{
+		tcpPorts: map[string]string{
+			"100.64.0.50:48010": rtspServer.Addr().String(),
+		},
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	proxy := &OutboundProxy{}
+	ports, err := proxy.SelectTarget(ctx, dialer, "100.64.0.50", 47989)
+	if err != nil {
+		t.Fatalf("SelectTarget failed: %v", err)
+	}
+	defer proxy.Close()
+
+	client, err := net.DialTimeout("tcp4", fmt.Sprintf("127.0.0.1:%d", ports.RTSP), time.Second)
+	if err != nil {
+		t.Fatalf("dial local RTSP proxy: %v", err)
+	}
+	defer client.Close()
+
+	if _, err := client.Write([]byte("SETUP streamid=video/0/0 RTSP/1.0\r\nCSeq: 1\r\n\r\n")); err != nil {
+		t.Fatalf("write SETUP: %v", err)
+	}
+	_ = client.SetReadDeadline(time.Now().Add(2 * time.Second))
+	gotBytes, err := io.ReadAll(client)
+	if err != nil {
+		t.Fatalf("read RTSP responses: %v", err)
+	}
+	got := string(gotBytes)
+
+	wantVideo := fmt.Sprintf("server_port=%d\r\n", ports.Video)
+	wantControl := fmt.Sprintf("server_port=%d;source=100.64.0.50", ports.Control)
+	wantAudio := fmt.Sprintf("server_port=%d-48001", ports.Audio)
+
+	if !strings.Contains(got, wantVideo) || !strings.Contains(got, wantControl) || !strings.Contains(got, wantAudio) {
+		t.Fatalf("RTSP server_port rewrite mismatch:\ngot: %q\nwant video=%q control=%q audio=%q",
+			got, wantVideo, wantControl, wantAudio)
+	}
+	if strings.Contains(got, "server_port=47998") || strings.Contains(got, "server_port=47999") || strings.Contains(got, "server_port=48000") {
+		t.Fatalf("remote server_port leaked into RTSP response: %q", got)
 	}
 }
