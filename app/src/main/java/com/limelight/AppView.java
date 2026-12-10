@@ -422,6 +422,8 @@ public class AppView extends Activity implements FileTransferManager.Listener {
 
         ImageButton settingsBtn = new ImageButton(this);
         settingsBtn.setImageResource(R.drawable.ic_settings);
+        settingsBtn.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        settingsBtn.setPadding(dp(10), dp(10), dp(10), dp(10));
         settingsBtn.setColorFilter(primary);
         settingsBtn.setBackgroundColor(Color.TRANSPARENT);
         settingsBtn.setContentDescription(getString(R.string.sl_settings));

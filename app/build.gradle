@@ -114,8 +114,8 @@ android {
     }
 }
 
-def tsnetMobileVersion = 'tsnet-mobile-v0.1.0'
-def tsnetMobileSha256 = '6fa369d0f8bd69e847e9b10eb29897fbb98f33c2b4ca462b2cbc5aca656446e2'
+def tsnetMobileVersion = 'tsnet-mobile-v0.2.0'
+def tsnetMobileSha256 = '31fb0cd14cc8c29e7d5844624456f2a26a9f2aa16af086851506381f7096f3ea'
 def tsnetMobileAar = file('libs/tsnet-mobile.aar')
 
 def fetchTsnetMobileAar = tasks.register('fetchTsnetMobileAar') {

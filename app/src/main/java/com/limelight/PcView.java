@@ -12,6 +12,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import com.limelight.binding.PlatformBinding;
 import com.limelight.binding.crypto.AndroidCryptoProvider;
@@ -96,12 +97,25 @@ public class PcView extends Activity {
     private LinearLayout listStack;
     private TextView filterButton;
     private String lastSignature;
+    private final AtomicBoolean tailscaleConnecting = new AtomicBoolean(false);
     private TailscaleState tailscaleState = TailscaleState.stopped();
     private final TailscaleManager.Listener tailscaleListener = state -> {
-        tailscaleState = state;
+        TailscaleState previous = tailscaleState;
+        tailscaleState = state != null ? state : TailscaleState.stopped();
+        if (tailscaleState.isRecovering()) {
+            markTailscaleHostsChecking();
+        } else if (tailscaleState.isRunning() && previous != null && !previous.isRunning()) {
+            if (managerBinder != null) {
+                managerBinder.refreshDiscovery();
+            }
+        }
         lastSignature = null;
         renderDeviceList();
     };
+
+    private interface OnTailscaleHostReady {
+        void onReady(ComputerDetails host);
+    }
 
     private final ServiceConnection serviceConnection = new ServiceConnection() {
         public void onServiceConnected(ComponentName className, IBinder binder) {
@@ -177,6 +191,7 @@ public class PcView extends Activity {
         super.onCreate(savedInstanceState);
         requestWindowFeature(Window.FEATURE_NO_TITLE);
         inForeground = true;
+        TailscaleManager.getInstance(this).registerLifecycleCallbacks(getApplication());
 
         final GlPreferences glPrefs = GlPreferences.readPreferences(this);
         if (!glPrefs.savedFingerprint.equals(Build.FINGERPRINT) || glPrefs.glRenderer.isEmpty()) {
@@ -260,9 +275,19 @@ public class PcView extends Activity {
         UiHelper.showDecoderCrashDialog(this);
         inForeground = true;
         TailscaleManager ts = TailscaleManager.getInstance(this);
+        ts.registerLifecycleCallbacks(getApplication());
         tailscaleState = ts.getState();
         ts.addListener(tailscaleListener);
-        ts.onAppForegrounded();
+        if (ts.isEnabled()) {
+            if (ts.isNeedsRecovery() || tailscaleState.isRecovering()) {
+                markTailscaleHostsChecking();
+                ts.recoverIfNeeded();
+            } else if (!tailscaleState.isRunning()) {
+                ts.startIfEnabled();
+            } else {
+                ts.refreshPeers();
+            }
+        }
         startComputerUpdates();
         if (managerBinder != null) {
             managerBinder.refreshDiscovery();
@@ -334,6 +359,7 @@ public class PcView extends Activity {
 
     private void renderDeviceList() {
         if (listStack == null) return;
+        TailscaleManager ts = TailscaleManager.getInstance(this);
         List<ComputerDetails> sorted = new ArrayList<>(computersByUuid.values());
         Collections.sort(sorted, (a, b) -> {
             String na = a.name != null ? a.name : "";
@@ -345,10 +371,13 @@ public class PcView extends Activity {
         int columns = widthDp >= 720 ? 2 : 1;
         StringBuilder sig = new StringBuilder();
         sig.append(onlineOnly).append('-').append(columns)
-                .append('-').append(tailscaleState.phase);
+                .append('-').append(tailscaleState.phase)
+                .append('-').append(ts.isNeedsRecovery());
         for (ComputerDetails c : sorted) {
+            TailscaleState.RouteInfo routeInfo = ts.getHostRouteInfo(c.uuid);
             sig.append('|').append(c.uuid).append(':').append(c.name)
                     .append(':').append(c.state).append(':').append(c.pairState)
+                    .append(':').append(routeInfo.route).append(':').append(routeInfo.relay)
                     .append(':').append(desktopCoverCache.containsKey(c.uuid));
         }
         String nextSig = sig.toString();
@@ -387,6 +416,12 @@ public class PcView extends Activity {
         if (tailscaleState.isRunning()) {
             View tsDot = new View(this);
             tsDot.setBackground(SideLanternTheme.roundedRect(SideLanternTheme.STATUS_GREEN_BRIGHT, dp(4)));
+            LinearLayout.LayoutParams tsDotLp = new LinearLayout.LayoutParams(dp(7), dp(7));
+            tsDotLp.rightMargin = dp(6);
+            remoteBtn.addView(tsDot, tsDotLp);
+        } else if (tailscaleState.isStartingOrRecovering() || (ts.isEnabled() && ts.isNeedsRecovery())) {
+            View tsDot = new View(this);
+            tsDot.setBackground(SideLanternTheme.roundedRect(SideLanternTheme.STATUS_ORANGE, dp(4)));
             LinearLayout.LayoutParams tsDotLp = new LinearLayout.LayoutParams(dp(7), dp(7));
             tsDotLp.rightMargin = dp(6);
             remoteBtn.addView(tsDot, tsDotLp);
@@ -626,6 +661,9 @@ public class PcView extends Activity {
     }
 
     private LinearLayout createStatusPill(ComputerDetails computer) {
+        TailscaleManager ts = TailscaleManager.getInstance(this);
+        TailscaleState.RouteInfo routeInfo = ts.getHostRouteInfo(computer.uuid);
+
         LinearLayout pill = new LinearLayout(this);
         pill.setOrientation(LinearLayout.HORIZONTAL);
         pill.setGravity(Gravity.CENTER_VERTICAL);
@@ -641,12 +679,86 @@ public class PcView extends Activity {
         pill.addView(dot, dotLp);
 
         TextView tv = new TextView(this);
-        tv.setText(computer.state == ComputerDetails.State.ONLINE ? R.string.sl_online
-                : (computer.state == ComputerDetails.State.OFFLINE ? R.string.sl_offline : R.string.sl_connecting));
+        tv.setText(formatStatusLabel(computer, routeInfo, ts));
         tv.setTextColor(Color.WHITE);
         tv.setTextSize(11);
+        tv.setSingleLine(true);
+        tv.setEllipsize(TextUtils.TruncateAt.END);
         pill.addView(tv);
         return pill;
+    }
+
+    private String formatStatusLabel(ComputerDetails computer,
+                                     TailscaleState.RouteInfo routeInfo,
+                                     TailscaleManager ts) {
+        if (computer.state == ComputerDetails.State.ONLINE) {
+            TailscaleState.HostRoute route = routeInfo != null ? routeInfo.route : TailscaleState.HostRoute.NONE;
+            switch (route) {
+                case LAN:
+                    return getString(R.string.sl_status_online_lan);
+                case TAILSCALE_DIRECT:
+                    return getString(R.string.sl_status_online_direct);
+                case TAILSCALE_RELAY:
+                    if (routeInfo.relay != null && !routeInfo.relay.isEmpty()) {
+                        return getString(R.string.sl_status_online_relay_region, routeInfo.relay);
+                    }
+                    return getString(R.string.sl_status_online_relay);
+                case WAN:
+                    return getString(R.string.sl_status_online_wan);
+                default:
+                    return getString(R.string.sl_online);
+            }
+        }
+        if (computer.state == ComputerDetails.State.OFFLINE) {
+            return getString(R.string.sl_offline);
+        }
+        if (isHostReconnectingViaTailscale(computer, ts)) {
+            return getString(R.string.sl_status_reconnecting);
+        }
+        return getString(R.string.sl_connecting);
+    }
+
+    private boolean isHostReconnectingViaTailscale(ComputerDetails computer, TailscaleManager ts) {
+        if (computer == null || ts == null || !ts.isEnabled()) {
+            return false;
+        }
+        return (tailscaleState.isStartingOrRecovering() || ts.isNeedsRecovery())
+                && ts.hasTailscaleAssociationForHost(computer);
+    }
+
+    private boolean needsTailscaleMount(ComputerDetails computer, TailscaleManager ts) {
+        if (computer == null || ts == null || !ts.isEnabled()) {
+            return false;
+        }
+        TailscaleState.HostRoute route = ts.getHostRoute(computer.uuid);
+        boolean tailscaleRouted = route.isTailscale()
+                || (computer.activeAddress == null && ts.hasTailscaleAssociationForHost(computer));
+        if (!tailscaleRouted) {
+            return false;
+        }
+        boolean mountedAndReady = TailscaleManager.isLoopbackTargetForUuid(computer.uuid)
+                && computer.activeAddress != null
+                && TailscaleState.LOOPBACK_HOST.equals(computer.activeAddress.address)
+                && !ts.isNeedsRecovery()
+                && ts.getState().isRunning();
+        return !mountedAndReady;
+    }
+
+    private void markTailscaleHostsChecking() {
+        TailscaleManager ts = TailscaleManager.getInstance(this);
+        if (managerBinder != null) {
+            managerBinder.invalidateTailscaleHosts();
+        }
+        for (ComputerDetails c : computersByUuid.values()) {
+            TailscaleState.HostRoute route = ts.getHostRoute(c.uuid);
+            if (route.isTailscale()
+                    || (route != TailscaleState.HostRoute.LAN && ts.hasTailscaleAssociationForHost(c))) {
+                c.state = ComputerDetails.State.UNKNOWN;
+                if (route.isTailscale()) {
+                    ts.clearHostRoute(c.uuid);
+                }
+            }
+        }
     }
 
     private TextView makeFilterPill(int textRes, boolean selected, int accent, int secondary) {
@@ -663,8 +775,16 @@ public class PcView extends Activity {
     }
 
     private void onDeviceCardClicked(ComputerDetails computer) {
+        TailscaleManager ts = TailscaleManager.getInstance(this);
         if (computer.state != ComputerDetails.State.ONLINE) {
+            if (computer.state == ComputerDetails.State.UNKNOWN
+                    && isHostReconnectingViaTailscale(computer, ts)) {
+                connectHostViaTailscale(computer, null);
+                return;
+            }
             showOfflineHostDialog(computer);
+        } else if (needsTailscaleMount(computer, ts)) {
+            connectHostViaTailscale(computer, null);
         } else if (computer.pairState == PairState.PAIRED) {
             doAppList(computer, false, false);
         } else {
@@ -673,8 +793,9 @@ public class PcView extends Activity {
     }
 
     private void showOfflineHostDialog(final ComputerDetails computer) {
+        final TailscaleManager ts = TailscaleManager.getInstance(this);
         final TailscaleState.Peer matchingPeer = tailscaleState.isRunning()
-                ? TailscaleState.findMatchingOnlinePeer(computer.name, tailscaleState.peers)
+                ? ts.findMatchingOnlinePeerForHost(computer)
                 : null;
 
         List<String> labels = new ArrayList<>();
@@ -715,21 +836,31 @@ public class PcView extends Activity {
         if (managerBinder == null || peer == null || peer.ip.isEmpty()) {
             return;
         }
+        if (!tailscaleConnecting.compareAndSet(false, true)) {
+            return;
+        }
         Toast.makeText(this, getString(R.string.sl_ts_peer_connecting, peer.displayName()), Toast.LENGTH_SHORT).show();
         final TailscaleManager manager = TailscaleManager.getInstance(this);
         new Thread(() -> {
             ComputerDetails connected = null;
             try {
+                if (manager.isNeedsRecovery() || !manager.getState().isRunning()) {
+                    manager.recoverIfNeededBlocking();
+                }
                 manager.setTargetBlocking(peer.ip, TailscaleState.DEFAULT_BASE_PORT);
                 connected = managerBinder.connectViaLoopbackProxy(TailscaleState.DEFAULT_BASE_PORT);
                 if (connected != null && connected.uuid != null) {
+                    manager.bindHostUuid(connected.uuid, peer);
                     manager.setActiveTargetUuid(connected.uuid, peer.ip);
+                    TailscaleState.RouteInfo routeInfo = TailscaleState.routeInfoForPeer(peer, manager.getState());
+                    manager.setHostRoute(connected.uuid, routeInfo.route, routeInfo.relay);
                 }
             } catch (Exception ignored) {
                 connected = null;
             }
             final ComputerDetails result = connected;
             runOnUiThread(() -> {
+                tailscaleConnecting.set(false);
                 if (isFinishing() || isDestroyed()) return;
                 if (result != null) {
                     updateComputer(result);
@@ -747,9 +878,77 @@ public class PcView extends Activity {
         }, "TailscaleOfflineConnect").start();
     }
 
+    private void connectHostViaTailscale(final ComputerDetails computer,
+                                         final OnTailscaleHostReady onReady) {
+        if (managerBinder == null || computer == null) {
+            return;
+        }
+        if (!tailscaleConnecting.compareAndSet(false, true)) {
+            return;
+        }
+        final TailscaleManager manager = TailscaleManager.getInstance(this);
+        int toastRes = (manager.isNeedsRecovery() || tailscaleState.isStartingOrRecovering())
+                ? R.string.sl_ts_reconnecting_host
+                : R.string.sl_ts_peer_connecting;
+        Toast.makeText(this, getString(toastRes, computer.name), Toast.LENGTH_SHORT).show();
+
+        new Thread(() -> {
+            ComputerDetails connected = null;
+            try {
+                TailscaleManager.EnsuredRoute ensured = manager.ensureRouteForHostBlocking(computer);
+                connected = managerBinder.connectViaLoopbackProxy(ensured.basePort);
+                if (connected == null && manager.recoverIfNeededBlocking(true)) {
+                    manager.setTargetBlocking(ensured.peer.ip, ensured.basePort);
+                    connected = managerBinder.connectViaLoopbackProxy(ensured.basePort);
+                }
+                if (connected != null && connected.uuid != null) {
+                    manager.bindHostUuid(connected.uuid, ensured.peer);
+                    manager.setActiveTargetUuid(connected.uuid, ensured.peer.ip);
+                    TailscaleState.RouteInfo routeInfo =
+                            TailscaleState.routeInfoForPeer(ensured.peer, manager.getState());
+                    manager.setHostRoute(connected.uuid, routeInfo.route, routeInfo.relay);
+                }
+            } catch (Exception e) {
+                LimeLog.warning("Tailscale seamless connect failed for " + computer.name + ": " + e.getMessage());
+                connected = null;
+            }
+
+            final ComputerDetails result = connected;
+            runOnUiThread(() -> {
+                tailscaleConnecting.set(false);
+                if (isFinishing() || isDestroyed()) {
+                    return;
+                }
+                if (result != null) {
+                    updateComputer(result);
+                    if (onReady != null) {
+                        onReady.onReady(result);
+                    } else if (result.pairState == PairState.PAIRED) {
+                        doAppList(result, false, false);
+                    } else {
+                        doPair(result);
+                    }
+                } else {
+                    if (computer.uuid != null && managerBinder != null) {
+                        manager.clearHostRoute(computer.uuid);
+                        managerBinder.invalidateStateForComputer(computer.uuid);
+                    }
+                    Toast.makeText(PcView.this,
+                            getString(R.string.sl_ts_peer_connect_failed, computer.name),
+                            Toast.LENGTH_LONG).show();
+                }
+            });
+        }, "TailscaleSeamlessConnect").start();
+    }
+
     private void showHostActions(final ComputerDetails computer) {
+        TailscaleManager ts = TailscaleManager.getInstance(this);
         if (computer.state != ComputerDetails.State.ONLINE) {
             showOfflineHostDialog(computer);
+            return;
+        }
+        if (needsTailscaleMount(computer, ts)) {
+            connectHostViaTailscale(computer, this::showHostActions);
             return;
         }
         if (computer.pairState == PairState.PAIRED && computer.serverCert != null) {

@@ -16,6 +16,12 @@
     <string name="sl_online">在线</string>
     <string name="sl_offline">离线</string>
     <string name="sl_connecting">连接中</string>
+    <string name="sl_status_reconnecting">重连中…</string>
+    <string name="sl_status_online_lan">在线 · 局域网</string>
+    <string name="sl_status_online_direct">在线 · P2P 直连</string>
+    <string name="sl_status_online_relay">在线 · DERP 中继</string>
+    <string name="sl_status_online_relay_region">在线 · DERP (%1$s)</string>
+    <string name="sl_status_online_wan">在线 · 公网</string>
     <string name="sl_paired">已配对</string>
     <string name="sl_pair_device">点击配对</string>
     <string name="sl_settings">串流设置</string>
@@ -215,6 +221,7 @@
     <string name="sl_ts_enable_hint">无需系统 VPN 权限，直接通过 Tailscale 远程连接您的 SideLantern 主机。</string>
     <string name="sl_ts_status_stopped">已停止</string>
     <string name="sl_ts_status_starting">正在启动…</string>
+    <string name="sl_ts_status_recovering">正在重连…</string>
     <string name="sl_ts_status_needs_login">需要登录</string>
     <string name="sl_ts_status_needs_machine_auth">等待 Tailnet 管理员批准</string>
     <string name="sl_ts_status_running">已连接</string>
@@ -227,6 +234,7 @@
     <string name="sl_ts_peer_sidelantern_badge">SideLantern</string>
     <string name="sl_ts_peer_offline">离线</string>
     <string name="sl_ts_peer_connecting">正在连接 %1$s…</string>
+    <string name="sl_ts_reconnecting_host">正在恢复连接 %1$s…</string>
     <string name="sl_ts_peer_connect_failed">无法通过 Tailscale 连接 %1$s，请确认主机上的 SideLantern 正在运行。</string>
     <string name="sl_ts_auth_url_invalid">无法打开 Tailscale 登录链接。</string>
     <string name="sl_ts_mode_direct">P2P 直连</string>

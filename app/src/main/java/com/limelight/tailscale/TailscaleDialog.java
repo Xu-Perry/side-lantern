@@ -192,6 +192,10 @@ public final class TailscaleDialog {
                     dotColor = SideLanternTheme.STATUS_ORANGE;
                     statusRes = R.string.sl_ts_status_starting;
                     break;
+                case TailscaleState.PHASE_RECOVERING:
+                    dotColor = SideLanternTheme.STATUS_ORANGE;
+                    statusRes = R.string.sl_ts_status_recovering;
+                    break;
                 case TailscaleState.PHASE_NEEDS_LOGIN:
                     dotColor = SideLanternTheme.STATUS_ORANGE;
                     statusRes = R.string.sl_ts_status_needs_login;
@@ -420,10 +424,16 @@ public final class TailscaleDialog {
         new Thread(() -> {
             ComputerDetails connected = null;
             try {
+                if (manager.isNeedsRecovery() || !manager.getState().isRunning()) {
+                    manager.recoverIfNeededBlocking();
+                }
                 manager.setTargetBlocking(peer.ip, TailscaleState.DEFAULT_BASE_PORT);
                 connected = managerBinder.connectViaLoopbackProxy(TailscaleState.DEFAULT_BASE_PORT);
                 if (connected != null && connected.uuid != null) {
+                    manager.bindHostUuid(connected.uuid, peer);
                     manager.setActiveTargetUuid(connected.uuid, peer.ip);
+                    TailscaleState.RouteInfo routeInfo = TailscaleState.routeInfoForPeer(peer, manager.getState());
+                    manager.setHostRoute(connected.uuid, routeInfo.route, routeInfo.relay);
                 }
             } catch (Exception ignored) {
                 connected = null;

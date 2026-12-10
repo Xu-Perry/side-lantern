@@ -16,6 +16,12 @@
     <string name="sl_online">Online</string>
     <string name="sl_offline">Offline</string>
     <string name="sl_connecting">Connecting</string>
+    <string name="sl_status_reconnecting">Reconnecting…</string>
+    <string name="sl_status_online_lan">Online · LAN</string>
+    <string name="sl_status_online_direct">Online · P2P Direct</string>
+    <string name="sl_status_online_relay">Online · DERP Relay</string>
+    <string name="sl_status_online_relay_region">Online · DERP (%1$s)</string>
+    <string name="sl_status_online_wan">Online · WAN</string>
     <string name="sl_paired">Paired</string>
     <string name="sl_pair_device">Tap to pair</string>
     <string name="sl_settings">Stream settings</string>
@@ -215,6 +221,7 @@
     <string name="sl_ts_enable_hint">Connect to your SideLantern hosts over Tailscale without system VPN permissions.</string>
     <string name="sl_ts_status_stopped">Stopped</string>
     <string name="sl_ts_status_starting">Starting…</string>
+    <string name="sl_ts_status_recovering">Reconnecting…</string>
     <string name="sl_ts_status_needs_login">Sign in required</string>
     <string name="sl_ts_status_needs_machine_auth">Waiting for Tailnet approval</string>
     <string name="sl_ts_status_running">Connected</string>
@@ -227,6 +234,7 @@
     <string name="sl_ts_peer_sidelantern_badge">SideLantern</string>
     <string name="sl_ts_peer_offline">Offline</string>
     <string name="sl_ts_peer_connecting">Connecting to %1$s…</string>
+    <string name="sl_ts_reconnecting_host">Reconnecting to %1$s…</string>
     <string name="sl_ts_peer_connect_failed">Could not reach %1$s over Tailscale. Make sure SideLantern is running on the host.</string>
     <string name="sl_ts_auth_url_invalid">Unable to open Tailscale sign-in link.</string>
     <string name="sl_ts_mode_direct">P2P Direct</string>

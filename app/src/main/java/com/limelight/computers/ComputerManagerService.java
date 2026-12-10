@@ -54,6 +54,13 @@ public class ComputerManagerService extends Service {
     private static final int INITIAL_POLL_TRIES = 2;
     private static final int EMPTY_LIST_THRESHOLD = 3;
     private static final int POLL_DATA_TTL_MS = 30000;
+    private static final int TAILSCALE_PROBE_TIMEOUT_MS = 2500;
+
+    private enum PollOutcome {
+        ONLINE,
+        CHECKING,
+        OFFLINE
+    }
 
     private final ComputerManagerBinder binder = new ComputerManagerBinder();
 
@@ -89,10 +96,9 @@ public class ComputerManagerService extends Service {
         }
     };
 
-    // Returns true if the details object was modified
-    private boolean runPoll(ComputerDetails details, boolean newPc, int offlineCount) throws InterruptedException {
+    private PollOutcome runPoll(ComputerDetails details, boolean newPc, int offlineCount) throws InterruptedException {
         if (!getLocalDatabaseReference()) {
-            return false;
+            return PollOutcome.OFFLINE;
         }
 
         final int pollTriesBeforeOffline = details.state == ComputerDetails.State.UNKNOWN ?
@@ -101,15 +107,28 @@ public class ComputerManagerService extends Service {
         activePolls.incrementAndGet();
 
         // Poll the machine
+        PollOutcome outcome;
         try {
-            if (!pollComputer(details)) {
+            outcome = pollComputerWithStatus(details);
+            if (outcome == PollOutcome.CHECKING) {
+                if (details.state != ComputerDetails.State.UNKNOWN) {
+                    details.state = ComputerDetails.State.UNKNOWN;
+                    if (!newPc && listener != null) {
+                        listener.notifyComputerUpdated(details);
+                    }
+                }
+                releaseLocalDatabaseReference();
+                return PollOutcome.CHECKING;
+            }
+            if (outcome == PollOutcome.OFFLINE) {
                 if (!newPc && offlineCount < pollTriesBeforeOffline) {
                     // Return without calling the listener
                     releaseLocalDatabaseReference();
-                    return false;
+                    return PollOutcome.OFFLINE;
                 }
 
                 details.state = ComputerDetails.State.OFFLINE;
+                TailscaleManager.getInstance(this).clearHostRoute(details.uuid);
             }
         } catch (InterruptedException e) {
             releaseLocalDatabaseReference();
@@ -127,7 +146,7 @@ public class ComputerManagerService extends Service {
             if (!newPc && existingComputer == null) {
                 // It's gone
                 releaseLocalDatabaseReference();
-                return false;
+                return PollOutcome.OFFLINE;
             }
 
             // If we already have an entry for this computer in the DB, we must
@@ -143,7 +162,7 @@ public class ComputerManagerService extends Service {
                     // If the active address is a site-local address (RFC 1918),
                     // then use STUN to populate the external address field if
                     // it's not set already.
-                    if (details.remoteAddress == null) {
+                    if (details.remoteAddress == null && details.activeAddress != null) {
                         InetAddress addr = InetAddress.getByName(details.activeAddress.address);
                         if (addr.isSiteLocalAddress()) {
                             populateExternalAddress(details);
@@ -161,7 +180,7 @@ public class ComputerManagerService extends Service {
         }
 
         releaseLocalDatabaseReference();
-        return true;
+        return outcome;
     }
 
     private Thread createPollingThread(final PollingTuple tuple) {
@@ -175,9 +194,12 @@ public class ComputerManagerService extends Service {
                         // Only allow one request to the machine at a time
                         synchronized (tuple.networkLock) {
                             // Check if this poll has modified the details
-                            if (!runPoll(tuple.computer, false, offlineCount)) {
+                            PollOutcome outcome = runPoll(tuple.computer, false, offlineCount);
+                            if (outcome == PollOutcome.OFFLINE) {
                                 LimeLog.warning(tuple.computer.name + " is offline (try " + offlineCount + ")");
                                 offlineCount++;
+                            } else if (outcome == PollOutcome.CHECKING) {
+                                offlineCount = 0;
                             } else {
                                 tuple.lastSuccessfulPollMs = SystemClock.elapsedRealtime();
                                 offlineCount = 0;
@@ -313,6 +335,33 @@ public class ComputerManagerService extends Service {
                             tuple.computer.state = ComputerDetails.State.UNKNOWN;
                         }
                     }
+                }
+            }
+        }
+
+        public void invalidateTailscaleHosts() {
+            TailscaleManager ts = TailscaleManager.getInstance(ComputerManagerService.this);
+            java.util.List<ComputerDetails> toNotify = new java.util.ArrayList<>();
+            synchronized (pollingTuples) {
+                for (PollingTuple tuple : pollingTuples) {
+                    String uuid = tuple.computer.uuid;
+                    TailscaleState.HostRoute route = ts.getHostRoute(uuid);
+                    boolean shouldCheck = route.isTailscale()
+                            || (route != TailscaleState.HostRoute.LAN
+                                    && ts.hasTailscaleAssociationForHost(tuple.computer));
+                    if (shouldCheck) {
+                        tuple.computer.state = ComputerDetails.State.UNKNOWN;
+                        if (route.isTailscale()) {
+                            ts.clearHostRoute(uuid);
+                        }
+                        toNotify.add(tuple.computer);
+                    }
+                }
+            }
+            ComputerManagerListener currentListener = listener;
+            if (currentListener != null) {
+                for (ComputerDetails computer : toNotify) {
+                    currentListener.notifyComputerUpdated(computer);
                 }
             }
         }
@@ -519,9 +568,10 @@ public class ComputerManagerService extends Service {
      * transient activeAddress without persisting 127.0.0.1 into manualAddress.
      */
     public ComputerDetails connectViaLoopbackProxy(int port) {
+        int safePort = port > 0 ? port : TailscaleState.DEFAULT_BASE_PORT;
         ComputerDetails.AddressTuple loopback = new ComputerDetails.AddressTuple(
                 TailscaleState.LOOPBACK_HOST,
-                port > 0 ? port : TailscaleState.DEFAULT_BASE_PORT);
+                safePort);
 
         ComputerDetails probe = new ComputerDetails();
         ComputerDetails initial = tryPollIp(probe, loopback);
@@ -550,7 +600,17 @@ public class ComputerManagerService extends Service {
         }
         verified.activeAddress = loopback;
         verified.state = ComputerDetails.State.ONLINE;
+        verified.manualAddress = null;
         target.update(verified);
+
+        TailscaleManager ts = TailscaleManager.getInstance(this);
+        if (target.uuid != null && !target.uuid.isEmpty()) {
+            String targetIp = ts.getActiveTargetIp();
+            if (targetIp != null && !targetIp.isEmpty()) {
+                ts.setActiveTargetUuid(target.uuid, targetIp);
+                ts.bindHostUuidFromActiveTarget(target.uuid, target.name, safePort);
+            }
+        }
 
         if (getLocalDatabaseReference()) {
             dbManager.updateComputer(target);
@@ -572,6 +632,7 @@ public class ComputerManagerService extends Service {
 
         // Remove it from the database
         dbManager.deleteComputer(computer);
+        TailscaleManager.getInstance(this).removeHostBinding(computer.uuid);
 
         synchronized (pollingTuples) {
             // Remove the computer from the computer list
@@ -693,115 +754,173 @@ public class ComputerManagerService extends Service {
         tuple.pollingThread.start();
     }
 
-    private ComputerDetails parallelPollPc(ComputerDetails details) throws InterruptedException {
-        // When this host is explicitly routed through the embedded Tailscale 127.0.0.1
-        // loopback proxy, poll ONLY 127.0.0.1 so corporate Wi-Fi LAN/WAN addresses never
-        // overwrite activeAddress and transient DERP relay latency never flips it OFFLINE.
-        if (TailscaleManager.isLoopbackTargetForUuid(details.uuid)) {
-            ComputerDetails.AddressTuple loopbackAddr = new ComputerDetails.AddressTuple(
-                    TailscaleState.LOOPBACK_HOST, TailscaleManager.getActiveTargetBasePort());
-            ComputerDetails polled = tryPollIp(details, loopbackAddr);
-            if (polled != null) {
-                polled.activeAddress = loopbackAddr;
-                return polled;
-            }
-            if (details.state == ComputerDetails.State.ONLINE
-                    && TailscaleManager.isLoopbackTargetRunningForUuid(details.uuid)) {
-                ComputerDetails preserved = new ComputerDetails();
-                preserved.update(details);
-                preserved.activeAddress = loopbackAddr;
-                preserved.state = ComputerDetails.State.ONLINE;
-                return preserved;
-            }
-            return null;
+    private ComputerDetails pollAddressesInOrder(ComputerDetails details,
+                                                 ComputerDetails.AddressTuple... candidates)
+            throws InterruptedException {
+        ParallelPollTuple[] tuples = new ParallelPollTuple[candidates.length];
+        HashSet<ComputerDetails.AddressTuple> uniqueAddresses = new HashSet<>();
+        for (int i = 0; i < candidates.length; i++) {
+            tuples[i] = new ParallelPollTuple(candidates[i], details);
+            startParallelPollThread(tuples[i], uniqueAddresses);
         }
 
-        ParallelPollTuple localInfo = new ParallelPollTuple(details.localAddress, details);
-        ParallelPollTuple manualInfo = new ParallelPollTuple(details.manualAddress, details);
-        ParallelPollTuple remoteInfo = new ParallelPollTuple(details.remoteAddress, details);
-        ParallelPollTuple ipv6Info = new ParallelPollTuple(details.ipv6Address, details);
-
-        // These must be started in order of precedence for the deduplication algorithm
-        // to result in the correct behavior.
-        HashSet<ComputerDetails.AddressTuple> uniqueAddresses = new HashSet<>();
-        startParallelPollThread(localInfo, uniqueAddresses);
-        startParallelPollThread(manualInfo, uniqueAddresses);
-        startParallelPollThread(remoteInfo, uniqueAddresses);
-        startParallelPollThread(ipv6Info, uniqueAddresses);
-
         try {
-            // Check local first
-            synchronized (localInfo) {
-                while (!localInfo.complete) {
-                    localInfo.wait();
-                }
-
-                if (localInfo.returnedDetails != null) {
-                    localInfo.returnedDetails.activeAddress = localInfo.address;
-                    return localInfo.returnedDetails;
-                }
-            }
-
-            // Now manual
-            synchronized (manualInfo) {
-                while (!manualInfo.complete) {
-                    manualInfo.wait();
-                }
-
-                if (manualInfo.returnedDetails != null) {
-                    manualInfo.returnedDetails.activeAddress = manualInfo.address;
-                    return manualInfo.returnedDetails;
-                }
-            }
-
-            // Now remote IPv4
-            synchronized (remoteInfo) {
-                while (!remoteInfo.complete) {
-                    remoteInfo.wait();
-                }
-
-                if (remoteInfo.returnedDetails != null) {
-                    remoteInfo.returnedDetails.activeAddress = remoteInfo.address;
-                    return remoteInfo.returnedDetails;
-                }
-            }
-
-            // Now global IPv6
-            synchronized (ipv6Info) {
-                while (!ipv6Info.complete) {
-                    ipv6Info.wait();
-                }
-
-                if (ipv6Info.returnedDetails != null) {
-                    ipv6Info.returnedDetails.activeAddress = ipv6Info.address;
-                    return ipv6Info.returnedDetails;
+            for (ParallelPollTuple tuple : tuples) {
+                synchronized (tuple) {
+                    while (!tuple.complete) {
+                        tuple.wait();
+                    }
+                    if (tuple.returnedDetails != null) {
+                        tuple.returnedDetails.activeAddress = tuple.address;
+                        return tuple.returnedDetails;
+                    }
                 }
             }
         } finally {
-            // Stop any further polling if we've found a working address or we've been
-            // interrupted by an attempt to stop polling.
-            localInfo.interrupt();
-            manualInfo.interrupt();
-            remoteInfo.interrupt();
-            ipv6Info.interrupt();
+            for (ParallelPollTuple tuple : tuples) {
+                tuple.interrupt();
+            }
         }
-
         return null;
     }
 
-    private boolean pollComputer(ComputerDetails details) throws InterruptedException {
-        // Poll all addresses in parallel to speed up the process
+    private PollOutcome pollComputerWithStatus(ComputerDetails details) throws InterruptedException {
         LimeLog.info("Starting parallel poll for "+details.name+" ("+details.localAddress +", "+details.remoteAddress +", "+details.manualAddress+", "+details.ipv6Address+")");
-        ComputerDetails polledDetails = parallelPollPc(details);
-        LimeLog.info("Parallel poll for "+details.name+" returned address: "+details.activeAddress);
 
-        if (polledDetails != null) {
-            details.update(polledDetails);
-            return true;
+        final TailscaleManager ts = TailscaleManager.getInstance(this);
+        final TailscaleState.PeerBinding binding = ts.getPeerBinding(details.uuid);
+        final HashSet<String> knownTailscaleIps = new HashSet<>();
+        if (binding != null && binding.ip != null && !binding.ip.isEmpty()) {
+            knownTailscaleIps.add(binding.ip);
         }
-        else {
-            return false;
+        TailscaleState tsSnapshot = ts.getState();
+        if (tsSnapshot != null && tsSnapshot.peers != null) {
+            for (TailscaleState.Peer peer : tsSnapshot.peers) {
+                if (peer != null && peer.ip != null && !peer.ip.isEmpty()) {
+                    knownTailscaleIps.add(peer.ip);
+                }
+            }
         }
+        final ComputerDetails.AddressTuple lanLocal = (details.localAddress != null
+                && !TailscaleState.isLoopbackAddress(details.localAddress.address)
+                && !knownTailscaleIps.contains(details.localAddress.address))
+                ? details.localAddress : null;
+        final boolean manualIsLoopback = details.manualAddress != null
+                && TailscaleState.isLoopbackAddress(details.manualAddress.address);
+        final boolean manualIsKnownTailscale = details.manualAddress != null
+                && knownTailscaleIps.contains(details.manualAddress.address);
+        final boolean manualIsLan = details.manualAddress != null
+                && !manualIsLoopback
+                && !manualIsKnownTailscale
+                && TailscaleState.isLanAddress(details.manualAddress.address);
+        final ComputerDetails.AddressTuple lanManual = manualIsLan ? details.manualAddress : null;
+        final ComputerDetails.AddressTuple wanManual = (!manualIsLan && !manualIsLoopback && !manualIsKnownTailscale)
+                ? details.manualAddress : null;
+
+        final ComputerDetails[] polledHolder = new ComputerDetails[1];
+        TailscaleState.RouteArbitrationInput input = new TailscaleState.RouteArbitrationInput(
+                ts.isEnabled(),
+                ts.getState(),
+                ts.isNeedsRecovery(),
+                details.uuid,
+                details.name,
+                binding,
+                TailscaleManager.isLoopbackTargetForUuid(details.uuid));
+
+        TailscaleState.RouteDecision decision = TailscaleState.arbitrateRoute(input, new TailscaleState.RouteProber() {
+            @Override
+            public boolean probeLan() throws InterruptedException {
+                ComputerDetails polled = pollAddressesInOrder(details, lanLocal, lanManual);
+                if (polled != null) {
+                    polledHolder[0] = polled;
+                    return true;
+                }
+                return false;
+            }
+
+            @Override
+            public boolean probeLoopback() {
+                ComputerDetails.AddressTuple loopbackAddr = new ComputerDetails.AddressTuple(
+                        TailscaleState.LOOPBACK_HOST, TailscaleManager.getActiveTargetBasePort());
+                ComputerDetails polled = tryPollIp(details, loopbackAddr);
+                if (polled == null && details.state == ComputerDetails.State.ONLINE
+                        && ts.trySelfHealActiveTargetBlocking()) {
+                    polled = tryPollIp(details, loopbackAddr);
+                }
+                if (polled != null) {
+                    polled.activeAddress = loopbackAddr;
+                    polled.manualAddress = null;
+                    polledHolder[0] = polled;
+                    return true;
+                }
+                return false;
+            }
+
+            @Override
+            public boolean probeTailscalePeer(TailscaleState.Peer peer) {
+                int basePort = (binding != null && binding.basePort > 0)
+                        ? binding.basePort
+                        : TailscaleState.DEFAULT_BASE_PORT;
+                return ts.probeHostBlocking(peer.ip, basePort, TAILSCALE_PROBE_TIMEOUT_MS);
+            }
+
+            @Override
+            public boolean probeWan() throws InterruptedException {
+                ComputerDetails polled = pollAddressesInOrder(
+                        details, wanManual, details.remoteAddress, details.ipv6Address);
+                if (polled != null) {
+                    polledHolder[0] = polled;
+                    return true;
+                }
+                return false;
+            }
+        });
+
+        if (decision.status == TailscaleState.PollStatus.ONLINE) {
+            if (decision.route == TailscaleState.HostRoute.LAN) {
+                ts.setHostRoute(details.uuid, TailscaleState.HostRoute.LAN, "");
+                ts.clearActiveTargetUuidIfMatches(details.uuid);
+                if (polledHolder[0] != null) {
+                    details.update(polledHolder[0]);
+                }
+                details.state = ComputerDetails.State.ONLINE;
+            } else if (decision.route.isTailscale()) {
+                ts.setHostRoute(details.uuid, decision.route, decision.relay);
+                if (decision.matchedPeer != null && details.uuid != null && !details.uuid.isEmpty()) {
+                    ts.bindHostUuid(details.uuid, decision.matchedPeer);
+                }
+                if (decision.usedLoopback && polledHolder[0] != null) {
+                    details.update(polledHolder[0]);
+                } else if (!TailscaleManager.isLoopbackTargetForUuid(details.uuid)
+                        && details.activeAddress != null
+                        && TailscaleState.LOOPBACK_HOST.equals(details.activeAddress.address)) {
+                    details.activeAddress = null;
+                }
+                details.state = ComputerDetails.State.ONLINE;
+            } else {
+                ts.setHostRoute(details.uuid, TailscaleState.HostRoute.WAN, "");
+                ts.clearActiveTargetUuidIfMatches(details.uuid);
+                if (polledHolder[0] != null) {
+                    details.update(polledHolder[0]);
+                }
+                details.state = ComputerDetails.State.ONLINE;
+            }
+            LimeLog.info("Parallel poll for "+details.name+" returned route="+decision.route+" address="+details.activeAddress);
+            return PollOutcome.ONLINE;
+        }
+
+        ts.clearHostRoute(details.uuid);
+        if (decision.status == TailscaleState.PollStatus.CHECKING) {
+            LimeLog.info("Parallel poll for "+details.name+" waiting for Tailscale recovery");
+            return PollOutcome.CHECKING;
+        }
+
+        LimeLog.info("Parallel poll for "+details.name+" returned OFFLINE");
+        return PollOutcome.OFFLINE;
+    }
+
+    private boolean pollComputer(ComputerDetails details) throws InterruptedException {
+        return pollComputerWithStatus(details) == PollOutcome.ONLINE;
     }
 
     @Override
@@ -836,9 +955,11 @@ public class ComputerManagerService extends Service {
                 @Override
                 public void onAvailable(Network network) {
                     LimeLog.info("Resetting PC state for new available network");
+                    TailscaleManager ts = TailscaleManager.getInstance(ComputerManagerService.this);
                     synchronized (pollingTuples) {
                         for (PollingTuple tuple : pollingTuples) {
                             tuple.computer.state = ComputerDetails.State.UNKNOWN;
+                            ts.clearHostRoute(tuple.computer.uuid);
                             if (listener != null) {
                                 listener.notifyComputerUpdated(tuple.computer);
                             }
@@ -849,9 +970,11 @@ public class ComputerManagerService extends Service {
                 @Override
                 public void onLost(Network network) {
                     LimeLog.info("Offlining PCs due to network loss");
+                    TailscaleManager ts = TailscaleManager.getInstance(ComputerManagerService.this);
                     synchronized (pollingTuples) {
                         for (PollingTuple tuple : pollingTuples) {
                             tuple.computer.state = ComputerDetails.State.OFFLINE;
+                            ts.clearHostRoute(tuple.computer.uuid);
                             if (listener != null) {
                                 listener.notifyComputerUpdated(tuple.computer);
                             }
