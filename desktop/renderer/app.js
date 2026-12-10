@@ -6,13 +6,36 @@ const { normalizeLanguage, translate } = window.sideLanternI18n;
 const byId = (id) => ui.getElementById(id);
 const panels = [...ui.querySelectorAll('[data-panel]')];
 const navButtons = [...ui.querySelectorAll('[data-page]')];
-const titles = { host: 'streamingHost', apps: 'streamingApps', stream: 'streamingSettings', display: 'virtualDisplay' };
+const hostTabButtons = [...ui.querySelectorAll('[data-host-tab]')];
+const hostSubPanels = [...ui.querySelectorAll('[data-host-panel]')];
+const filterButtons = [...ui.querySelectorAll('[data-filter]')];
+const goButtons = [...ui.querySelectorAll('[data-go]')];
+
+const pageTitles = {
+  devices: 'remoteDevices',
+  host: 'thisHost',
+  'client-settings': 'clientSettings'
+};
+const hostTabTitles = {
+  overview: 'hostTabOverview',
+  apps: 'hostTabApps',
+  display: 'hostTabDisplay',
+  settings: 'hostTabSettings'
+};
 const phaseLabels = {
   stopped: 'serviceStopped',
   starting: 'serviceStarting',
   running: 'serviceRunning',
   stopping: 'serviceStopping',
   error: 'serviceError'
+};
+const REMOTE_ACCESS_PHASES = {
+  stopped: 'remoteAccessStopped',
+  starting: 'remoteAccessStarting',
+  needs_login: 'remoteAccessNeedsLogin',
+  needs_machine_auth: 'remoteAccessNeedsApproval',
+  running: 'remoteAccessRunning',
+  error: 'remoteAccessError'
 };
 const displayReasons = new Map([
   'displayProbeError',
@@ -25,6 +48,7 @@ const displayReasons = new Map([
   'macVirtualDisplayEnabled',
   'macVirtualDisplayReady'
 ].map((key) => [translate('zh-CN', key), key]));
+
 const CORE_PERMISSION_IDS = ['screen_recording', 'input'];
 const OPTIONAL_PERMISSION_IDS = ['local_network'];
 const PERMISSION_GUIDE_DETAILS = {
@@ -48,12 +72,22 @@ const PERMISSION_STATUS_LABELS = {
   on_use: 'permissionNotVerified',
   unsupported: 'permissionNotRequired'
 };
+const DISPLAY_MODE_LABELS = {
+  primary: 'displayModePrimary',
+  secondary: 'displayModeSecondary',
+  extend: 'displayModeExtend'
+};
+
 const listData = new WeakMap();
 const pairDialog = byId('pair-dialog');
 const preferencesDialog = byId('preferences-dialog');
 const permissionGuideDialog = byId('permission-guide-dialog');
 const confirmDialog = byId('confirm-dialog');
 const applicationDialog = byId('stream-app-dialog');
+const addDeviceDialog = byId('add-device-dialog');
+const clientPairDialog = byId('client-pair-dialog');
+const launchStreamDialog = byId('launch-stream-dialog');
+
 const applicationFields = {
   name: byId('stream-app-name'),
   command: byId('stream-app-command'),
@@ -61,6 +95,7 @@ const applicationFields = {
   imagePath: byId('stream-app-image')
 };
 const fields = byId('stream-form').elements;
+const clientFields = byId('client-settings-form')?.elements;
 
 let state;
 let busy = false;
@@ -69,7 +104,9 @@ let streamApplied = false;
 let currentPairing;
 let pairValidationFailed = false;
 let confirmation;
-let currentPage = 'host';
+let currentPage = 'devices';
+let currentHostTab = 'overview';
+let deviceFilter = 'all';
 let language;
 let permissionGuideInitialized = false;
 let previousPermissionsReady = false;
@@ -80,6 +117,8 @@ let applications = null;
 let applicationsLoading = false;
 let applicationsError = '';
 let editingApplication;
+let activeClientPair = null;
+let activeLaunchDevice = null;
 
 function t(key, values) {
   return translate(language, key, values);
@@ -92,26 +131,63 @@ function updateLanguage() {
   ui.documentElement.lang = language;
   for (const item of ui.querySelectorAll('[data-i18n]')) item.textContent = t(item.dataset.i18n);
   for (const item of ui.querySelectorAll('[data-i18n-label]')) item.setAttribute('aria-label', t(item.dataset.i18nLabel));
+  for (const item of ui.querySelectorAll('[data-i18n-placeholder]')) item.setAttribute('placeholder', t(item.dataset.i18nPlaceholder));
 }
 
 function setText(id, text) {
   const target = byId(id);
-  if (target.textContent !== text) target.textContent = text;
+  if (target && target.textContent !== text) target.textContent = text;
 }
 
 function setStatusMessage(id, message) {
-  setText(id, message);
-  byId(id).hidden = !message;
+  const target = byId(id);
+  if (!target) return;
+  if (target.textContent !== message) target.textContent = message;
+  target.hidden = !message;
 }
 
 function showError(message) {
   setText('action-message', message);
-  byId('action-notice').hidden = !message;
+  const notice = byId('action-notice');
+  if (notice) notice.hidden = !message;
 }
 
 function errorText(error) {
   const message = error instanceof Error ? error.message : String(error);
   return message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '');
+}
+
+function setBreadcrumb() {
+  if (currentPage === 'host') {
+    setText('breadcrumb', `${t('thisHost')} / ${t(hostTabTitles[currentHostTab] ?? 'hostTabOverview')}`);
+    return;
+  }
+  setText('breadcrumb', t(pageTitles[currentPage] ?? 'remoteDevices'));
+}
+
+function showPage(page) {
+  if (!pageTitles[page]) return;
+  currentPage = page;
+  for (const other of navButtons) {
+    if (other.dataset.page === page) other.setAttribute('aria-current', 'page');
+    else other.removeAttribute('aria-current');
+  }
+  for (const panel of panels) panel.hidden = panel.dataset.panel !== page;
+  setBreadcrumb();
+  if (currentPage === 'host' && currentHostTab === 'apps') void refreshApplications();
+}
+
+function showHostTab(tab) {
+  if (!hostTabTitles[tab]) return;
+  currentHostTab = tab;
+  for (const button of hostTabButtons) {
+    button.setAttribute('aria-selected', String(button.dataset.hostTab === tab));
+  }
+  for (const panel of hostSubPanels) {
+    panel.hidden = panel.dataset.hostPanel !== tab;
+  }
+  setBreadcrumb();
+  if (currentPage === 'host' && currentHostTab === 'apps') void refreshApplications();
 }
 
 function row(label, detail) {
@@ -131,10 +207,10 @@ function row(label, detail) {
   return item;
 }
 
-function itemButton(label, callback, { danger = false, disabled = false } = {}) {
+function itemButton(label, callback, { danger = false, primary = false, small = false, disabled = false } = {}) {
   const button = ui.createElement('button');
   button.type = 'button';
-  button.className = danger ? 'button destructive' : 'button';
+  button.className = `button${primary ? ' primary' : ''}${danger ? ' destructive' : ''}${small ? ' small' : ''}`;
   button.textContent = label;
   button.disabled = disabled;
   button.addEventListener('click', callback);
@@ -143,6 +219,7 @@ function itemButton(label, callback, { danger = false, disabled = false } = {}) 
 
 function renderList(id, data, renderItem, variant) {
   const list = byId(id);
+  if (!list) return;
   const key = JSON.stringify([language, data, variant]);
   if (listData.get(list) !== key) {
     list.replaceChildren(...data.map(renderItem));
@@ -151,8 +228,245 @@ function renderList(id, data, renderItem, variant) {
   list.hidden = data.length === 0;
 }
 
+function platformLabel(platform) {
+  if (platform === 'darwin' || platform === 'macos') return 'macOS';
+  if (platform === 'win32' || platform === 'windows') return 'Windows';
+  if (platform === 'linux') return 'Linux';
+  return 'Desktop';
+}
+
+function routeLabel(device) {
+  if (device.route === 'tailscale') {
+    if (device.connectionMode === 'direct') return { text: t('routeDirect'), style: ' direct' };
+    if (device.connectionMode === 'relay') return { text: t('routeRelay'), style: ' relay' };
+    return { text: t('routeTailscale'), style: '' };
+  }
+  if (device.route === 'lan') return { text: t('routeLan'), style: '' };
+  return { text: t('routeManual'), style: '' };
+}
+
+function isDeviceAvailable(device, snapshot) {
+  if (device.route === 'tailscale') {
+    const tsReady = snapshot.remoteAccess?.enabled === true && snapshot.remoteAccess?.phase === 'running';
+    return tsReady && device.online !== false;
+  }
+  return device.online !== false;
+}
+
+function renderDevicesDashboard(snapshot) {
+  const devices = Array.isArray(snapshot.remoteDevices) ? snapshot.remoteDevices : [];
+  const localName = snapshot.localDeviceName || snapshot.hostname || 'SideLantern';
+  const localOs = platformLabel(snapshot.platform);
+  setText('sidebar-local-name', localName);
+  setText('sidebar-local-meta', t('localMachineMeta', { os: localOs }));
+  setText('summary-local-name', localName);
+  setText('summary-local-meta', snapshot.address ? `${localOs} · ${snapshot.address}` : localOs);
+
+  const allowRemote = snapshot.allowRemoteControl === true || snapshot.phase === 'running';
+  const summarySwitch = byId('summary-host-switch');
+  if (summarySwitch) {
+    summarySwitch.setAttribute('aria-checked', String(allowRemote));
+    summarySwitch.disabled = busy;
+  }
+  const summaryStatus = byId('summary-host-status');
+  if (summaryStatus) {
+    summaryStatus.textContent = t(allowRemote ? 'hostStatusOn' : 'hostStatusOff');
+    summaryStatus.className = `status-pill${allowRemote ? ' on' : ''}`;
+  }
+  setText('summary-host-note', t(allowRemote ? 'hostSummaryOn' : 'hostSummaryOff'));
+  const summaryTray = byId('summary-tray-note');
+  if (summaryTray) summaryTray.hidden = !allowRemote;
+
+  // Player session banner
+  const playerState = snapshot.player;
+  const playerBanner = byId('player-banner');
+  if (playerBanner) {
+    const streaming = playerState && (playerState.phase === 'connecting' || playerState.phase === 'streaming');
+    playerBanner.hidden = !streaming;
+    if (streaming) {
+      const target = playerState.appTitle ? `${playerState.hostName} · ${playerState.appTitle}` : (playerState.hostName || 'Remote');
+      setText('player-status-text', t(playerState.phase === 'streaming' ? 'playerStreaming' : 'playerConnecting', { target }));
+      const stats = playerState.stats;
+      setText('player-stats', stats ? `${stats.width}×${stats.height} · ${Math.round(stats.decodedFps || stats.fps)} FPS · ${stats.rttMs} ms` : '');
+      const stopBtn = byId('stop-remote-stream');
+      if (stopBtn) stopBtn.disabled = busy;
+    }
+  }
+
+  // Recent connected device hero
+  const recent = devices.find((d) => d.id === snapshot.recentHostId)
+    || devices.find((d) => d.paired && isDeviceAvailable(d, snapshot))
+    || null;
+  const recentConnect = byId('recent-connect');
+  const recentApps = byId('recent-apps');
+  if (recent) {
+    const avail = isDeviceAvailable(recent, snapshot);
+    const route = routeLabel(recent);
+    setText('recent-name', recent.name);
+    setText('recent-meta', `${platformLabel(recent.platform)} · ${recent.address}${recent.port !== 47989 ? `:${recent.port}` : ''} · ${route.text}`);
+    if (recentConnect) {
+      recentConnect.disabled = busy || !avail;
+      recentConnect.dataset.hostId = recent.id;
+    }
+    if (recentApps) {
+      recentApps.hidden = !recent.paired || !avail;
+      recentApps.disabled = busy;
+      recentApps.dataset.hostId = recent.id;
+    }
+  } else {
+    setText('recent-name', t('noRecentDevice'));
+    setText('recent-meta', t('noRecentDeviceHelp'));
+    if (recentConnect) {
+      recentConnect.disabled = true;
+      delete recentConnect.dataset.hostId;
+    }
+    if (recentApps) recentApps.hidden = true;
+  }
+
+  // Tailscale summary card on Remote Devices page
+  renderTailscaleSummaryCard(snapshot);
+
+  // Filter & search remote devices
+  const query = (byId('device-search')?.value || '').trim().toLowerCase();
+  const filtered = devices.filter((device) => {
+    const matchesFilter = deviceFilter === 'all' || device.route === deviceFilter;
+    const matchesQuery = !query || [device.name, device.address, device.platform, device.dnsName]
+      .some((field) => String(field || '').toLowerCase().includes(query));
+    return matchesFilter && matchesQuery;
+  });
+
+  setText('remote-device-count', t('deviceCountUnit', { count: filtered.length }));
+  for (const button of filterButtons) {
+    button.setAttribute('aria-pressed', String(button.dataset.filter === deviceFilter));
+  }
+
+  const list = byId('remote-device-list');
+  if (list) {
+    const renderKey = JSON.stringify([language, busy, snapshot.remoteAccess?.phase, filtered]);
+    if (listData.get(list) !== renderKey) {
+      list.replaceChildren();
+      if (!filtered.length) {
+        const empty = ui.createElement('li');
+        empty.className = 'device-empty';
+        empty.textContent = t('noMatchingDevices');
+        list.append(empty);
+      } else {
+        for (const device of filtered) {
+          const avail = isDeviceAvailable(device, snapshot);
+          const item = ui.createElement('li');
+          item.className = 'device-row';
+
+          const badgeIcon = ui.createElement('span');
+          badgeIcon.className = `device-icon${device.platform === 'macos' ? ' mac' : ''}${avail ? '' : ' offline'}`;
+          badgeIcon.textContent = device.platform === 'macos' ? 'Mac' : (device.platform === 'windows' ? 'Win' : 'PC');
+
+          const info = ui.createElement('div');
+          const title = ui.createElement('strong');
+          title.textContent = device.name;
+          const statusStr = !avail
+            ? t('deviceOffline')
+            : (device.paired ? t('devicePairedTag') : t('deviceUnpaired'));
+          const addrText = device.port && device.port !== 47989 ? `${device.address}:${device.port}` : device.address;
+          const subtitle = ui.createElement('small');
+          subtitle.textContent = `${platformLabel(device.platform)} · ${addrText} · ${statusStr}`;
+          info.append(title, subtitle);
+
+          const route = routeLabel(device);
+          const routeBadge = ui.createElement('span');
+          routeBadge.className = `route-badge${route.style}`;
+          routeBadge.textContent = route.text;
+
+          const actions = ui.createElement('div');
+          actions.className = 'inline-controls';
+          if (avail && device.paired) {
+            actions.append(
+              itemButton(t('actionConnect'), () => startQuickStream(device), { primary: true, small: true, disabled: busy }),
+              itemButton(t('actionApps'), () => openLaunchDialog(device), { small: true, disabled: busy })
+            );
+          } else if (avail) {
+            actions.append(
+              itemButton(t('actionPair'), () => startClientPairing(device), { small: true, disabled: busy })
+            );
+          } else {
+            actions.append(
+              itemButton(t('actionUnavailable'), () => {}, { small: true, disabled: true })
+            );
+          }
+          if (device.manual) {
+            actions.append(itemButton(t('actionRemove'), () => ask({
+              title: 'removeHostTitle',
+              detail: 'removeHostDetail',
+              values: { device: device.name },
+              label: 'actionRemove',
+              command: () => run(() => api.removeRemoteHost(device.id))
+            }), { danger: true, small: true, disabled: busy }));
+          }
+
+          item.append(badgeIcon, info, routeBadge, actions);
+          list.append(item);
+        }
+      }
+      listData.set(list, renderKey);
+    }
+  }
+}
+
+function renderTailscaleSummaryCard(snapshot) {
+  const card = byId('tailscale-summary-card');
+  if (!card) return;
+  const ts = snapshot.remoteAccess || {};
+  const available = ts.available === true;
+  const enabled = ts.enabled === true;
+  const phase = ts.phase || 'stopped';
+
+  const statusPill = byId('tailscale-summary-status');
+  if (statusPill) {
+    statusPill.textContent = t(REMOTE_ACCESS_PHASES[phase] ?? 'remoteAccessStopped');
+    const cls = phase === 'running' ? ' on' : phase === 'error' ? ' error' : (phase === 'needs_login' || phase === 'needs_machine_auth' || phase === 'starting') ? ' warn' : '';
+    statusPill.className = `status-pill${cls}`;
+  }
+
+  let detail = available ? t('tailscaleCardHelp') : t('tailscaleNotAvailable');
+  if (available) {
+    if (phase === 'needs_login') detail = t('remoteAccessNeedsLoginHelp');
+    else if (phase === 'needs_machine_auth') detail = t('remoteAccessNeedsApprovalHelp');
+    else if (phase === 'running' && (ts.displayAddress || ts.ip)) {
+      const target = ts.dnsName ? `${ts.displayAddress || ts.ip} (${ts.dnsName})` : (ts.displayAddress || ts.ip);
+      const modeKey = ts.connectionMode === 'direct'
+        ? 'remoteAccessModeDirect'
+        : ts.connectionMode === 'relay' ? 'remoteAccessModeRelay' : 'remoteAccessModeIdle';
+      detail = t(modeKey, { target });
+    }
+  }
+  setText('tailscale-summary-detail', detail);
+  setStatusMessage('tailscale-summary-error', ts.error || '');
+  setText('tailscale-summary-ip', phase === 'running' ? (ts.displayAddress || ts.ip || '') : '');
+
+  const tsSwitch = byId('tailscale-summary-switch');
+  if (tsSwitch) {
+    tsSwitch.setAttribute('aria-checked', String(enabled));
+    tsSwitch.disabled = busy || !available;
+  }
+  const loginBtn = byId('tailscale-summary-login');
+  if (loginBtn) {
+    loginBtn.hidden = !available || !enabled || (phase !== 'needs_login' && phase !== 'needs_machine_auth');
+    loginBtn.disabled = busy;
+  }
+  const copyBtn = byId('tailscale-summary-copy');
+  if (copyBtn) {
+    copyBtn.hidden = !available || !(phase === 'running' && (ts.displayAddress || ts.ip));
+    copyBtn.disabled = busy;
+  }
+  const logoutBtn = byId('tailscale-summary-logout');
+  if (logoutBtn) {
+    logoutBtn.hidden = !available || !(enabled && (phase === 'running' || phase === 'needs_machine_auth'));
+    logoutBtn.disabled = busy;
+  }
+}
+
 function renderHost(snapshot) {
   const running = snapshot.phase === 'running';
+  const allowRemote = snapshot.allowRemoteControl === true || running;
   const activeSessions = Array.isArray(snapshot.sessions) ? snapshot.sessions : [];
   const devices = snapshot.devices ?? [];
   const liveDevices = new Set(activeSessions.map(({ deviceId }) => deviceId).filter(Boolean));
@@ -160,13 +474,24 @@ function renderHost(snapshot) {
 
   byId('host-phase').dataset.phase = snapshot.phase;
   setText('host-phase', t(activeSessions.length ? 'streaming' : phaseLabels[snapshot.phase] ?? 'statusUnknown'));
-  setText('hostname', snapshot.hostname || 'SideLantern');
+  setText('hostname', snapshot.localDeviceName || snapshot.hostname || 'SideLantern');
   setText('address-value', snapshot.address || '');
   byId('host-address').hidden = !snapshot.address;
   const remoteAddress = snapshot.remoteAccess?.displayAddress || '';
   setText('remote-address-value', remoteAddress);
   byId('host-remote-address').hidden = !remoteAddress;
   setStatusMessage('host-error', snapshot.error || '');
+
+  const trayNote = byId('host-tray-note');
+  if (trayNote) trayNote.hidden = !allowRemote;
+  const migratedNote = byId('host-migrated-note');
+  if (migratedNote) migratedNote.hidden = !(snapshot.migratedFromLegacyHost === true && allowRemote);
+
+  const hostAllowSwitch = byId('host-allow-switch');
+  if (hostAllowSwitch) {
+    hostAllowSwitch.setAttribute('aria-checked', String(allowRemote));
+    hostAllowSwitch.disabled = busy || snapshot.phase === 'starting' || snapshot.phase === 'stopping';
+  }
 
   const serviceButton = byId('service-toggle');
   serviceButton.disabled = busy || snapshot.phase === 'starting' || snapshot.phase === 'stopping';
@@ -220,15 +545,6 @@ function renderHost(snapshot) {
   renderPermissions(snapshot);
   renderRemoteAccess(snapshot);
 }
-
-const REMOTE_ACCESS_PHASES = {
-  stopped: 'remoteAccessStopped',
-  starting: 'remoteAccessStarting',
-  needs_login: 'remoteAccessNeedsLogin',
-  needs_machine_auth: 'remoteAccessNeedsApproval',
-  running: 'remoteAccessRunning',
-  error: 'remoteAccessError'
-};
 
 function renderRemoteAccess(snapshot) {
   const card = byId('remote-access-card');
@@ -321,9 +637,8 @@ function buildPermissionStepItem(permission, snapshot, { optional = false } = {}
     const button = itemButton(
       t(useSettingsDirectly ? 'openSettings' : 'permissionGrantNow'),
       () => triggerPermissionAction(permission.id, { openSettingsOnly: useSettingsDirectly }),
-      { disabled: busy }
+      { primary: !optional, disabled: busy }
     );
-    if (!optional) button.className = 'button primary';
     item.append(button);
   }
   return item;
@@ -393,8 +708,9 @@ function renderPermissions(snapshot) {
   const missingCount = corePermissions.filter((item) => item.status !== 'granted').length;
   const needsRestart = corePermissions.some((item) => item.status === 'restart_required');
   const allReady = missingCount === 0 && !needsRestart;
+  const hostActiveOrEnabled = snapshot.allowRemoteControl === true || snapshot.phase === 'running';
 
-  if (!permissionGuideInitialized && snapshot.preferences) {
+  if (!permissionGuideInitialized && snapshot.preferences && hostActiveOrEnabled) {
     permissionGuideInitialized = true;
     const saved = snapshot.preferences.permissionGuide;
     if (!saved?.complete) {
@@ -485,6 +801,20 @@ function renderStream(snapshot) {
     : streamApplied ? 'settingsApplied' : 'settingsApplyOnSave'));
 }
 
+function renderClientSettings(snapshot) {
+  const cs = snapshot.clientSettings;
+  if (!cs || !clientFields) return;
+  if (clientFields.resolution) clientFields.resolution.value = cs.resolution;
+  if (clientFields.fps) clientFields.fps.value = String(cs.fps);
+  if (clientFields.bitrateMbps) clientFields.bitrateMbps.value = String(Math.round((cs.bitrateKbps || 20000) / 1000));
+  if (clientFields.codec) clientFields.codec.value = cs.codec;
+  if (clientFields.displayMode) clientFields.displayMode.value = cs.displayMode;
+  if (clientFields.captureSystemKeys) clientFields.captureSystemKeys.checked = cs.captureSystemKeys === true;
+  if (clientFields.mouseMode) clientFields.mouseMode.value = cs.mouseMode;
+  if (clientFields.windowMode) clientFields.windowMode.value = cs.windowMode;
+  if (clientFields.hostAudio) clientFields.hostAudio.checked = cs.hostAudio === true;
+}
+
 function renderApplications() {
   const running = state?.phase === 'running';
   const items = running ? applications ?? [] : [];
@@ -496,23 +826,23 @@ function renderApplications() {
   const status = !running ? t('startServiceToReadApps') : applicationsLoading ? t('loadingApps')
     : applicationsError || (applications === null ? t('loadingApps') : items.length ? '' : t('noStreamApps'));
   setStatusMessage('app-list-status', status);
-  renderList('stream-app-list', items.map(app => ({...app, canEdit})), (app) => {
+  renderList('stream-app-list', items.map(app => ({ ...app, canEdit })), (app) => {
     const item = row(app.name, app.command || t('noLaunchCommand'));
     const actions = ui.createElement('div');
     actions.className = 'inline-controls';
     actions.append(
-      itemButton(t('editApp'), () => openApplication(app), {disabled: !app.canEdit}),
+      itemButton(t('editApp'), () => openApplication(app), { disabled: !app.canEdit }),
       itemButton(t('deleteApp'), () => ask({
         title: 'deleteStreamAppTitle',
         detail: 'deleteStreamAppDetail',
-        values: {app: app.name},
+        values: { app: app.name },
         label: 'deleteApp',
         command: async () => {
-          if (await run(() => api.deleteApplication({index: app.index, revision: app.revision}))) {
+          if (await run(() => api.deleteApplication({ index: app.index, revision: app.revision }))) {
             await refreshApplications();
           }
         }
-      }), {danger: true, disabled: !app.canEdit})
+      }), { danger: true, disabled: !app.canEdit })
     );
     item.append(actions);
     return item;
@@ -534,9 +864,9 @@ async function refreshApplications() {
   }
 }
 
-function openApplication(app = {index: -1}) {
+function openApplication(app = { index: -1 }) {
   if (state?.phase !== 'running' || busy) return;
-  editingApplication = {index: app.index, revision: app.revision};
+  editingApplication = { index: app.index, revision: app.revision };
   for (const [name, field] of Object.entries(applicationFields)) field.value = app[name] ?? '';
   setStatusMessage('stream-app-feedback', '');
   renderApplications();
@@ -627,12 +957,15 @@ function renderPreferences(snapshot) {
 
 function render() {
   updateLanguage();
-  setText('breadcrumb', t(titles[currentPage]));
-  byId('refresh').disabled = busy;
+  setBreadcrumb();
+  if (byId('refresh')) byId('refresh').disabled = busy;
+  if (byId('refresh-devices')) byId('refresh-devices').disabled = busy;
   if (!state) return;
+  renderDevicesDashboard(state);
   renderHost(state);
   renderApplications();
   renderStream(state);
+  renderClientSettings(state);
   renderDisplay(state);
   renderPreferences(state);
   renderPairing();
@@ -648,7 +981,7 @@ function receiveState(next) {
     applicationsError = '';
   }
   render();
-  if (phaseChanged && currentPage === 'apps') void refreshApplications();
+  if (phaseChanged && currentPage === 'host' && currentHostTab === 'apps') void refreshApplications();
 }
 
 async function run(command, report = showError) {
@@ -667,6 +1000,119 @@ async function run(command, report = showError) {
     busy = false;
     render();
   }
+}
+
+function generateFourDigitPin() {
+  if (window.crypto?.getRandomValues) {
+    const arr = new Uint32Array(1);
+    window.crypto.getRandomValues(arr);
+    return String(1000 + (arr[0] % 9000));
+  }
+  return String(Math.floor(1000 + Math.random() * 9000));
+}
+
+async function startClientPairing(device) {
+  if (busy || !api?.pairRemoteHost || !clientPairDialog) return;
+  const pin = generateFourDigitPin();
+  activeClientPair = { device, pin };
+  setText('client-pair-heading', t('clientPairTitle', { device: device.name }));
+  setText('client-pair-pin', pin);
+  setText('client-pair-status', t('clientPairWaiting'));
+  setStatusMessage('client-pair-error', '');
+  clientPairDialog.showModal();
+
+  try {
+    const nextState = await api.pairRemoteHost({ hostId: device.id, pin });
+    receiveState(nextState);
+    if (clientPairDialog.open) clientPairDialog.close();
+  } catch (error) {
+    if (clientPairDialog.open) {
+      setStatusMessage('client-pair-error', errorText(error));
+      setText('client-pair-status', '');
+    }
+  } finally {
+    activeClientPair = null;
+  }
+}
+
+async function startQuickStream(device) {
+  if (busy || !api?.startRemoteStream) return;
+  await run(() => api.startRemoteStream({
+    hostId: device.id,
+    displayMode: state?.clientSettings?.displayMode || 'primary'
+  }));
+}
+
+async function openLaunchDialog(device) {
+  if (busy || !api?.getRemoteHostDetails || !launchStreamDialog) return;
+  activeLaunchDevice = device;
+  setText('launch-stream-heading', t('launchStreamTitle', { device: device.name }));
+  setText('launch-stream-status', t('launchStreamLoading'));
+  setStatusMessage('launch-stream-mode-note', '');
+  setStatusMessage('launch-stream-error', '');
+  const appSelect = byId('launch-stream-app');
+  const modeSelect = byId('launch-stream-mode');
+  const submitBtn = byId('launch-stream-submit');
+  appSelect.replaceChildren();
+  modeSelect.replaceChildren();
+  appSelect.disabled = true;
+  modeSelect.disabled = true;
+  submitBtn.disabled = true;
+  launchStreamDialog.showModal();
+
+  try {
+    const details = await api.getRemoteHostDetails(device.id);
+    if (!launchStreamDialog.open || activeLaunchDevice?.id !== device.id) return;
+    setText('launch-stream-status', '');
+    const apps = details.apps || [];
+    for (const app of apps) {
+      const opt = ui.createElement('option');
+      opt.value = String(app.id);
+      opt.textContent = app.title;
+      appSelect.append(opt);
+    }
+    const modes = details.streamModes?.modes || [{ id: 'primary', available: true }];
+    for (const mode of modes) {
+      const opt = ui.createElement('option');
+      opt.value = mode.id;
+      opt.textContent = t(DISPLAY_MODE_LABELS[mode.id] ?? mode.id);
+      opt.disabled = !mode.available;
+      modeSelect.append(opt);
+    }
+    const preferredMode = state?.clientSettings?.displayMode || 'primary';
+    if (modes.some(m => m.id === preferredMode && m.available)) {
+      modeSelect.value = preferredMode;
+    } else {
+      const firstAvail = modes.find(m => m.available);
+      if (firstAvail) modeSelect.value = firstAvail.id;
+    }
+    if (details.streamModes?.supported === false) {
+      setStatusMessage('launch-stream-mode-note', t('displayModeFallbackNote'));
+    }
+    appSelect.disabled = apps.length === 0;
+    modeSelect.disabled = false;
+    submitBtn.disabled = apps.length === 0;
+  } catch (error) {
+    setText('launch-stream-status', '');
+    setStatusMessage('launch-stream-error', errorText(error));
+  }
+}
+
+function toggleAllowRemoteControl() {
+  if (!state || busy || !api?.setAllowRemoteControl) return;
+  const currentlyOn = state.allowRemoteControl === true || state.phase === 'running';
+  const next = !currentlyOn;
+  const execute = () => run(() => api.setAllowRemoteControl(next));
+  if (!next && state.phase === 'running' && state.sessions?.length) {
+    ask({
+      title: 'stopServiceTitle',
+      detail: 'stopServiceDetail',
+      label: 'stopService',
+      command: execute
+    });
+    return;
+  }
+  void execute();
 }
 
 function renderConfirmation() {
@@ -703,21 +1149,148 @@ function openPairing(pairing) {
   byId('pair-pin').focus();
 }
 
+// Navigation listeners
 for (const button of navButtons) {
+  button.addEventListener('click', () => showPage(button.dataset.page));
+}
+for (const button of goButtons) {
+  button.addEventListener('click', () => showPage(button.dataset.go));
+}
+for (const button of hostTabButtons) {
+  button.addEventListener('click', () => showHostTab(button.dataset.hostTab));
+}
+for (const button of filterButtons) {
   button.addEventListener('click', () => {
-    currentPage = button.dataset.page;
-    for (const other of navButtons) other.removeAttribute('aria-current');
-    button.setAttribute('aria-current', 'page');
-    for (const panel of panels) panel.hidden = panel.dataset.panel !== currentPage;
-    setText('breadcrumb', t(titles[currentPage]));
-    if (currentPage === 'apps') void refreshApplications();
+    deviceFilter = button.dataset.filter;
+    if (state) renderDevicesDashboard(state);
   });
 }
-
 for (const button of ui.querySelectorAll('[data-close]')) {
   button.addEventListener('click', () => button.closest('dialog').close());
 }
 
+byId('device-search')?.addEventListener('input', () => {
+  if (state) renderDevicesDashboard(state);
+});
+byId('refresh-devices')?.addEventListener('click', () => run(() => api.refreshRemoteDevices()));
+byId('add-device')?.addEventListener('click', () => {
+  if (!addDeviceDialog) return;
+  byId('add-device-form')?.reset?.();
+  if (byId('add-device-port')) byId('add-device-port').value = '47989';
+  setStatusMessage('add-device-feedback', '');
+  addDeviceDialog.showModal();
+  byId('add-device-address')?.focus();
+});
+byId('add-device-form')?.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const payload = {
+    name: byId('add-device-name').value.trim(),
+    address: byId('add-device-address').value.trim(),
+    port: Number(byId('add-device-port').value || 47989)
+  };
+  if (await run(() => api.addRemoteHost(payload), (msg) => setStatusMessage('add-device-feedback', msg))) {
+    if (addDeviceDialog.open) addDeviceDialog.close();
+  }
+});
+
+byId('client-pair-cancel')?.addEventListener('click', () => {
+  void api?.cancelRemotePairing?.();
+  clientPairDialog?.close();
+});
+clientPairDialog?.addEventListener('close', () => {
+  if (activeClientPair) {
+    activeClientPair = null;
+    void api?.cancelRemotePairing?.();
+  }
+});
+
+byId('launch-stream-form')?.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (!activeLaunchDevice) return;
+  const appSelect = byId('launch-stream-app');
+  const modeSelect = byId('launch-stream-mode');
+  const appId = Number(appSelect.value);
+  const selectedOpt = appSelect.options?.[appSelect.selectedIndex];
+  const payload = {
+    hostId: activeLaunchDevice.id,
+    appId,
+    appTitle: selectedOpt?.textContent || '',
+    displayMode: modeSelect.value || 'primary'
+  };
+  if (await run(() => api.startRemoteStream(payload), (msg) => setStatusMessage('launch-stream-error', msg))) {
+    if (launchStreamDialog.open) launchStreamDialog.close();
+  }
+});
+launchStreamDialog?.addEventListener('close', () => { activeLaunchDevice = null; });
+
+byId('recent-connect')?.addEventListener('click', () => {
+  const hostId = byId('recent-connect')?.dataset.hostId;
+  const device = state?.remoteDevices?.find(d => d.id === hostId);
+  if (!device) return;
+  if (device.paired) void startQuickStream(device);
+  else void startClientPairing(device);
+});
+byId('recent-apps')?.addEventListener('click', () => {
+  const hostId = byId('recent-apps')?.dataset.hostId;
+  const device = state?.remoteDevices?.find(d => d.id === hostId);
+  if (device) void openLaunchDialog(device);
+});
+byId('stop-remote-stream')?.addEventListener('click', () => {
+  void run(() => api.stopRemoteStream({ cancelRemote: false }));
+});
+
+byId('summary-host-switch')?.addEventListener('click', toggleAllowRemoteControl);
+byId('host-allow-switch')?.addEventListener('click', toggleAllowRemoteControl);
+
+// Tailscale summary card controls
+byId('tailscale-summary-switch')?.addEventListener('click', () => {
+  if (!state || busy || state.remoteAccess?.available !== true) return;
+  void run(() => api.setRemoteAccessEnabled(state.remoteAccess.enabled !== true));
+});
+byId('tailscale-summary-login')?.addEventListener('click', () => {
+  if (!state || busy) return;
+  void run(() => api.loginRemoteAccess());
+});
+byId('tailscale-summary-copy')?.addEventListener('click', () => {
+  const target = state?.remoteAccess?.displayAddress || state?.remoteAccess?.ip;
+  if (!target || busy || !api?.copyText) return;
+  void run(async () => {
+    await api.copyText(target);
+    showError(t('remoteAccessCopied'));
+    return state;
+  });
+});
+byId('tailscale-summary-logout')?.addEventListener('click', () => {
+  if (!state || busy) return;
+  ask({
+    title: 'remoteAccessLogoutTitle',
+    detail: 'remoteAccessLogoutDetail',
+    label: 'remoteAccessSignOut',
+    command: () => run(() => api.logoutRemoteAccess())
+  });
+});
+
+// Client streaming settings form
+byId('client-settings-form')?.addEventListener('change', async () => {
+  if (busy || !api?.setClientStreamSettings || !clientFields) return;
+  const bitrateMbps = Number(clientFields.bitrateMbps?.value || 20);
+  const patch = {
+    resolution: clientFields.resolution?.value,
+    fps: Number(clientFields.fps?.value || 60),
+    bitrateKbps: Math.round(bitrateMbps * 1000),
+    codec: clientFields.codec?.value,
+    displayMode: clientFields.displayMode?.value,
+    captureSystemKeys: Boolean(clientFields.captureSystemKeys?.checked),
+    mouseMode: clientFields.mouseMode?.value,
+    windowMode: clientFields.windowMode?.value,
+    hostAudio: Boolean(clientFields.hostAudio?.checked)
+  };
+  if (await run(() => api.setClientStreamSettings(patch), (msg) => setStatusMessage('client-settings-feedback', msg))) {
+    setStatusMessage('client-settings-feedback', t('clientSettingsSaved'));
+  }
+});
+
+// Existing Host handlers (fully preserved)
 byId('confirm-action').addEventListener('click', () => {
   const command = confirmation?.command;
   confirmDialog.close();
@@ -749,7 +1322,7 @@ applicationDialog.addEventListener('close', () => { editingApplication = undefin
 byId('stream-app-form').addEventListener('submit', async (event) => {
   event.preventDefault();
   if (!editingApplication || state?.phase !== 'running') return;
-  const changes = {...editingApplication};
+  const changes = { ...editingApplication };
   for (const [name, field] of Object.entries(applicationFields)) changes[name] = field.value;
   if (await run(() => api.saveApplication(changes), message => setStatusMessage('stream-app-feedback', message))) {
     if (applicationDialog.open) applicationDialog.close();
@@ -914,13 +1487,13 @@ byId('remote-access-logout')?.addEventListener('click', () => {
 });
 
 function reportPermissionFeedback(key, values) {
-  return message => { permissionFeedback = message ? {key, values} : undefined; };
+  return message => { permissionFeedback = message ? { key, values } : undefined; };
 }
 
 function openMacSettings(id) {
   const pane = id === 'system_audio' ? 'screen_recording' : id;
   return run(() => api.openPermissionSettings(id), reportPermissionFeedback('permissionManualPath',
-    () => ({permission: t(PERMISSION_LABELS[pane])})));
+    () => ({ permission: t(PERMISSION_LABELS[pane]) })));
 }
 
 function triggerPermissionAction(id, { openSettingsOnly = false } = {}) {

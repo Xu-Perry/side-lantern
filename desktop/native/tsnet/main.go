@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/signal"
@@ -26,7 +27,11 @@ type emitter struct {
 }
 
 func newEmitter() *emitter {
-	enc := json.NewEncoder(os.Stdout)
+	return newEmitterWithWriter(os.Stdout)
+}
+
+func newEmitterWithWriter(w io.Writer) *emitter {
+	enc := json.NewEncoder(w)
 	enc.SetEscapeHTML(false)
 	return &emitter{enc: enc}
 }
@@ -37,25 +42,45 @@ func (e *emitter) emit(ev Event) {
 	_ = e.enc.Encode(ev)
 }
 
+// tsnetNode abstracts *tsnet.Server for unit testing.
+type tsnetNode interface {
+	PacketListener
+	Dialer
+	Close() error
+}
+
+// statusClient abstracts *local.Client for unit testing.
+type statusClient interface {
+	Status(ctx context.Context) (*ipnstate.Status, error)
+	StartLoginInteractive(ctx context.Context) error
+	Logout(ctx context.Context) error
+	WatchIPNBus(ctx context.Context, mask ipn.NotifyWatchOpt) (*local.IPNBusWatcher, error)
+}
+
 type helper struct {
 	out *emitter
 
-	mu         sync.Mutex
-	ctx        context.Context
-	cancel     context.CancelFunc
-	server     *tsnet.Server
-	lc         *local.Client
-	proxy      *PortProxy
-	basePort   int
-	hostname   string
-	lastAuth   string
-	watchWG    sync.WaitGroup
+	mu             sync.Mutex
+	ctx            context.Context
+	cancel         context.CancelFunc
+	server         tsnetNode
+	lc             statusClient
+	proxy          *PortProxy
+	outbound       *OutboundProxy
+	basePort       int
+	hostname       string
+	hostingEnabled bool
+	lastAuth       string
+	lastPeersJSON  string
+	watchWG        sync.WaitGroup
 }
 
 func newHelper(out *emitter) *helper {
 	return &helper{
-		out:   out,
-		proxy: &PortProxy{},
+		out:            out,
+		proxy:          &PortProxy{},
+		outbound:       &OutboundProxy{},
+		hostingEnabled: true,
 	}
 }
 
@@ -74,13 +99,22 @@ func (h *helper) start(cmd Command) {
 		h.emitError(errors.New("stateDir is required"))
 		return
 	}
-	if _, err := AllowedPorts(cmd.BasePort); err != nil {
+	basePort := cmd.BasePort
+	if basePort == 0 {
+		basePort = DefaultBasePort
+	}
+	if _, err := AllowedPorts(basePort); err != nil {
 		h.emitError(err)
 		return
 	}
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		h.emitError(fmt.Errorf("create state directory: %w", err))
 		return
+	}
+
+	hostingEnabled := true
+	if cmd.HostingEnabled != nil {
+		hostingEnabled = *cmd.HostingEnabled
 	}
 
 	hostname := SanitizeHostname(cmd.Hostname)
@@ -101,12 +135,20 @@ func (h *helper) start(cmd Command) {
 	h.cancel = cancel
 	h.server = srv
 	h.proxy = &PortProxy{}
-	h.basePort = cmd.BasePort
+	h.outbound = &OutboundProxy{}
+	h.basePort = basePort
 	h.hostname = hostname
+	h.hostingEnabled = hostingEnabled
 	h.lastAuth = ""
+	h.lastPeersJSON = ""
 	h.mu.Unlock()
 
-	h.out.emit(Event{Type: "status", Phase: "starting", Hostname: hostname})
+	h.out.emit(Event{
+		Type:           "status",
+		Phase:          "starting",
+		Hostname:       hostname,
+		HostingEnabled: boolPtr(hostingEnabled),
+	})
 
 	if err := srv.Start(); err != nil {
 		h.emitError(fmt.Errorf("start tsnet server: %w", err))
@@ -122,7 +164,7 @@ func (h *helper) start(cmd Command) {
 	}
 
 	h.mu.Lock()
-	if h.server != srv {
+	if h.server != tsnetNode(srv) {
 		h.mu.Unlock()
 		return
 	}
@@ -130,12 +172,12 @@ func (h *helper) start(cmd Command) {
 	h.mu.Unlock()
 
 	h.watchWG.Add(2)
-	go h.watchLoop(ctx, srv, lc)
+	go h.watchLoop(ctx, lc)
 	go h.pollLoop(ctx, lc)
 	h.refreshStatus()
 }
 
-func (h *helper) watchLoop(ctx context.Context, srv *tsnet.Server, lc *local.Client) {
+func (h *helper) watchLoop(ctx context.Context, lc statusClient) {
 	defer h.watchWG.Done()
 	for ctx.Err() == nil {
 		watcher, err := lc.WatchIPNBus(ctx, ipn.NotifyInitialState|ipn.NotifyInitialStatus)
@@ -163,10 +205,9 @@ func (h *helper) watchLoop(ctx context.Context, srv *tsnet.Server, lc *local.Cli
 			}
 		}
 	}
-	_ = srv
 }
 
-func (h *helper) pollLoop(ctx context.Context, lc *local.Client) {
+func (h *helper) pollLoop(ctx context.Context, lc statusClient) {
 	defer h.watchWG.Done()
 	ticker := time.NewTicker(10 * time.Second)
 	defer ticker.Stop()
@@ -227,14 +268,24 @@ func (h *helper) logout() {
 	ctx := h.ctx
 	lc := h.lc
 	proxy := h.proxy
+	outbound := h.outbound
+	hostingEnabled := h.hostingEnabled
 	h.lastAuth = ""
+	h.lastPeersJSON = ""
 	h.mu.Unlock()
 
 	if proxy != nil {
 		_ = proxy.Close()
 	}
+	if outbound != nil {
+		wasActive := outbound.Active()
+		_ = outbound.Close()
+		if wasActive {
+			h.out.emit(Event{Type: "target_cleared"})
+		}
+	}
 	if lc == nil || ctx == nil {
-		h.out.emit(Event{Type: "status", Phase: "stopped"})
+		h.out.emit(Event{Type: "status", Phase: "stopped", HostingEnabled: boolPtr(hostingEnabled)})
 		return
 	}
 
@@ -244,7 +295,180 @@ func (h *helper) logout() {
 		h.emitError(fmt.Errorf("logout: %w", err))
 		return
 	}
+	emptyPeers := []PeerInfo{}
+	h.out.emit(Event{Type: "peers", Peers: &emptyPeers})
 	h.refreshStatus()
+}
+
+func (h *helper) setHosting(cmd Command) {
+	enabledPtr := cmd.Enabled
+	if enabledPtr == nil {
+		enabledPtr = cmd.HostingEnabled
+	}
+	if enabledPtr == nil {
+		h.emitError(errors.New("set_hosting requires enabled boolean"))
+		return
+	}
+	if cmd.BasePort != 0 {
+		if _, err := AllowedPorts(cmd.BasePort); err != nil {
+			h.emitError(err)
+			return
+		}
+	}
+
+	h.mu.Lock()
+	h.hostingEnabled = *enabledPtr
+	if cmd.BasePort != 0 {
+		h.basePort = cmd.BasePort
+	}
+	proxy := h.proxy
+	hasClient := h.lc != nil && h.ctx != nil && h.server != nil
+	hostingEnabled := h.hostingEnabled
+	hostname := h.hostname
+	h.mu.Unlock()
+
+	if !hostingEnabled && proxy != nil {
+		_ = proxy.Close()
+	}
+
+	if hasClient {
+		h.refreshStatus()
+	} else {
+		h.out.emit(Event{
+			Type:           "status",
+			Phase:          "stopped",
+			Hostname:       hostname,
+			HostingEnabled: boolPtr(hostingEnabled),
+		})
+	}
+}
+
+func (h *helper) refreshPeers(forceEmit bool) {
+	h.mu.Lock()
+	ctx := h.ctx
+	lc := h.lc
+	h.mu.Unlock()
+
+	if lc == nil || ctx == nil {
+		if forceEmit {
+			empty := []PeerInfo{}
+			h.out.emit(Event{Type: "peers", Peers: &empty})
+		}
+		return
+	}
+
+	reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	st, err := lc.Status(reqCtx)
+	if err != nil || st == nil {
+		if forceEmit && ctx.Err() == nil && err != nil {
+			h.emitError(fmt.Errorf("query peers: %w", err))
+		}
+		return
+	}
+
+	h.emitPeersFromStatus(st, forceEmit)
+}
+
+func (h *helper) emitPeersFromStatus(st *ipnstate.Status, forceEmit bool) {
+	peers := extractPeers(st)
+	encoded, _ := json.Marshal(peers)
+	serialized := string(encoded)
+
+	h.mu.Lock()
+	changed := serialized != h.lastPeersJSON
+	if changed {
+		h.lastPeersJSON = serialized
+	}
+	h.mu.Unlock()
+
+	if forceEmit || changed {
+		h.out.emit(Event{Type: "peers", Peers: &peers})
+	}
+}
+
+func (h *helper) probeHost(cmd Command) {
+	requestID := strings.TrimSpace(cmd.RequestID)
+	h.mu.Lock()
+	ctx := h.ctx
+	srv := h.server
+	h.mu.Unlock()
+
+	if ctx == nil || srv == nil {
+		h.out.emit(Event{
+			Type:      "probe_result",
+			RequestID: requestID,
+			OK:        boolPtr(false),
+			Error:     "remote access service is not running",
+		})
+		return
+	}
+
+	basePort := cmd.BasePort
+	if basePort == 0 {
+		basePort = DefaultBasePort
+	}
+	timeout := time.Duration(cmd.TimeoutMs) * time.Millisecond
+
+	h.watchWG.Add(1)
+	go func() {
+		defer h.watchWG.Done()
+		err := ProbeTCP(ctx, srv, cmd.TargetIP, basePort, timeout)
+		if err != nil {
+			h.out.emit(Event{
+				Type:      "probe_result",
+				RequestID: requestID,
+				OK:        boolPtr(false),
+				Error:     err.Error(),
+			})
+			return
+		}
+		h.out.emit(Event{
+			Type:      "probe_result",
+			RequestID: requestID,
+			OK:        boolPtr(true),
+		})
+	}()
+}
+
+func (h *helper) selectTarget(cmd Command) {
+	h.mu.Lock()
+	ctx := h.ctx
+	srv := h.server
+	outbound := h.outbound
+	h.mu.Unlock()
+
+	if ctx == nil || srv == nil || outbound == nil {
+		h.emitError(errors.New("remote access service is not running"))
+		return
+	}
+	basePort := cmd.BasePort
+	if basePort == 0 {
+		basePort = DefaultBasePort
+	}
+	localPorts, err := outbound.SelectTarget(ctx, srv, cmd.TargetIP, basePort)
+	if err != nil {
+		h.emitError(err)
+		return
+	}
+	targetIP := strings.TrimSpace(cmd.TargetIP)
+	h.out.emit(Event{
+		Type:       "target_ready",
+		TargetIP:   targetIP,
+		BasePort:   basePort,
+		LocalPorts: &localPorts,
+	})
+}
+
+func (h *helper) clearTarget() {
+	h.mu.Lock()
+	outbound := h.outbound
+	h.mu.Unlock()
+
+	if outbound != nil {
+		_ = outbound.Close()
+	}
+	h.out.emit(Event{Type: "target_cleared"})
 }
 
 func (h *helper) refreshStatus() {
@@ -255,10 +479,11 @@ func (h *helper) refreshStatus() {
 	proxy := h.proxy
 	basePort := h.basePort
 	hostname := h.hostname
+	hostingEnabled := h.hostingEnabled
 	h.mu.Unlock()
 
 	if lc == nil || ctx == nil || srv == nil {
-		h.out.emit(Event{Type: "status", Phase: "stopped"})
+		h.out.emit(Event{Type: "status", Phase: "stopped", HostingEnabled: boolPtr(hostingEnabled)})
 		return
 	}
 
@@ -272,8 +497,8 @@ func (h *helper) refreshStatus() {
 		return
 	}
 
-	ev := statusToEvent(st, hostname)
-	if ev.Phase == "running" && ev.IP != "" {
+	ev := statusToEvent(st, hostname, hostingEnabled)
+	if ev.Phase == "running" && ev.IP != "" && hostingEnabled {
 		if err := proxy.Start(ctx, srv, basePort, tailscaleBindIPs(st, ev.IP)); err != nil {
 			h.emitError(err)
 			ev.Phase = "error"
@@ -288,6 +513,74 @@ func (h *helper) refreshStatus() {
 	}
 
 	h.out.emit(ev)
+
+	if ev.Phase == "running" {
+		h.emitPeersFromStatus(st, false)
+	}
+}
+
+func extractPeers(st *ipnstate.Status) []PeerInfo {
+	peers := []PeerInfo{}
+	if st == nil {
+		return peers
+	}
+	for _, peer := range st.Peer {
+		if peer == nil {
+			continue
+		}
+		var ipStr string
+		for _, ip := range peer.TailscaleIPs {
+			if ip.IsValid() && ip.Is4() {
+				ipStr = ip.String()
+				break
+			}
+		}
+		if ipStr == "" {
+			for _, ip := range peer.TailscaleIPs {
+				if ip.IsValid() && !ip.IsUnspecified() {
+					ipStr = ip.String()
+					break
+				}
+			}
+		}
+		if ipStr == "" {
+			continue
+		}
+
+		connMode := ""
+		if peer.Active {
+			if peer.CurAddr != "" {
+				connMode = "direct"
+			} else if peer.Relay != "" {
+				connMode = "relay"
+			}
+		} else if peer.Relay != "" {
+			connMode = "idle"
+		}
+
+		hostname := strings.TrimSpace(peer.HostName)
+		dnsName := strings.TrimSuffix(strings.TrimSpace(peer.DNSName), ".")
+		if hostname == "" && dnsName != "" {
+			hostname = strings.Split(dnsName, ".")[0]
+		}
+		id := string(peer.ID)
+		if id == "" {
+			id = ipStr
+		}
+		peers = append(peers, PeerInfo{
+			ID:              id,
+			Hostname:        hostname,
+			DNSName:         dnsName,
+			IP:              ipStr,
+			OS:              strings.TrimSpace(peer.OS),
+			Online:          peer.Online,
+			SideLanternHost: IsSideLanternHost(hostname),
+			ConnectionMode:  connMode,
+			Relay:           strings.TrimSpace(peer.Relay),
+		})
+	}
+	SortPeers(peers)
+	return peers
 }
 
 func tailscaleBindIPs(st *ipnstate.Status, fallbackIP string) []string {
@@ -312,10 +605,11 @@ func tailscaleBindIPs(st *ipnstate.Status, fallbackIP string) []string {
 	return ips
 }
 
-func statusToEvent(st *ipnstate.Status, fallbackHostname string) Event {
+func statusToEvent(st *ipnstate.Status, fallbackHostname string, hostingEnabled bool) Event {
 	ev := Event{
-		Type:     "status",
-		Hostname: fallbackHostname,
+		Type:           "status",
+		Hostname:       fallbackHostname,
+		HostingEnabled: boolPtr(hostingEnabled),
 	}
 	switch st.BackendState {
 	case "Running":
@@ -381,11 +675,14 @@ func (h *helper) stop() {
 	cancel := h.cancel
 	srv := h.server
 	proxy := h.proxy
+	outbound := h.outbound
+	hostingEnabled := h.hostingEnabled
 	h.ctx = nil
 	h.cancel = nil
 	h.server = nil
 	h.lc = nil
 	h.lastAuth = ""
+	h.lastPeersJSON = ""
 	h.mu.Unlock()
 
 	if cancel != nil {
@@ -394,11 +691,43 @@ func (h *helper) stop() {
 	if proxy != nil {
 		_ = proxy.Close()
 	}
+	if outbound != nil {
+		_ = outbound.Close()
+	}
 	if srv != nil {
 		_ = srv.Close()
 	}
 	h.watchWG.Wait()
-	h.out.emit(Event{Type: "status", Phase: "stopped"})
+	h.out.emit(Event{Type: "status", Phase: "stopped", HostingEnabled: boolPtr(hostingEnabled)})
+}
+
+func (h *helper) handleCommand(cmd Command) bool {
+	switch cmd.Type {
+	case "start":
+		h.start(cmd)
+	case "set_hosting":
+		h.setHosting(cmd)
+	case "refresh_peers":
+		h.refreshPeers(true)
+	case "probe_host":
+		h.probeHost(cmd)
+	case "select_target":
+		h.selectTarget(cmd)
+	case "clear_target":
+		h.clearTarget()
+	case "login":
+		h.login()
+	case "logout":
+		h.logout()
+	case "status":
+		h.refreshStatus()
+	case "stop":
+		h.stop()
+		return true
+	default:
+		h.emitError(fmt.Errorf("unknown command %q", cmd.Type))
+	}
+	return false
 }
 
 func main() {
@@ -426,20 +755,8 @@ func main() {
 			h.emitError(fmt.Errorf("invalid command: %w", err))
 			continue
 		}
-		switch cmd.Type {
-		case "start":
-			h.start(cmd)
-		case "login":
-			h.login()
-		case "logout":
-			h.logout()
-		case "status":
-			h.refreshStatus()
-		case "stop":
-			h.stop()
+		if h.handleCommand(cmd) {
 			return
-		default:
-			h.emitError(fmt.Errorf("unknown command %q", cmd.Type))
 		}
 	}
 	h.stop()

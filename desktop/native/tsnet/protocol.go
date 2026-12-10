@@ -2,27 +2,67 @@ package main
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 )
 
+// DefaultBasePort is the standard GameStream HTTP base port.
+const DefaultBasePort = 47989
+
 // Command represents one NDJSON control message read from stdin.
 type Command struct {
-	Type     string `json:"type"`
-	StateDir string `json:"stateDir,omitempty"`
-	Hostname string `json:"hostname,omitempty"`
-	BasePort int    `json:"basePort,omitempty"`
+	Type           string `json:"type"`
+	StateDir       string `json:"stateDir,omitempty"`
+	Hostname       string `json:"hostname,omitempty"`
+	BasePort       int    `json:"basePort,omitempty"`
+	HostingEnabled *bool  `json:"hostingEnabled,omitempty"`
+	Enabled        *bool  `json:"enabled,omitempty"`
+	RequestID      string `json:"requestId,omitempty"`
+	TargetIP       string `json:"targetIp,omitempty"`
+	TimeoutMs      int    `json:"timeoutMs,omitempty"`
+}
+
+// PeerInfo describes one peer visible in the current Tailnet.
+type PeerInfo struct {
+	ID              string `json:"id"`
+	Hostname        string `json:"hostname"`
+	DNSName         string `json:"dnsName"`
+	IP              string `json:"ip"`
+	OS              string `json:"os"`
+	Online          bool   `json:"online"`
+	SideLanternHost bool   `json:"sideLanternHost"`
+	ConnectionMode  string `json:"connectionMode,omitempty"`
+	Relay           string `json:"relay,omitempty"`
+}
+
+// LocalPorts reports the dynamically bound loopback ports for an outbound GameStream target.
+type LocalPorts struct {
+	HTTPS   int `json:"https"`
+	HTTP    int `json:"http"`
+	RTSP    int `json:"rtsp"`
+	Video   int `json:"video"`
+	Control int `json:"control"`
+	Audio   int `json:"audio"`
 }
 
 // Event represents one NDJSON notification written to stdout.
 type Event struct {
-	Type           string `json:"type"`
-	Phase          string `json:"phase,omitempty"`
-	IP             string `json:"ip,omitempty"`
-	DNSName        string `json:"dnsName,omitempty"`
-	Hostname       string `json:"hostname,omitempty"`
-	ConnectionMode string `json:"connectionMode,omitempty"`
-	URL            string `json:"url,omitempty"`
-	Message        string `json:"message,omitempty"`
+	Type           string      `json:"type"`
+	Phase          string      `json:"phase,omitempty"`
+	IP             string      `json:"ip,omitempty"`
+	DNSName        string      `json:"dnsName,omitempty"`
+	Hostname       string      `json:"hostname,omitempty"`
+	ConnectionMode string      `json:"connectionMode,omitempty"`
+	HostingEnabled *bool       `json:"hostingEnabled,omitempty"`
+	URL            string      `json:"url,omitempty"`
+	Message        string      `json:"message,omitempty"`
+	Peers          *[]PeerInfo `json:"peers,omitempty"`
+	RequestID      string      `json:"requestId,omitempty"`
+	OK             *bool       `json:"ok,omitempty"`
+	Error          string      `json:"error,omitempty"`
+	TargetIP       string      `json:"targetIp,omitempty"`
+	BasePort       int         `json:"basePort,omitempty"`
+	LocalPorts     *LocalPorts `json:"localPorts,omitempty"`
 }
 
 // PortSpec lists the whitelisted GameStream TCP and UDP ports derived from basePort.
@@ -41,6 +81,30 @@ func AllowedPorts(basePort int) (PortSpec, error) {
 		TCP: []int{basePort - 5, basePort, basePort + 21},
 		UDP: []int{basePort + 9, basePort + 10, basePort + 11},
 	}, nil
+}
+
+// IsSideLanternHost reports whether a Tailnet peer hostname matches SideLantern desktop/server naming.
+func IsSideLanternHost(hostname string) bool {
+	lower := strings.ToLower(strings.TrimSpace(hostname))
+	return strings.HasSuffix(lower, "-sl-server") || strings.HasSuffix(lower, "-sl-desktop")
+}
+
+// SortPeers orders SideLantern hosts first, then online peers, then lexicographically by hostname.
+func SortPeers(peers []PeerInfo) {
+	sort.Slice(peers, func(i, j int) bool {
+		if peers[i].SideLanternHost != peers[j].SideLanternHost {
+			return peers[i].SideLanternHost
+		}
+		if peers[i].Online != peers[j].Online {
+			return peers[i].Online
+		}
+		hi := strings.ToLower(peers[i].Hostname)
+		hj := strings.ToLower(peers[j].Hostname)
+		if hi != hj {
+			return hi < hj
+		}
+		return peers[i].ID < peers[j].ID
+	})
 }
 
 // SanitizeHostname normalizes a host name into a valid RFC-1123 Tailscale machine label.
@@ -66,4 +130,8 @@ func SanitizeHostname(raw string) string {
 		return "sidelantern-mac"
 	}
 	return cleaned
+}
+
+func boolPtr(v bool) *bool {
+	return &v
 }

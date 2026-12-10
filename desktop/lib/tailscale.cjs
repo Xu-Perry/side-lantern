@@ -1,9 +1,11 @@
 const { spawn: defaultSpawn } = require('node:child_process');
+const crypto = require('node:crypto');
 const { once } = require('node:events');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 
 const AUTH_TIMEOUT_MS = 10000;
+const RPC_TIMEOUT_MS = 10000;
 const STOP_GRACE_MS = 3000;
 const KILL_GRACE_MS = 2000;
 
@@ -40,22 +42,28 @@ function createTailscaleController({
   stateDirectory,
   port,
   hostname = 'SideLantern',
+  initialHostingEnabled,
   spawn = defaultSpawn,
   openExternal = () => {},
   onChange = () => {}
 }) {
   const configFile = path.join(stateDirectory, 'config.json');
   const available = typeof binaryPath === 'string' && binaryPath.length > 0;
+  let explicitHostingConfigured = typeof initialHostingEnabled === 'boolean';
+  let desiredHostingEnabled = explicitHostingConfigured ? initialHostingEnabled : true;
 
   let state = {
     available,
     enabled: false,
+    hostingEnabled: desiredHostingEnabled,
     phase: 'stopped',
     ip: '',
     dnsName: '',
     hostname,
     connectionMode: '',
     authUrl: '',
+    peers: [],
+    activeTarget: null,
     error: null
   };
 
@@ -64,6 +72,10 @@ function createTailscaleController({
   let stdoutBuffer = '';
   let lastOpenedAuthUrl = '';
   let authWaiters = [];
+  let peerWaiters = [];
+  let targetReadyWaiters = [];
+  let targetClearedWaiters = [];
+  const probeWaiters = new Map();
   let queue = Promise.resolve();
 
   function update(changes) {
@@ -73,9 +85,22 @@ function createTailscaleController({
     onChange(state);
   }
 
-  function resolveAuthWaiters(value) {
-    const waiters = authWaiters.splice(0, authWaiters.length);
+  function resolveWaiters(list, value) {
+    const waiters = list.splice(0, list.length);
     for (const waiter of waiters) waiter(value);
+  }
+
+  function rejectAllPendingRpc(reason) {
+    resolveWaiters(authWaiters, '');
+    resolveWaiters(peerWaiters, state.peers);
+    for (const waiter of targetReadyWaiters.splice(0, targetReadyWaiters.length)) {
+      waiter.reject(new Error(reason));
+    }
+    resolveWaiters(targetClearedWaiters, true);
+    for (const [id, waiter] of probeWaiters.entries()) {
+      probeWaiters.delete(id);
+      waiter({ ok: false, error: reason });
+    }
   }
 
   function sendCommand(payload) {
@@ -88,17 +113,31 @@ function createTailscaleController({
     }
   }
 
+  function normalizePeer(peer) {
+    return {
+      id: typeof peer?.id === 'string' ? peer.id : '',
+      hostname: typeof peer?.hostname === 'string' ? peer.hostname : '',
+      dnsName: typeof peer?.dnsName === 'string' ? peer.dnsName : '',
+      ip: typeof peer?.ip === 'string' ? peer.ip : '',
+      os: typeof peer?.os === 'string' ? peer.os : '',
+      online: Boolean(peer?.online),
+      sideLanternHost: Boolean(peer?.sideLanternHost),
+      connectionMode: typeof peer?.connectionMode === 'string' ? peer.connectionMode : '',
+      relay: typeof peer?.relay === 'string' ? peer.relay : ''
+    };
+  }
+
   function handleEvent(event) {
     if (!event || typeof event !== 'object') return;
     if (event.type === 'auth_url') {
       const url = typeof event.url === 'string' ? event.url : '';
       if (!isAllowedAuthUrl(url)) {
         update({ error: '收到了不受信任的 Tailscale 登录链接。' });
-        resolveAuthWaiters('');
+        resolveWaiters(authWaiters, '');
         return;
       }
       update({ authUrl: url, error: null });
-      resolveAuthWaiters(url);
+      resolveWaiters(authWaiters, url);
       if (url !== lastOpenedAuthUrl) {
         lastOpenedAuthUrl = url;
         void Promise.resolve(openExternal(url)).catch((error) => {
@@ -108,8 +147,47 @@ function createTailscaleController({
       return;
     }
     if (event.type === 'error') {
-      update({ error: typeof event.message === 'string' ? event.message : 'Tailscale 发生未知错误。' });
-      resolveAuthWaiters('');
+      const message = typeof event.message === 'string' ? event.message : 'Tailscale 发生未知错误。';
+      update({ error: message });
+      resolveWaiters(authWaiters, '');
+      for (const waiter of targetReadyWaiters.splice(0, targetReadyWaiters.length)) {
+        waiter.reject(new Error(message));
+      }
+      return;
+    }
+    if (event.type === 'peers') {
+      const peers = Array.isArray(event.peers) ? event.peers.map(normalizePeer) : [];
+      update({ peers });
+      resolveWaiters(peerWaiters, peers);
+      return;
+    }
+    if (event.type === 'probe_result') {
+      const reqId = typeof event.requestId === 'string' ? event.requestId : '';
+      const waiter = probeWaiters.get(reqId);
+      if (waiter) {
+        probeWaiters.delete(reqId);
+        waiter({
+          ok: event.ok === true,
+          error: typeof event.error === 'string' ? event.error : ''
+        });
+      }
+      return;
+    }
+    if (event.type === 'target_ready') {
+      const activeTarget = {
+        targetIp: typeof event.targetIp === 'string' ? event.targetIp : '',
+        basePort: Number(event.basePort || 47989),
+        localPorts: event.localPorts && typeof event.localPorts === 'object' ? { ...event.localPorts } : null
+      };
+      update({ activeTarget, error: null });
+      for (const waiter of targetReadyWaiters.splice(0, targetReadyWaiters.length)) {
+        waiter.resolve(activeTarget);
+      }
+      return;
+    }
+    if (event.type === 'target_cleared') {
+      update({ activeTarget: null });
+      resolveWaiters(targetClearedWaiters, true);
       return;
     }
     if (event.type === 'status') {
@@ -122,7 +200,9 @@ function createTailscaleController({
         dnsName: typeof event.dnsName === 'string' ? event.dnsName : '',
         hostname: typeof event.hostname === 'string' && event.hostname ? event.hostname : state.hostname,
         connectionMode: typeof event.connectionMode === 'string' ? event.connectionMode : '',
+        hostingEnabled: typeof event.hostingEnabled === 'boolean' ? event.hostingEnabled : state.hostingEnabled,
         authUrl: clearAuth ? '' : state.authUrl,
+        ...(phase !== 'running' ? { peers: phase === 'stopped' ? [] : state.peers, activeTarget: phase === 'stopped' ? null : state.activeTarget } : {}),
         error: typeof event.message === 'string' && event.message ? event.message : (phase === 'running' ? null : state.error)
       });
     }
@@ -181,15 +261,32 @@ function createTailscaleController({
     proc.once('error', (error) => {
       if (child === proc) {
         child = null;
-        update({ phase: 'error', ip: '', dnsName: '', connectionMode: '', authUrl: '', error: error.message });
+        update({
+          phase: 'error',
+          ip: '',
+          dnsName: '',
+          connectionMode: '',
+          authUrl: '',
+          peers: [],
+          activeTarget: null,
+          error: error.message
+        });
       }
-      resolveAuthWaiters('');
+      rejectAllPendingRpc(error.message);
     });
     proc.once('exit', (code, signal) => {
       if (child === proc) {
         child = null;
         if (stoppingChild) {
-          update({ phase: 'stopped', ip: '', dnsName: '', connectionMode: '', authUrl: '' });
+          update({
+            phase: 'stopped',
+            ip: '',
+            dnsName: '',
+            connectionMode: '',
+            authUrl: '',
+            peers: [],
+            activeTarget: null
+          });
         } else {
           update({
             phase: 'error',
@@ -197,21 +294,36 @@ function createTailscaleController({
             dnsName: '',
             connectionMode: '',
             authUrl: '',
+            peers: [],
+            activeTarget: null,
             error: `Tailscale 服务意外退出（${signal ?? code ?? 'unknown'}）。`
           });
         }
       }
-      resolveAuthWaiters('');
+      rejectAllPendingRpc('Tailscale 服务已停止。');
     });
 
     update({ phase: 'starting', error: null });
-    sendCommand({ type: 'start', stateDir: stateDirectory, hostname, basePort: port });
+    const startCmd = { type: 'start', stateDir: stateDirectory, hostname, basePort: port };
+    if (explicitHostingConfigured) {
+      startCmd.hostingEnabled = desiredHostingEnabled;
+    }
+    sendCommand(startCmd);
   }
 
   async function stopHelper() {
     const proc = child;
     if (!proc) {
-      update({ phase: 'stopped', ip: '', dnsName: '', connectionMode: '', authUrl: '', error: null });
+      update({
+        phase: 'stopped',
+        ip: '',
+        dnsName: '',
+        connectionMode: '',
+        authUrl: '',
+        peers: [],
+        activeTarget: null,
+        error: null
+      });
       return;
     }
 
@@ -234,7 +346,17 @@ function createTailscaleController({
 
     if (child === proc) child = null;
     stoppingChild = false;
-    update({ phase: 'stopped', ip: '', dnsName: '', connectionMode: '', authUrl: '', error: null });
+    rejectAllPendingRpc('Tailscale 服务已停止。');
+    update({
+      phase: 'stopped',
+      ip: '',
+      dnsName: '',
+      connectionMode: '',
+      authUrl: '',
+      peers: [],
+      activeTarget: null,
+      error: null
+    });
   }
 
   function schedule(operation) {
@@ -245,6 +367,7 @@ function createTailscaleController({
 
   return {
     getState: () => state,
+
     load: () => schedule(async () => {
       const enabled = await loadConfig();
       update({ enabled });
@@ -253,6 +376,7 @@ function createTailscaleController({
       }
       return state;
     }),
+
     setEnabled: (enabled) => schedule(async () => {
       const next = Boolean(enabled);
       await saveConfig(next);
@@ -264,6 +388,88 @@ function createTailscaleController({
       }
       return state;
     }),
+
+    setHosting: (enabled, overrideBasePort) => schedule(async () => {
+      explicitHostingConfigured = true;
+      desiredHostingEnabled = Boolean(enabled);
+      update({ hostingEnabled: desiredHostingEnabled });
+      if (child) {
+        const payload = { type: 'set_hosting', enabled: desiredHostingEnabled };
+        if (Number.isInteger(overrideBasePort) && overrideBasePort > 0) {
+          payload.basePort = overrideBasePort;
+        }
+        sendCommand(payload);
+      }
+      return state;
+    }),
+
+    refreshPeers: () => schedule(async () => {
+      if (!child || state.phase !== 'running') {
+        return state.peers;
+      }
+      const peersPromise = new Promise((resolve) => {
+        const timer = setTimeout(() => resolve(state.peers), RPC_TIMEOUT_MS);
+        peerWaiters.push((peers) => {
+          clearTimeout(timer);
+          resolve(peers);
+        });
+      });
+      sendCommand({ type: 'refresh_peers' });
+      return peersPromise;
+    }),
+
+    probeHost: async ({ targetIp, basePort = 47989, timeoutMs = 3000 }) => {
+      if (!child || state.phase !== 'running') {
+        return { ok: false, error: 'Tailscale 未连接。' };
+      }
+      const requestId = crypto.randomBytes(6).toString('hex');
+      const resultPromise = new Promise((resolve) => {
+        const timer = setTimeout(() => {
+          probeWaiters.delete(requestId);
+          resolve({ ok: false, error: 'Tailscale 探测超时。' });
+        }, Math.max(timeoutMs + 1500, 3000));
+        probeWaiters.set(requestId, (result) => {
+          clearTimeout(timer);
+          resolve(result);
+        });
+      });
+      if (!sendCommand({ type: 'probe_host', requestId, targetIp, basePort, timeoutMs })) {
+        probeWaiters.delete(requestId);
+        return { ok: false, error: 'Tailscale 服务不可用。' };
+      }
+      return resultPromise;
+    },
+
+    selectTarget: ({ targetIp, basePort = 47989 }) => schedule(async () => {
+      if (!child || state.phase !== 'running') {
+        throw new Error('Tailscale 未连接，无法建立跨网代理通道。');
+      }
+      const targetPromise = new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('建立 Tailscale 代理通道超时。')), RPC_TIMEOUT_MS);
+        targetReadyWaiters.push({
+          resolve: (value) => { clearTimeout(timer); resolve(value); },
+          reject: (err) => { clearTimeout(timer); reject(err); }
+        });
+      });
+      sendCommand({ type: 'select_target', targetIp, basePort });
+      return targetPromise;
+    }),
+
+    clearTarget: () => schedule(async () => {
+      if (!child) {
+        update({ activeTarget: null });
+        return state;
+      }
+      const clearedPromise = new Promise((resolve) => {
+        const timer = setTimeout(() => resolve(false), 3000);
+        targetClearedWaiters.push((v) => { clearTimeout(timer); resolve(v); });
+      });
+      sendCommand({ type: 'clear_target' });
+      await clearedPromise;
+      update({ activeTarget: null });
+      return state;
+    }),
+
     login: () => schedule(async () => {
       if (!state.enabled) {
         await saveConfig(true);
@@ -289,6 +495,7 @@ function createTailscaleController({
       await authPromise;
       return state;
     }),
+
     logout: () => schedule(async () => {
       lastOpenedAuthUrl = '';
       if (child) {
@@ -296,6 +503,7 @@ function createTailscaleController({
       }
       return state;
     }),
+
     teardown: () => schedule(() => stopHelper())
   };
 }

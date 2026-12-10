@@ -19,6 +19,12 @@ const { macosBackupStorage } = require('./lib/macos-backup-storage.cjs');
 const { windowsBackupStorage } = require('./lib/windows-backup-storage.cjs');
 const { languageFromWindows, validatePreferences } = require('./lib/preferences.cjs');
 const { openPermissionSettings } = require('./lib/mac-permission-settings.cjs');
+const { loadOrCreateClientIdentity } = require('./lib/client-identity.cjs');
+const { createClientStore, parseResolution } = require('./lib/client-store.cjs');
+const { createLanDiscovery } = require('./lib/lan-discovery.cjs');
+const { createPlayerController } = require('./lib/player-controller.cjs');
+const { mergeRemoteDevices } = require('./lib/remote-devices.cjs');
+const gamestream = require('./lib/gamestream-client.cjs');
 const { translate } = require('./renderer/i18n.js');
 
 const isMac = process.platform === 'darwin';
@@ -42,6 +48,9 @@ let quitAllowed = false;
 let timer;
 let display = {available: false, detected: false, enabled: false};
 let nextDisplayRefresh = 0;
+let clientIdentity = null;
+let activePairAbort = null;
+let activeRemoteSession = null;
 
 app.setName('SideLantern');
 app.setAppUserModelId('com.sidelantern.desktop');
@@ -58,6 +67,29 @@ const privateHost = path.join(dataDir, 'host');
 const preferencesFile = path.join(dataDir, 'preferences.json');
 
 const host = createHostController({open: openPrivateHost, onChange: publish, resolvePermissions: enrichMacPermissions});
+const clientStore = createClientStore({dataDirectory: dataDir, onChange: publish});
+const lanDiscovery = createLanDiscovery({onChange: publish});
+
+const playerBinary = isMac
+  ? (installed
+      ? path.join(process.resourcesPath, 'player', 'sidelantern-player')
+      : (process.env.SIDELANTERN_PLAYER_BIN || path.join(__dirname, '..', 'cmake-build-player', 'sidelantern-player')))
+  : isWin
+    ? (installed
+        ? path.join(process.resourcesPath, 'player', 'sidelantern-player.exe')
+        : (process.env.SIDELANTERN_PLAYER_BIN || path.join(__dirname, '..', 'cmake-build-player', 'sidelantern-player.exe')))
+    : '';
+const player = createPlayerController({
+  binaryPath: playerBinary,
+  onChange: () => {
+    if (player.getState().phase === 'idle' && activeRemoteSession?.isTailscale) {
+      activeRemoteSession = null;
+      void tailscale.clearTarget().catch(() => {});
+    }
+    publish();
+  }
+});
+
 const tsnetBinary = isMac
   ? (installed
       ? path.join(process.resourcesPath, 'engine', 'MacOS', 'side-lantern-tsnet')
@@ -73,6 +105,7 @@ const tailscale = (isMac || isWin) && existsSync(tsnetBinary)
       stateDirectory: path.join(dataDir, 'tailscale'),
       port,
       hostname: formatTailscaleHostname(os.hostname()),
+      initialHostingEnabled: false,
       openExternal: url => shell.openExternal(url),
       onChange: () => {
         void syncRemoteAccessToEngine();
@@ -81,11 +114,16 @@ const tailscale = (isMac || isWin) && existsSync(tsnetBinary)
     })
   : {
       getState: () => ({
-        available: false, enabled: false, phase: 'stopped', ip: '', dnsName: '',
-        hostname: 'SideLantern', connectionMode: '', authUrl: '', error: null
+        available: false, enabled: false, hostingEnabled: false, phase: 'stopped', ip: '', dnsName: '',
+        hostname: 'SideLantern', connectionMode: '', authUrl: '', peers: [], activeTarget: null, error: null
       }),
       load: async () => {},
       setEnabled: async () => { throw new Error('当前环境不支持内置 Tailscale 远程访问。'); },
+      setHosting: async () => {},
+      refreshPeers: async () => [],
+      probeHost: async () => ({ok: false, error: '当前环境不支持内置 Tailscale。'}),
+      selectTarget: async () => { throw new Error('当前环境不支持内置 Tailscale。'); },
+      clearTarget: async () => {},
       login: async () => { throw new Error('当前环境不支持内置 Tailscale 远程访问。'); },
       logout: async () => { throw new Error('当前环境不支持内置 Tailscale 远程访问。'); },
       teardown: async () => {}
@@ -180,18 +218,52 @@ function enrichMacPermissions(enginePermissions) {
   return list;
 }
 
-function state() {
-  const address = Object.values(os.networkInterfaces()).flat()
-    .find(network => network?.family === 'IPv4' && !network.internal)?.address;
+function getLocalIPv4Addresses() {
+  return Object.values(os.networkInterfaces()).flat()
+    .filter(network => network?.family === 'IPv4' && !network.internal)
+    .map(network => network.address);
+}
+
+function getMergedRemoteDevices() {
   const ts = tailscale.getState();
+  const cs = clientStore.getState();
+  const localAddresses = [...getLocalIPv4Addresses(), ...(ts.ip ? [ts.ip] : [])];
+  return mergeRemoteDevices({
+    savedHosts: cs.hosts,
+    lanHosts: lanDiscovery.getHosts(),
+    tailscalePeers: ts.peers || [],
+    tailscaleEnabled: ts.enabled && ts.phase === 'running',
+    localAddresses,
+    localPort: port
+  });
+}
+
+function state() {
+  const localIps = getLocalIPv4Addresses();
+  const address = localIps[0];
+  const ts = tailscale.getState();
+  const cs = clientStore.getState();
   const displayAddress = ts.phase === 'running' && ts.ip ? (installed ? ts.ip : `${ts.ip}:${port}`) : '';
-  return {...host.getState(),
+  const localDeviceName = os.hostname().replace(/\.local\.?$/i, '') || 'SideLantern';
+  return {
+    ...host.getState(),
     macAppPath: getMacAppBundlePath(),
-    preferences, display,
+    preferences,
+    display,
     remoteAccess: {...ts, displayAddress},
-    platform: process.platform, hostname: 'SideLantern',
+    allowRemoteControl: cs.allowRemoteControl,
+    migratedFromLegacyHost: cs.migratedFromLegacyHost,
+    clientSettings: cs.streamSettings,
+    recentHostId: cs.recentHostId,
+    remoteDevices: getMergedRemoteDevices(),
+    player: player.getState(),
+    platform: process.platform,
+    hostname: 'SideLantern',
+    localDeviceName,
     address: address ? (installed ? address : `${address}:${port}`) : '',
-    managementPort: port + 1, version: app.getVersion()};
+    managementPort: port + 1,
+    version: app.getVersion()
+  };
 }
 
 function publish() {
@@ -228,6 +300,83 @@ async function openPrivateHost() {
     await engine.stop();
     throw error;
   }
+}
+
+async function ensureClientIdentity() {
+  if (!clientIdentity) {
+    clientIdentity = await loadOrCreateClientIdentity(dataDir);
+  }
+  return clientIdentity;
+}
+
+function findRemoteDevice(hostId) {
+  const devices = getMergedRemoteDevices();
+  const found = devices.find(d => d.id === hostId);
+  if (!found) throw new Error('找不到指定的远程设备。');
+  const saved = clientStore.getState().hosts.find(
+    h => h.id === found.id || (h.address.toLowerCase() === found.address.toLowerCase() && h.port === found.port)
+  );
+  return {
+    ...found,
+    serverCertPem: saved?.serverCertPem || ''
+  };
+}
+
+async function resolveEndpointForDevice(device) {
+  const isTailscale = device.route === 'tailscale';
+  if (isTailscale) {
+    const target = await tailscale.selectTarget({targetIp: device.address, basePort: device.port});
+    if (!target?.localPorts) throw new Error('无法建立 Tailscale 本地代理端口。');
+    return {
+      host: '127.0.0.1',
+      httpPort: target.localPorts.http,
+      httpsPort: target.localPorts.https,
+      hostHeader: device.address,
+      serverCertPem: device.serverCertPem || '',
+      localPorts: target.localPorts,
+      isTailscale: true
+    };
+  }
+  return {
+    host: device.address,
+    httpPort: device.port,
+    httpsPort: device.httpsPort || device.port - 5,
+    serverCertPem: device.serverCertPem || '',
+    localPorts: null,
+    isTailscale: false
+  };
+}
+
+function rewriteRtspForLoopback(sessionUrl, localRtspPort) {
+  try {
+    const parsed = new URL(sessionUrl);
+    parsed.hostname = '127.0.0.1';
+    parsed.port = String(localRtspPort);
+    return parsed.toString().replace(/\/$/, '');
+  } catch {
+    return sessionUrl;
+  }
+}
+
+async function setAllowRemoteControl(enabled) {
+  const next = Boolean(enabled);
+  await clientStore.setAllowRemoteControl(next);
+  await tailscale.setHosting(next, port).catch(() => {});
+  if (next) {
+    if (host.getState().phase !== 'running') {
+      await host.start();
+      await syncRemoteAccessToEngine();
+      await refreshDisplay(true);
+    }
+  } else {
+    if (host.getState().phase === 'running' || host.getState().phase === 'starting') {
+      await host.stop();
+      await refreshDisplay(true);
+    }
+  }
+  updateTrayMenu();
+  publish();
+  return state();
 }
 
 async function loadPreferences() {
@@ -317,6 +466,9 @@ async function refreshDisplay(force = false) {
 function requestQuit() {
   if (!quitJob) quitJob = (async () => {
     try {
+      activePairAbort?.abort();
+      lanDiscovery.stop();
+      await player.teardown();
       await host.stop();
       await tailscale.teardown();
       await virtualDisplay.teardown();
@@ -337,8 +489,21 @@ function requestQuit() {
 function registerIpc() {
   const actions = {
     getState: async () => {await host.refresh(); return state();},
-    start: async () => {await host.start(); await syncRemoteAccessToEngine(); await refreshDisplay(true); return state();},
-    stop: async () => {await host.stop(); await refreshDisplay(true); return state();},
+    start: async () => {
+      await clientStore.setAllowRemoteControl(true);
+      await tailscale.setHosting(true, port).catch(() => {});
+      await host.start();
+      await syncRemoteAccessToEngine();
+      await refreshDisplay(true);
+      return state();
+    },
+    stop: async () => {
+      await host.stop();
+      await tailscale.setHosting(false, port).catch(() => {});
+      await refreshDisplay(true);
+      return state();
+    },
+    setAllowRemoteControl,
     restartHost: async () => {
       const {sessions} = await host.refresh();
       if (!Array.isArray(sessions) || sessions.length) {
@@ -360,6 +525,237 @@ function registerIpc() {
     setRemoteAccessEnabled: async value => {await tailscale.setEnabled(Boolean(value)); await syncRemoteAccessToEngine(); return state();},
     loginRemoteAccess: async () => {await tailscale.login(); await syncRemoteAccessToEngine(); return state();},
     logoutRemoteAccess: async () => {await tailscale.logout(); await syncRemoteAccessToEngine(); return state();},
+    probeTailscaleHost: async value => tailscale.probeHost(value || {}),
+    refreshRemoteDevices: async () => {
+      lanDiscovery.refresh();
+      if (tailscale.getState().phase === 'running') {
+        await tailscale.refreshPeers().catch(() => {});
+      }
+      return state();
+    },
+    addRemoteHost: async value => {
+      const address = String(value?.address || '').trim();
+      const customPort = value?.port ? Number(value.port) : 47989;
+      let info = null;
+      try {
+        const identity = await ensureClientIdentity();
+        info = await gamestream.fetchServerInfo({host: address, httpPort: customPort}, identity, {timeoutMs: 3000});
+      } catch {
+        // Offline or unreachable host can still be added manually.
+      }
+      await clientStore.upsertHost({
+        name: String(value?.name || '').trim() || info?.hostname || address,
+        address,
+        port: customPort,
+        httpsPort: info?.httpsPort || customPort - 5,
+        route: address.startsWith('100.') && tailscale.getState().phase === 'running' ? 'tailscale' : 'manual',
+        uniqueId: info?.uniqueId || '',
+        platform: info?.hostPlatform || '',
+        paired: Boolean(info?.pairStatus),
+        manual: true
+      });
+      return state();
+    },
+    removeRemoteHost: async id => {
+      await clientStore.removeHost(String(id || ''));
+      return state();
+    },
+    pairRemoteHost: async value => {
+      const device = findRemoteDevice(value?.hostId);
+      const pin = String(value?.pin || '').trim();
+      const identity = await ensureClientIdentity();
+      const saved = await clientStore.upsertHost({
+        id: device.id,
+        name: device.name,
+        address: device.address,
+        port: device.port,
+        httpsPort: device.httpsPort,
+        route: device.route,
+        platform: device.platform,
+        manual: device.manual
+      });
+
+      activePairAbort?.abort();
+      const controller = new AbortController();
+      activePairAbort = controller;
+      const endpoint = await resolveEndpointForDevice(device);
+      try {
+        const info = await gamestream.fetchServerInfo(endpoint, identity, {timeoutMs: 5000, signal: controller.signal}).catch(() => null);
+        const pairEndpoint = info?.httpsPort && !endpoint.isTailscale ? {...endpoint, httpsPort: info.httpsPort} : endpoint;
+        const result = await gamestream.pairHost(pairEndpoint, identity, pin, {
+          deviceName: os.hostname().replace(/\.local\.?$/i, '') || 'SideLantern',
+          signal: controller.signal
+        });
+        await clientStore.markHostPaired(saved.id, {
+          serverCertPem: result.serverCertPem,
+          uniqueId: info?.uniqueId || '',
+          hostname: info?.hostname || '',
+          platform: info?.hostPlatform || '',
+          httpsPort: info?.httpsPort || saved.httpsPort
+        });
+        return state();
+      } finally {
+        if (activePairAbort === controller) activePairAbort = null;
+        if (endpoint.isTailscale && player.getState().phase === 'idle') {
+          await tailscale.clearTarget().catch(() => {});
+        }
+      }
+    },
+    cancelRemotePairing: async () => {
+      activePairAbort?.abort();
+      activePairAbort = null;
+      return state();
+    },
+    unpairRemoteHost: async id => {
+      const device = findRemoteDevice(id);
+      const identity = await ensureClientIdentity();
+      try {
+        const endpoint = await resolveEndpointForDevice(device);
+        await gamestream.unpairHost(endpoint, identity).catch(() => {});
+        if (endpoint.isTailscale && player.getState().phase === 'idle') {
+          await tailscale.clearTarget().catch(() => {});
+        }
+      } catch {
+        // Local unpair succeeds even if remote host is offline.
+      }
+      await clientStore.markHostUnpaired(device.id);
+      return state();
+    },
+    getRemoteHostDetails: async id => {
+      const device = findRemoteDevice(id);
+      const identity = await ensureClientIdentity();
+      const endpoint = await resolveEndpointForDevice(device);
+      try {
+        const serverInfo = await gamestream.fetchServerInfo(endpoint, identity, {timeoutMs: 6000});
+        const activeEndpoint = serverInfo.httpsPort && !endpoint.isTailscale
+          ? {...endpoint, httpsPort: serverInfo.httpsPort}
+          : endpoint;
+        const [apps, streamModes] = await Promise.all([
+          gamestream.fetchAppList(activeEndpoint, identity, {timeoutMs: 8000}),
+          gamestream.fetchStreamModes(activeEndpoint, identity, {timeoutMs: 5000})
+        ]);
+        return {device, serverInfo, apps, streamModes};
+      } finally {
+        if (endpoint.isTailscale && player.getState().phase === 'idle') {
+          await tailscale.clearTarget().catch(() => {});
+        }
+      }
+    },
+    startRemoteStream: async value => {
+      const device = findRemoteDevice(value?.hostId);
+      const identity = await ensureClientIdentity();
+      const clientSettings = clientStore.getState().streamSettings;
+      const {width, height} = parseResolution(clientSettings.resolution);
+      const endpoint = await resolveEndpointForDevice(device);
+
+      try {
+        const serverInfo = await gamestream.fetchServerInfo(endpoint, identity, {timeoutMs: 6000});
+        const activeEndpoint = serverInfo.httpsPort && !endpoint.isTailscale
+          ? {...endpoint, httpsPort: serverInfo.httpsPort}
+          : endpoint;
+
+        let appId = Number(value?.appId || 0);
+        let appTitle = String(value?.appTitle || '').trim();
+        if (!appId) {
+          const apps = await gamestream.fetchAppList(activeEndpoint, identity, {timeoutMs: 8000});
+          const desktopApp = apps.find(a => /desktop/i.test(a.title)) || apps[0];
+          if (!desktopApp) throw new Error('远端主机没有可用的串流应用。');
+          appId = desktopApp.id;
+          appTitle = desktopApp.title;
+        }
+
+        const modes = await gamestream.fetchStreamModes(activeEndpoint, identity, {timeoutMs: 4000});
+        const displayMode = value?.displayMode || clientSettings.displayMode || 'primary';
+        const launchFn = serverInfo.currentGame === appId ? gamestream.resumeApp : gamestream.launchApp;
+        const session = await launchFn(activeEndpoint, identity, {
+          appId,
+          width,
+          height,
+          fps: clientSettings.fps,
+          bitrateKbps: clientSettings.bitrateKbps,
+          hostAudio: clientSettings.hostAudio,
+          displayMode,
+          useSideLanternMode: modes.supported,
+          manualVideo: modes.manualVideoVersion > 0
+        });
+
+        const rtspSessionUrl = endpoint.isTailscale && endpoint.localPorts
+          ? rewriteRtspForLoopback(session.sessionUrl, endpoint.localPorts.rtsp)
+          : session.sessionUrl;
+
+        await clientStore.upsertHost({
+          id: device.id,
+          name: device.name,
+          address: device.address,
+          port: device.port,
+          httpsPort: serverInfo.httpsPort || device.httpsPort,
+          route: device.route,
+          uniqueId: serverInfo.uniqueId || device.uniqueId,
+          platform: serverInfo.hostPlatform || device.platform,
+          paired: true,
+          serverCertPem: device.serverCertPem,
+          manual: device.manual
+        });
+        await clientStore.markRecentHost(device.id);
+
+        activeRemoteSession = {
+          hostId: device.id,
+          endpoint: activeEndpoint,
+          isTailscale: endpoint.isTailscale
+        };
+
+        await player.start({
+          hostId: device.id,
+          hostName: device.name,
+          appTitle,
+          hostAddress: activeEndpoint.host,
+          httpPort: activeEndpoint.httpPort,
+          httpsPort: activeEndpoint.httpsPort,
+          rtspSessionUrl,
+          appVersion: serverInfo.appVersion,
+          gfeVersion: serverInfo.gfeVersion,
+          serverCodecModeSupport: serverInfo.serverCodecModeSupport,
+          width,
+          height,
+          fps: clientSettings.fps,
+          bitrateKbps: clientSettings.bitrateKbps,
+          codec: clientSettings.codec,
+          riKeyHex: session.riKeyHex,
+          riKeyId: session.riKeyId,
+          captureSystemKeys: clientSettings.captureSystemKeys,
+          fullscreen: clientSettings.windowMode === 'fullscreen',
+          title: appTitle ? `${device.name} · ${appTitle}` : device.name
+        });
+
+        return state();
+      } catch (error) {
+        if (endpoint.isTailscale && player.getState().phase === 'idle') {
+          activeRemoteSession = null;
+          await tailscale.clearTarget().catch(() => {});
+        }
+        throw error;
+      }
+    },
+    stopRemoteStream: async value => {
+      const current = activeRemoteSession;
+      activeRemoteSession = null;
+      await player.stop();
+      if (value?.cancelRemote && current?.endpoint) {
+        const identity = await ensureClientIdentity();
+        await gamestream.cancelApp(current.endpoint, identity).catch(() => {});
+      }
+      if (current?.isTailscale) {
+        await tailscale.clearTarget().catch(() => {});
+      }
+      return state();
+    },
+    setClientStreamSettings: async patch => {
+      await clientStore.updateStreamSettings(patch);
+      if (typeof patch?.captureSystemKeys === 'boolean' && player.getState().phase !== 'idle') {
+        await player.setCaptureKeys(patch.captureSystemKeys).catch(() => {});
+      }
+      return state();
+    },
     copyText: async value => {
       if (typeof value !== 'string' || !value || value.length > 256) throw new Error('复制内容无效。');
       clipboard.writeText(value);
@@ -432,7 +828,7 @@ function registerIpc() {
 
 async function createWindow() {
   const view = new BrowserWindow({
-    width: 1030, height: 775, minWidth: 650, minHeight: 540, show: false,
+    width: 1120, height: 800, minWidth: 680, minHeight: 560, show: false,
     ...(isMac ? {} : {icon: path.join(__dirname, 'assets', 'app.ico')}),
     title: 'SideLantern', autoHideMenuBar: true, backgroundColor: nativeTheme.shouldUseDarkColors ? '#1b211e' : '#f5f7f4',
     webPreferences: {preload: path.join(__dirname, 'preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false}
@@ -496,6 +892,8 @@ function createTray() {
 function updateTrayMenu() {
   updateApplicationMenu();
   if (!tray) return;
+  const hosting = clientStore.getState().allowRemoteControl;
+  tray.setToolTip(hosting ? 'SideLantern · Host Ready' : 'SideLantern');
   tray.setContextMenu(Menu.buildFromTemplate([
     {label: translate(preferences.language, 'trayOpen'), click: openDesktop},
     {type: 'separator'},
@@ -536,7 +934,13 @@ async function boot() {
     return;
   }
   await loadPreferences();
-  if (!smoke) await tailscale.load();
+  const clientState = await clientStore.load();
+  await ensureClientIdentity().catch(err => console.error('Client identity init failed:', err.message));
+  if (!smoke) {
+    await tailscale.setHosting(clientState.allowRemoteControl, port).catch(() => {});
+    await tailscale.load();
+    lanDiscovery.start();
+  }
   updateApplicationMenu();
   registerIpc();
   if (!smoke) createTray();
@@ -574,8 +978,9 @@ async function boot() {
     }
     if (!installed) {
       const success = await window.webContents.executeJavaScript(`(async () => {
-        document.querySelector('[data-page="apps"]').click();
-        if (document.querySelector('[data-panel="apps"]').hidden) return false;
+        document.querySelector('[data-page="host"]').click();
+        document.querySelector('[data-host-tab="apps"]').click();
+        if (document.querySelector('[data-host-panel="apps"]').hidden) return false;
         const api = window.sideLantern;
         const app = {index: -1, name: 'SideLantern smoke ${process.pid}', command: '', workingDirectory: '', imagePath: ''};
         await api.saveApplication(app);
@@ -591,10 +996,12 @@ async function boot() {
     if (!process.argv.includes('--smoke-hold')) await requestQuit();
     return;
   }
-  void host.start().then(async () => {
-    await syncRemoteAccessToEngine();
-    await refreshDisplay(true);
-  }).catch(error => console.error(error.message));
+  if (clientState.allowRemoteControl) {
+    void host.start().then(async () => {
+      await syncRemoteAccessToEngine();
+      await refreshDisplay(true);
+    }).catch(error => console.error(error.message));
+  }
   timer = setInterval(() => {
     if (window?.isVisible()) {
       void host.refresh();
@@ -625,6 +1032,8 @@ if (!app.requestSingleInstanceLock()) {
   app.whenReady().then(boot).catch(async error => {
     console.error(error.stack);
     if (error.cause) console.error(error.cause.message);
+    lanDiscovery.stop();
+    await player.teardown().catch(console.error);
     await tailscale.teardown().catch(console.error);
     await host.stop().catch(console.error);
     app.exit(1);

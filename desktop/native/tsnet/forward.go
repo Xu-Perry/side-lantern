@@ -8,9 +8,11 @@ import (
 	"log"
 	"net"
 	"net/netip"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -19,6 +21,7 @@ const (
 	udpSocketBufferSize = 4 << 20 // 4 MiB
 	defaultUDPIdle      = 120 * time.Second
 	tcpDialTimeout      = 5 * time.Second
+	outboundDialTimeout = 10 * time.Second
 )
 
 // PacketListener abstracts tsnet.Server.ListenPacket and Listen for testing.
@@ -27,7 +30,12 @@ type PacketListener interface {
 	ListenPacket(network, addr string) (net.PacketConn, error)
 }
 
-// TCPForwarder forwards L4 TCP connections from a listener directly to 127.0.0.1:targetPort.
+// Dialer abstracts tsnet.Server.Dial for unit testing and outbound forwarding.
+type Dialer interface {
+	Dial(ctx context.Context, network, address string) (net.Conn, error)
+}
+
+// TCPForwarder forwards inbound L4 TCP connections from a listener directly to 127.0.0.1:targetPort.
 type TCPForwarder struct {
 	listener   net.Listener
 	targetPort int
@@ -81,11 +89,19 @@ func (f *TCPForwarder) handleConn(src net.Conn) {
 		_ = tcpConn.SetNoDelay(true)
 	}
 
+	relayTCP(f.ctx, src, dst)
+}
+
+func relayTCP(ctx context.Context, src, dst net.Conn) {
 	done := make(chan struct{}, 2)
+	stopWatch := make(chan struct{})
 	go func() {
-		<-f.ctx.Done()
-		_ = src.Close()
-		_ = dst.Close()
+		select {
+		case <-ctx.Done():
+			_ = src.Close()
+			_ = dst.Close()
+		case <-stopWatch:
+		}
 	}()
 	go func() {
 		_, _ = io.Copy(dst, src)
@@ -99,6 +115,7 @@ func (f *TCPForwarder) handleConn(src net.Conn) {
 	}()
 	<-done
 	<-done
+	close(stopWatch)
 }
 
 func closeWrite(conn net.Conn) {
@@ -297,7 +314,7 @@ func (f *UDPForwarder) Close() error {
 	return err
 }
 
-// PortProxy binds and manages all whitelisted GameStream TCP/UDP forwarders.
+// PortProxy binds and manages all inbound whitelisted GameStream TCP/UDP forwarders.
 type PortProxy struct {
 	mu       sync.Mutex
 	boundKey string
@@ -402,7 +419,14 @@ func (p *PortProxy) Start(ctx context.Context, srv PacketListener, basePort int,
 	return nil
 }
 
-// Close closes every active TCP and UDP forwarder.
+// Active reports whether inbound hosting listeners are currently bound.
+func (p *PortProxy) Active() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.tcps) > 0 || len(p.udps) > 0
+}
+
+// Close closes every active inbound TCP and UDP forwarder.
 func (p *PortProxy) Close() error {
 	p.mu.Lock()
 	tcps := p.tcps
@@ -424,4 +448,557 @@ func (p *PortProxy) Close() error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// OutboundTCPForwarder accepts loopback TCP connections on 127.0.0.1 and dials targetAddr via Dialer.
+type OutboundTCPForwarder struct {
+	listener   net.Listener
+	dialer     Dialer
+	network    string
+	targetAddr string
+	ctx        context.Context
+	cancel     context.CancelFunc
+	alive      atomic.Bool
+	wg         sync.WaitGroup
+}
+
+// NewOutboundTCPForwarder starts accepting TCP connections on listener and forwarding to targetAddr.
+func NewOutboundTCPForwarder(parent context.Context, listener net.Listener, dialer Dialer, network, targetAddr string) *OutboundTCPForwarder {
+	if network == "" {
+		network = "tcp4"
+	}
+	ctx, cancel := context.WithCancel(parent)
+	f := &OutboundTCPForwarder{
+		listener:   listener,
+		dialer:     dialer,
+		network:    network,
+		targetAddr: targetAddr,
+		ctx:        ctx,
+		cancel:     cancel,
+	}
+	f.alive.Store(true)
+	f.wg.Add(1)
+	go f.acceptLoop()
+	return f
+}
+
+// Port returns the bound local TCP port.
+func (f *OutboundTCPForwarder) Port() int {
+	if addr, ok := f.listener.Addr().(*net.TCPAddr); ok {
+		return addr.Port
+	}
+	return 0
+}
+
+// IsAlive reports whether the listener accept loop is still running.
+func (f *OutboundTCPForwarder) IsAlive() bool {
+	return f.alive.Load()
+}
+
+func (f *OutboundTCPForwarder) acceptLoop() {
+	defer f.wg.Done()
+	defer f.alive.Store(false)
+	for {
+		src, err := f.listener.Accept()
+		if err != nil {
+			f.alive.Store(false)
+			return
+		}
+		f.wg.Add(1)
+		go func(c net.Conn) {
+			defer f.wg.Done()
+			f.handleConn(c)
+		}(src)
+	}
+}
+
+func (f *OutboundTCPForwarder) handleConn(src net.Conn) {
+	defer src.Close()
+	if tcpConn, ok := src.(*net.TCPConn); ok {
+		_ = tcpConn.SetNoDelay(true)
+	}
+
+	dialCtx, cancel := context.WithTimeout(f.ctx, outboundDialTimeout)
+	dst, err := f.dialer.Dial(dialCtx, f.network, f.targetAddr)
+	cancel()
+	if err != nil {
+		return
+	}
+	defer dst.Close()
+	if tcpConn, ok := dst.(*net.TCPConn); ok {
+		_ = tcpConn.SetNoDelay(true)
+	}
+
+	relayTCP(f.ctx, src, dst)
+}
+
+// Close stops accepting connections and waits for active relays to exit.
+func (f *OutboundTCPForwarder) Close() error {
+	f.alive.Store(false)
+	f.cancel()
+	err := f.listener.Close()
+	f.wg.Wait()
+	return err
+}
+
+type outboundUDPSession struct {
+	key        string
+	clientAddr *net.UDPAddr
+	remoteConn net.Conn
+	mu         sync.Mutex
+	lastActive time.Time
+}
+
+func (s *outboundUDPSession) touch(now time.Time) {
+	s.mu.Lock()
+	s.lastActive = now
+	s.mu.Unlock()
+}
+
+func (s *outboundUDPSession) idleFor(now time.Time) time.Duration {
+	s.mu.Lock()
+	d := now.Sub(s.lastActive)
+	s.mu.Unlock()
+	return d
+}
+
+// OutboundUDPForwarder relays UDP datagrams between 127.0.0.1 and a remote Tailscale peer via Dialer.
+type OutboundUDPForwarder struct {
+	localConn   *net.UDPConn
+	dialer      Dialer
+	network     string
+	targetAddr  string
+	idleTimeout time.Duration
+	ctx         context.Context
+	cancel      context.CancelFunc
+	alive       atomic.Bool
+
+	mu       sync.Mutex
+	sessions map[string]*outboundUDPSession
+	bufPool  sync.Pool
+	wg       sync.WaitGroup
+}
+
+// NewOutboundUDPForwarder binds a local UDP socket and forwards per-client sessions to targetAddr.
+func NewOutboundUDPForwarder(
+	parent context.Context,
+	localConn *net.UDPConn,
+	dialer Dialer,
+	network string,
+	targetAddr string,
+	idleTimeout time.Duration,
+) *OutboundUDPForwarder {
+	if network == "" {
+		network = "udp4"
+	}
+	if idleTimeout <= 0 {
+		idleTimeout = defaultUDPIdle
+	}
+	_ = localConn.SetReadBuffer(udpSocketBufferSize)
+	_ = localConn.SetWriteBuffer(udpSocketBufferSize)
+
+	ctx, cancel := context.WithCancel(parent)
+	f := &OutboundUDPForwarder{
+		localConn:   localConn,
+		dialer:      dialer,
+		network:     network,
+		targetAddr:  targetAddr,
+		idleTimeout: idleTimeout,
+		ctx:         ctx,
+		cancel:      cancel,
+		sessions:    make(map[string]*outboundUDPSession),
+		bufPool: sync.Pool{
+			New: func() any {
+				buf := make([]byte, udpBufferSize)
+				return &buf
+			},
+		},
+	}
+	f.alive.Store(true)
+	f.wg.Add(2)
+	go f.readLoop()
+	go f.reapLoop()
+	return f
+}
+
+// Port returns the bound local UDP port.
+func (f *OutboundUDPForwarder) Port() int {
+	if addr, ok := f.localConn.LocalAddr().(*net.UDPAddr); ok {
+		return addr.Port
+	}
+	return 0
+}
+
+// IsAlive reports whether the UDP read loop is still running.
+func (f *OutboundUDPForwarder) IsAlive() bool {
+	return f.alive.Load()
+}
+
+func (f *OutboundUDPForwarder) readLoop() {
+	defer f.wg.Done()
+	defer f.alive.Store(false)
+	for {
+		bufPtr := f.bufPool.Get().(*[]byte)
+		n, clientAddr, err := f.localConn.ReadFromUDP(*bufPtr)
+		if err != nil {
+			f.bufPool.Put(bufPtr)
+			f.alive.Store(false)
+			return
+		}
+		sess, err := f.getOrCreateSession(clientAddr)
+		if err == nil && n > 0 {
+			sess.touch(time.Now())
+			_, _ = sess.remoteConn.Write((*bufPtr)[:n])
+		}
+		f.bufPool.Put(bufPtr)
+	}
+}
+
+func (f *OutboundUDPForwarder) getOrCreateSession(clientAddr *net.UDPAddr) (*outboundUDPSession, error) {
+	key := clientAddr.String()
+	f.mu.Lock()
+	if existing, ok := f.sessions[key]; ok {
+		f.mu.Unlock()
+		return existing, nil
+	}
+	if f.ctx.Err() != nil {
+		f.mu.Unlock()
+		return nil, f.ctx.Err()
+	}
+	f.mu.Unlock()
+
+	dialCtx, cancel := context.WithTimeout(f.ctx, outboundDialTimeout)
+	remoteConn, err := f.dialer.Dial(dialCtx, f.network, f.targetAddr)
+	cancel()
+	if err != nil {
+		return nil, err
+	}
+
+	f.mu.Lock()
+	if existing, ok := f.sessions[key]; ok {
+		f.mu.Unlock()
+		_ = remoteConn.Close()
+		return existing, nil
+	}
+	if f.ctx.Err() != nil {
+		f.mu.Unlock()
+		_ = remoteConn.Close()
+		return nil, f.ctx.Err()
+	}
+	sess := &outboundUDPSession{
+		key:        key,
+		clientAddr: clientAddr,
+		remoteConn: remoteConn,
+		lastActive: time.Now(),
+	}
+	f.sessions[key] = sess
+	f.wg.Add(1)
+	go f.replyLoop(sess)
+	f.mu.Unlock()
+	return sess, nil
+}
+
+func (f *OutboundUDPForwarder) replyLoop(sess *outboundUDPSession) {
+	defer f.wg.Done()
+	defer f.removeSession(sess)
+	for {
+		bufPtr := f.bufPool.Get().(*[]byte)
+		n, err := sess.remoteConn.Read(*bufPtr)
+		if err != nil {
+			f.bufPool.Put(bufPtr)
+			return
+		}
+		if n > 0 {
+			sess.touch(time.Now())
+			_, _ = f.localConn.WriteToUDP((*bufPtr)[:n], sess.clientAddr)
+		}
+		f.bufPool.Put(bufPtr)
+	}
+}
+
+func (f *OutboundUDPForwarder) removeSession(sess *outboundUDPSession) {
+	_ = sess.remoteConn.Close()
+	f.mu.Lock()
+	if cur, ok := f.sessions[sess.key]; ok && cur == sess {
+		delete(f.sessions, sess.key)
+	}
+	f.mu.Unlock()
+}
+
+func (f *OutboundUDPForwarder) reapLoop() {
+	defer f.wg.Done()
+	interval := f.idleTimeout / 2
+	if interval < 25*time.Millisecond {
+		interval = 25 * time.Millisecond
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-f.ctx.Done():
+			return
+		case now := <-ticker.C:
+			var stale []*outboundUDPSession
+			f.mu.Lock()
+			for _, sess := range f.sessions {
+				if sess.idleFor(now) > f.idleTimeout {
+					stale = append(stale, sess)
+				}
+			}
+			f.mu.Unlock()
+			for _, sess := range stale {
+				_ = sess.remoteConn.Close()
+			}
+		}
+	}
+}
+
+// ResetSessions closes active UDP sessions so subsequent packets dial fresh remote connections.
+func (f *OutboundUDPForwarder) ResetSessions() {
+	f.mu.Lock()
+	sessions := make([]*outboundUDPSession, 0, len(f.sessions))
+	for _, sess := range f.sessions {
+		sessions = append(sessions, sess)
+	}
+	clear(f.sessions)
+	f.mu.Unlock()
+
+	for _, sess := range sessions {
+		_ = sess.remoteConn.Close()
+	}
+}
+
+// Close stops the local UDP listener and closes all active sessions.
+func (f *OutboundUDPForwarder) Close() error {
+	f.alive.Store(false)
+	f.cancel()
+	err := f.localConn.Close()
+	f.mu.Lock()
+	for _, sess := range f.sessions {
+		_ = sess.remoteConn.Close()
+	}
+	f.mu.Unlock()
+	f.wg.Wait()
+	return err
+}
+
+// OutboundProxy manages 6 dynamically bound 127.0.0.1:0 forwarders targeting one remote Tailnet peer.
+type OutboundProxy struct {
+	mu             sync.Mutex
+	targetIP       string
+	targetBasePort int
+	localPorts     LocalPorts
+	dialer         Dialer
+	tcps           []*OutboundTCPForwarder
+	udps           []*OutboundUDPForwarder
+}
+
+func validateTargetIP(raw string) (netip.Addr, error) {
+	parsed, err := netip.ParseAddr(strings.TrimSpace(raw))
+	if err != nil || !parsed.IsValid() || parsed.IsUnspecified() {
+		return netip.Addr{}, fmt.Errorf("invalid target IP address %q", raw)
+	}
+	return parsed.Unmap(), nil
+}
+
+// SelectTarget binds 6 ephemeral 127.0.0.1 loopback listeners/sockets forwarding the whitelisted
+// GameStream ports to targetIP:basePort over dialer. Management port (basePort + 1) is never forwarded.
+func (p *OutboundProxy) SelectTarget(ctx context.Context, dialer Dialer, targetIP string, basePort int) (LocalPorts, error) {
+	addr, err := validateTargetIP(targetIP)
+	if err != nil {
+		return LocalPorts{}, err
+	}
+	if basePort == 0 {
+		basePort = DefaultBasePort
+	}
+	spec, err := AllowedPorts(basePort)
+	if err != nil {
+		return LocalPorts{}, err
+	}
+	if dialer == nil {
+		return LocalPorts{}, errors.New("tailscale dialer is not ready")
+	}
+
+	canonicalIP := addr.String()
+	tcpNet, udpNet := "tcp4", "udp4"
+	if addr.Is6() {
+		tcpNet, udpNet = "tcp6", "udp6"
+	}
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if p.targetIP == canonicalIP &&
+		p.targetBasePort == basePort &&
+		sameDialer(p.dialer, dialer) &&
+		p.allAliveLocked(len(spec.TCP), len(spec.UDP)) {
+		for _, f := range p.udps {
+			f.ResetSessions()
+		}
+		return p.localPorts, nil
+	}
+
+	p.closeLocked()
+
+	tcpPorts := make([]int, 0, len(spec.TCP))
+	for _, remotePort := range spec.TCP {
+		ln, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			p.closeLocked()
+			return LocalPorts{}, fmt.Errorf("listen loopback tcp for remote %d: %w", remotePort, err)
+		}
+		targetAddr := net.JoinHostPort(canonicalIP, strconv.Itoa(remotePort))
+		fwd := NewOutboundTCPForwarder(ctx, ln, dialer, tcpNet, targetAddr)
+		p.tcps = append(p.tcps, fwd)
+		tcpPorts = append(tcpPorts, fwd.Port())
+	}
+
+	udpPorts := make([]int, 0, len(spec.UDP))
+	for _, remotePort := range spec.UDP {
+		pc, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+		if err != nil {
+			p.closeLocked()
+			return LocalPorts{}, fmt.Errorf("listen loopback udp for remote %d: %w", remotePort, err)
+		}
+		targetAddr := net.JoinHostPort(canonicalIP, strconv.Itoa(remotePort))
+		fwd := NewOutboundUDPForwarder(ctx, pc, dialer, udpNet, targetAddr, defaultUDPIdle)
+		p.udps = append(p.udps, fwd)
+		udpPorts = append(udpPorts, fwd.Port())
+	}
+
+	p.targetIP = canonicalIP
+	p.targetBasePort = basePort
+	p.dialer = dialer
+	p.localPorts = LocalPorts{
+		HTTPS:   tcpPorts[0],
+		HTTP:    tcpPorts[1],
+		RTSP:    tcpPorts[2],
+		Video:   udpPorts[0],
+		Control: udpPorts[1],
+		Audio:   udpPorts[2],
+	}
+	return p.localPorts, nil
+}
+
+// Active reports whether an outbound target is currently active and all 6 forwarders are alive.
+func (p *OutboundProxy) Active() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.targetIP == "" || p.targetBasePort == 0 {
+		return false
+	}
+	spec, err := AllowedPorts(p.targetBasePort)
+	if err != nil {
+		return false
+	}
+	return p.allAliveLocked(len(spec.TCP), len(spec.UDP))
+}
+
+func (p *OutboundProxy) allAliveLocked(wantTCP, wantUDP int) bool {
+	if len(p.tcps) != wantTCP || len(p.udps) != wantUDP {
+		return false
+	}
+	for _, f := range p.tcps {
+		if f == nil || !f.IsAlive() {
+			return false
+		}
+	}
+	for _, f := range p.udps {
+		if f == nil || !f.IsAlive() {
+			return false
+		}
+	}
+	return true
+}
+
+func sameDialer(a, b Dialer) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	ta, tb := reflect.TypeOf(a), reflect.TypeOf(b)
+	if ta != tb || !ta.Comparable() {
+		return false
+	}
+	return a == b
+}
+
+func (p *OutboundProxy) closeLocked() {
+	for _, f := range p.tcps {
+		_ = f.Close()
+	}
+	for _, f := range p.udps {
+		_ = f.Close()
+	}
+	p.tcps = nil
+	p.udps = nil
+	p.targetIP = ""
+	p.targetBasePort = 0
+	p.localPorts = LocalPorts{}
+	p.dialer = nil
+}
+
+// Close closes all active outbound loopback TCP and UDP forwarders.
+func (p *OutboundProxy) Close() error {
+	p.mu.Lock()
+	tcps := p.tcps
+	udps := p.udps
+	p.tcps = nil
+	p.udps = nil
+	p.targetIP = ""
+	p.targetBasePort = 0
+	p.localPorts = LocalPorts{}
+	p.dialer = nil
+	p.mu.Unlock()
+
+	var errs []error
+	for _, f := range tcps {
+		if err := f.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	for _, f := range udps {
+		if err := f.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// ProbeTCP verifies TCP reachability of a remote peer's GameStream basePort over dialer.
+func ProbeTCP(parent context.Context, dialer Dialer, targetIP string, basePort int, timeout time.Duration) error {
+	addr, err := validateTargetIP(targetIP)
+	if err != nil {
+		return err
+	}
+	if basePort == 0 {
+		basePort = DefaultBasePort
+	}
+	if _, err := AllowedPorts(basePort); err != nil {
+		return err
+	}
+	if dialer == nil {
+		return errors.New("tailscale dialer is not ready")
+	}
+	if timeout <= 0 {
+		timeout = 3 * time.Second
+	}
+	if timeout < 200*time.Millisecond {
+		timeout = 200 * time.Millisecond
+	}
+	if timeout > 30*time.Second {
+		timeout = 30 * time.Second
+	}
+
+	network := "tcp4"
+	if addr.Is6() {
+		network = "tcp6"
+	}
+	probeCtx, cancel := context.WithTimeout(parent, timeout)
+	defer cancel()
+	conn, err := dialer.Dial(probeCtx, network, net.JoinHostPort(addr.String(), strconv.Itoa(basePort)))
+	if err != nil {
+		return err
+	}
+	_ = conn.Close()
+	return nil
 }

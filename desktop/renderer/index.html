@@ -10,21 +10,56 @@
   <script src="./app.js" defer></script>
 </head>
 <body>
+  <svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" class="svg-defs" aria-hidden="true">
+    <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></symbol>
+    <symbol id="i-laptop" viewBox="0 0 24 24"><path d="M5 16V6a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v10m-16 0h18l1 3H2l1-3Z"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><path d="M5 6h14M5 12h14M5 18h14M9 3v6m6 0v6m-6 0v6"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M4 12h15m-6-6 6 6-6 6"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/></symbol>
+    <symbol id="i-tailscale" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M6 4a2 2 0 1 0 0 4 2 2 0 0 0 0-4Zm6 0a2 2 0 1 0 0 4 2 2 0 0 0 0-4Zm6 0a2 2 0 1 0 0 4 2 2 0 0 0 0-4ZM6 10a2 2 0 1 0 0 4 2 2 0 0 0 0-4Zm6 0a2 2 0 1 0 0 4 2 2 0 0 0 0-4Zm6 0a2 2 0 1 0 0 4 2 2 0 0 0 0-4ZM6 16a2 2 0 1 0 0 4 2 2 0 0 0 0-4Zm6 0a2 2 0 1 0 0 4 2 2 0 0 0 0-4Zm6 0a2 2 0 1 0 0 4 2 2 0 0 0 0-4Z"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 7v5l3 2"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 4v3"/></symbol>
+  </svg>
+
   <div class="app-shell">
     <aside class="sidebar">
       <div class="brand"><span class="brand-mark" aria-hidden="true"></span><strong>SideLantern</strong></div>
-      <nav class="navigation" aria-label="主导航" data-i18n-label="navigation">
-        <button type="button" class="nav-button" data-page="host" aria-current="page"><span class="nav-icon monitor" aria-hidden="true"></span><span data-i18n="streamingHost">串流主机</span></button>
-        <button type="button" class="nav-button" data-page="apps"><span class="nav-icon apps" aria-hidden="true"></span><span data-i18n="streamingApps">串流应用</span></button>
-        <button type="button" class="nav-button" data-page="stream"><span class="nav-icon sliders" aria-hidden="true">≡</span><span data-i18n="streamingSettings">串流设置</span></button>
-        <button type="button" class="nav-button" data-page="display"><span class="nav-icon display" aria-hidden="true"></span><span data-i18n="virtualDisplay">虚拟显示器</span></button>
-      </nav>
-      <button type="button" class="nav-button preferences" id="open-preferences"><span class="nav-icon gear" aria-hidden="true">⚙</span><span data-i18n="appSettings">应用设置</span></button>
+      <div class="nav-group">
+        <div class="nav-heading" data-i18n="workspaceHeading">工作台</div>
+        <nav class="navigation" aria-label="主导航" data-i18n-label="navigation">
+          <button type="button" class="nav-button" data-page="devices" aria-current="page">
+            <svg class="icon" aria-hidden="true"><use href="#i-monitor"/></svg>
+            <span data-i18n="remoteDevices">远程设备</span>
+          </button>
+          <button type="button" class="nav-button" data-page="host">
+            <svg class="icon" aria-hidden="true"><use href="#i-laptop"/></svg>
+            <span data-i18n="thisHost">本机主机</span>
+          </button>
+          <button type="button" class="nav-button" data-page="client-settings">
+            <svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>
+            <span data-i18n="clientSettings">客户端设置</span>
+          </button>
+        </nav>
+      </div>
+      <div class="sidebar-bottom">
+        <div class="sidebar-machine">
+          <span class="avatar"><svg class="icon" aria-hidden="true"><use href="#i-laptop"/></svg></span>
+          <div class="sidebar-machine-text">
+            <strong id="sidebar-local-name">SideLantern</strong>
+            <small id="sidebar-local-meta"></small>
+          </div>
+        </div>
+        <button type="button" class="nav-button preferences" id="open-preferences">
+          <span class="nav-icon gear" aria-hidden="true">⚙</span>
+          <span data-i18n="appSettings">应用设置</span>
+        </button>
+      </div>
     </aside>
 
     <main class="workspace">
       <header class="workspace-bar">
-        <span id="breadcrumb">串流主机</span>
+        <span id="breadcrumb" data-i18n="remoteDevices">远程设备</span>
       </header>
 
       <div class="page-content">
@@ -33,10 +68,130 @@
           <button type="button" id="dismiss-notice" class="text-button" data-i18n="close">关闭</button>
         </div>
 
-        <section data-panel="host">
+        <section data-panel="devices" aria-labelledby="devices-title">
           <header class="page-heading">
-            <h1 data-i18n="streamingHost">串流主机</h1>
-            <button type="button" class="button" id="refresh" data-i18n="refresh">刷新状态</button>
+            <div>
+              <h1 id="devices-title" data-i18n="remoteDevices">远程设备</h1>
+              <p class="page-subtitle" data-i18n="remoteDevicesIntro">连接另一台 Mac 或 Windows，直接进入它的桌面或应用。</p>
+            </div>
+            <div class="inline-controls">
+              <button type="button" class="button" id="refresh-devices" data-i18n="refreshDevices">刷新</button>
+              <button type="button" class="button primary" id="add-device">
+                <svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>
+                <span data-i18n="addDevice">添加设备</span>
+              </button>
+            </div>
+          </header>
+
+          <div id="player-banner" class="card player-banner" hidden>
+            <div class="card-heading">
+              <div>
+                <strong id="player-status-text"></strong>
+                <p id="player-stats" class="muted"></p>
+              </div>
+              <button type="button" class="button destructive" id="stop-remote-stream" data-i18n="playerStop">断开串流</button>
+            </div>
+          </div>
+
+          <div class="dashboard">
+            <div class="dashboard-main">
+              <section class="hero" id="recent-card" aria-labelledby="recent-name">
+                <div class="hero-content">
+                  <p class="hero-eyebrow"><svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg><span data-i18n="recentConnection">最近连接</span></p>
+                  <h2 id="recent-name" data-i18n="noRecentDevice">暂无最近连接</h2>
+                  <p class="hero-meta" id="recent-meta" data-i18n="noRecentDeviceHelp">在局域网或 Tailscale 中选择另一台 Mac 或 Windows 发起连接。</p>
+                  <div class="hero-actions">
+                    <button type="button" class="button lantern" id="recent-connect" disabled>
+                      <span data-i18n="enterDesktop">进入桌面</span>
+                      <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg>
+                    </button>
+                    <button type="button" class="button hero-ghost" id="recent-apps" hidden data-i18n="chooseAppAndScreen">选择应用与屏幕</button>
+                  </div>
+                </div>
+              </section>
+
+              <section class="device-section" aria-labelledby="remote-list-heading">
+                <div class="section-head">
+                  <div class="list-title">
+                    <h2 id="remote-list-heading" data-i18n="deviceList">设备列表</h2>
+                    <span class="count" id="remote-device-count" aria-live="polite">0</span>
+                  </div>
+                  <label class="search">
+                    <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+                    <input id="device-search" type="search" aria-label="搜索设备" data-i18n-label="searchDevices" data-i18n-placeholder="searchDevices" placeholder="搜索设备">
+                  </label>
+                </div>
+                <div class="filters" role="group" aria-label="筛选连接方式">
+                  <button type="button" class="filter" data-filter="all" aria-pressed="true" data-i18n="filterAll">全部</button>
+                  <button type="button" class="filter" data-filter="lan" aria-pressed="false" data-i18n="filterLan">局域网</button>
+                  <button type="button" class="filter" data-filter="tailscale" aria-pressed="false" data-i18n="filterTailscale">Tailscale</button>
+                  <button type="button" class="filter" data-filter="manual" aria-pressed="false" data-i18n="filterManual">手动添加</button>
+                </div>
+                <ul class="device-list" id="remote-device-list"></ul>
+              </section>
+            </div>
+
+            <aside class="side-stack" aria-label="本机与网络状态">
+              <section class="card side-card" aria-labelledby="summary-host-heading">
+                <div class="card-heading">
+                  <h2 id="summary-host-heading" data-i18n="thisHostCardTitle">本机被控</h2>
+                  <span class="status-pill" id="summary-host-status" data-i18n="hostStatusOff">已关闭</span>
+                </div>
+                <div class="local-name">
+                  <span class="device-icon mac"><svg class="icon" aria-hidden="true"><use href="#i-laptop"/></svg></span>
+                  <div>
+                    <strong id="summary-local-name">SideLantern</strong>
+                    <small id="summary-local-meta"></small>
+                  </div>
+                </div>
+                <div class="host-control">
+                  <strong data-i18n="allowRemoteControl">允许本机被控</strong>
+                  <button type="button" class="switch" role="switch" id="summary-host-switch" aria-checked="false" aria-label="允许本机被控" data-i18n-label="allowRemoteControl"></button>
+                </div>
+                <p class="aside-note" id="summary-host-note" data-i18n="hostSummaryOff">关闭时其他设备无法连接本机，但你仍可主动连接其他电脑。</p>
+                <p class="aside-note tray-note" id="summary-tray-note" hidden data-i18n="hostTrayNotice">开启本机被控后，关闭窗口会驻留托盘以保持随时可连。</p>
+                <button type="button" class="text-link quiet-action" id="go-manage-host" data-go="host">
+                  <span data-i18n="manageThisHost">管理本机主机</span>
+                  <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg>
+                </button>
+              </section>
+
+              <section class="card side-card network-card" id="tailscale-summary-card" aria-labelledby="tailscale-summary-heading">
+                <div class="card-heading">
+                  <div class="network-title">
+                    <svg class="icon" aria-hidden="true"><use href="#i-tailscale"/></svg>
+                    <h2 id="tailscale-summary-heading" data-i18n="tailscaleCardTitle">Tailscale</h2>
+                  </div>
+                  <span class="status-pill" id="tailscale-summary-status" data-i18n="remoteAccessStopped">未启用</span>
+                </div>
+                <p class="aside-note" id="tailscale-summary-detail" data-i18n="tailscaleCardHelp">可选的跨网连接。关闭后仍可通过局域网串流。</p>
+                <p class="host-error notice" id="tailscale-summary-error" role="status" hidden></p>
+                <div class="network-controls">
+                  <span class="muted small-text" id="tailscale-summary-ip"></span>
+                  <button type="button" class="switch" role="switch" id="tailscale-summary-switch" aria-checked="false" aria-label="开启内置 Tailscale" data-i18n-label="tailscaleToggleLabel"></button>
+                </div>
+                <div class="inline-controls network-actions">
+                  <button type="button" class="button small primary" id="tailscale-summary-login" hidden data-i18n="remoteAccessSignIn">浏览器登录 Tailscale</button>
+                  <button type="button" class="button small" id="tailscale-summary-copy" hidden data-i18n="copyRemoteAddress">复制远程地址</button>
+                  <button type="button" class="button small destructive" id="tailscale-summary-logout" hidden data-i18n="remoteAccessSignOut">退出账号</button>
+                </div>
+              </section>
+            </aside>
+          </div>
+
+          <p class="footnote"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg><span data-i18n="firstPairFootnote">首次连接需要配对。同时兼容 SideLantern 与原版 Sunshine 主机。</span></p>
+        </section>
+
+        <section data-panel="host" aria-labelledby="host-title" hidden>
+          <header class="page-heading">
+            <div>
+              <h1 id="host-title" data-i18n="thisHost">本机主机</h1>
+              <p class="page-subtitle" data-i18n="thisHostIntro">控制哪些设备可以连接这台电脑，并管理主机服务与虚拟显示器。</p>
+            </div>
+            <div class="inline-controls">
+              <button type="button" class="button" id="refresh" data-i18n="refresh">刷新状态</button>
+              <button type="button" class="button" data-go="devices" data-i18n="backToDevices">返回远程设备</button>
+            </div>
           </header>
 
           <div class="host-status">
@@ -45,161 +200,311 @@
               <h2 id="hostname">SideLantern</h2>
               <p id="host-address" class="address" hidden><span data-i18n="lanAddress">局域网地址</span><code id="address-value"></code></p>
               <p id="host-remote-address" class="address" hidden><span data-i18n="remoteAddress">远程地址</span><code id="remote-address-value"></code></p>
+              <p id="host-tray-note" class="tray-inline-note" hidden data-i18n="hostTrayNotice">开启本机被控后，关闭窗口会驻留托盘以保持随时可连。</p>
+              <p id="host-migrated-note" class="tray-inline-note" hidden data-i18n="hostMigratedNotice">已从原有主机配置自动迁移并保持允许本机被控。</p>
             </div>
             <div class="host-actions">
+              <div class="host-allow-inline">
+                <strong data-i18n="allowRemoteControl">允许本机被控</strong>
+                <button type="button" class="switch" role="switch" id="host-allow-switch" aria-checked="false" aria-label="允许本机被控" data-i18n-label="allowRemoteControl"></button>
+              </div>
               <button type="button" id="service-toggle" class="button primary" disabled data-i18n="startService">启动服务</button>
             </div>
           </div>
           <p class="host-error notice" id="host-error" role="status" hidden></p>
 
-          <section class="card" id="permissions-card" aria-labelledby="permissions-heading" hidden>
-            <div class="card-heading">
-              <div class="permission-card-title">
-                <h2 id="permissions-heading" data-i18n="systemPermissions">系统权限</h2>
-                <span class="count" id="permission-missing-count" hidden></span>
-                <span class="permission-ready-pill" id="permission-ready-summary" hidden data-i18n="permissionReadySummary">系统权限已就绪</span>
-              </div>
-              <div class="inline-controls">
-                <button type="button" class="button primary" id="permission-card-restart" hidden data-i18n="restartEngineToApply">重启引擎使授权生效</button>
-                <button type="button" class="button" id="permission-guide-open" data-i18n="permissionGuideOpen">权限引导</button>
-              </div>
-            </div>
-            <p class="empty-text" id="permissions-note" data-i18n="systemPermissionsHelp">开启录屏与辅助功能权限后，Moonlight 即可正常观看画面、收听系统声音并操作键鼠。</p>
-            <ul class="item-list" id="permissions-list"></ul>
-          </section>
-
-          <section class="card" id="remote-access-card" aria-labelledby="remote-access-heading" hidden>
-            <div class="card-heading">
-              <h2 id="remote-access-heading" data-i18n="remoteAccessTitle">远程访问（内置 Tailscale）</h2>
-              <span class="status-label" id="remote-access-status" data-phase="stopped"></span>
-            </div>
-            <p class="empty-text" id="remote-access-detail" data-i18n="remoteAccessHelp">无需安装独立 Tailscale 客户端，仅暴露 SideLantern 串流端口，不开放管理端口。</p>
-            <p class="host-error notice" id="remote-access-error" role="status" hidden></p>
-            <div class="inline-controls">
-              <button type="button" class="button primary" id="remote-access-toggle"></button>
-              <button type="button" class="button" id="remote-access-login" hidden data-i18n="remoteAccessSignIn">浏览器登录 Tailscale</button>
-              <button type="button" class="button" id="remote-access-copy" hidden data-i18n="copyRemoteAddress">复制远程地址</button>
-              <button type="button" class="button destructive" id="remote-access-logout" hidden data-i18n="remoteAccessSignOut">退出账号</button>
-            </div>
-          </section>
-
-          <section class="card" aria-labelledby="pair-heading">
-            <div class="card-heading"><h2 id="pair-heading" data-i18n="pairingRequests">配对请求</h2><button type="button" id="legacy-pair" class="button" hidden data-i18n="enterMoonlightPin">输入 Moonlight PIN</button></div>
-            <p class="empty-text" id="pair-empty" data-i18n="startPairing">在 Moonlight 中选择此主机，发起配对。</p>
-            <ul class="item-list" id="pairings" hidden></ul>
-          </section>
-
-          <section class="card" aria-labelledby="activity-heading">
-            <div class="card-heading"><h2 id="activity-heading" data-i18n="activeStreams">当前串流</h2><span class="count" id="session-count" hidden></span></div>
-            <p class="empty-text" id="session-empty" data-i18n="loadingConnections">正在读取连接状态。</p>
-            <ul class="item-list" id="sessions" hidden></ul>
-          </section>
-
-          <section class="card" aria-labelledby="devices-heading">
-            <div class="card-heading"><h2 id="devices-heading" data-i18n="pairedDevices">已配对设备</h2><span class="count" id="device-count" hidden></span></div>
-            <p class="empty-text" id="device-empty" data-i18n="loadingDevices">正在读取配对记录。</p>
-            <ul class="item-list" id="devices" hidden></ul>
-            <p class="card-footnote" id="device-cache" hidden data-i18n="cachedDevices">服务已停止。显示最近读取的配对记录。</p>
-          </section>
-        </section>
-
-        <section data-panel="apps" aria-labelledby="apps-heading" hidden>
-          <header class="page-heading">
-            <h1 id="apps-heading" data-i18n="streamingApps">串流应用</h1>
-            <div class="inline-controls">
-              <button type="button" class="button" id="refresh-apps" disabled data-i18n="refreshApps">刷新列表</button>
-              <button type="button" class="button primary" id="add-stream-app" disabled data-i18n="addStreamApp">新增应用</button>
-            </div>
-          </header>
-          <p class="page-intro" data-i18n="streamingAppsIntro">管理 Moonlight 连接此主机时看到的应用。</p>
-          <div class="card">
-            <p class="empty-text" id="app-list-status" role="status" data-i18n="startServiceToReadApps">启动服务后可管理串流应用。</p>
-            <ul class="item-list" id="stream-app-list" hidden></ul>
+          <div class="subtabs" role="tablist" aria-label="本机主机子标签">
+            <button type="button" class="subtab" role="tab" data-host-tab="overview" aria-selected="true" data-i18n="hostTabOverview">状态与配对</button>
+            <button type="button" class="subtab" role="tab" data-host-tab="apps" aria-selected="false" data-i18n="hostTabApps">串流应用</button>
+            <button type="button" class="subtab" role="tab" data-host-tab="display" aria-selected="false" data-i18n="hostTabDisplay">虚拟显示器</button>
+            <button type="button" class="subtab" role="tab" data-host-tab="settings" aria-selected="false" data-i18n="hostTabSettings">主机设置</button>
           </div>
-        </section>
 
-        <section data-panel="stream" hidden>
-          <header class="page-heading"><h1 data-i18n="streamingSettings">串流设置</h1></header>
-          <p class="page-intro" data-i18n="streamingSettingsIntro">主屏和虚拟副屏共用主机设置。串流分辨率、帧率和目标码率在 Moonlight 中选择。</p>
-          <form id="stream-form">
-            <fieldset id="stream-fields" disabled>
-              <div class="card">
-                <div class="setting-row">
-                  <div><label for="source" data-i18n="streamingSource">串流来源</label><p id="source-note" data-i18n="defaultSource">主显示器为默认来源。</p></div>
-                  <select id="source" disabled>
-                    <option value="primary" data-i18n="primaryDisplay">主显示器</option>
-                    <option id="source-virtual" value="virtual" hidden data-i18n="virtualMonitor">虚拟副屏</option>
-                    <option id="source-configured" value="configured" disabled hidden data-i18n="configuredDisplay">已配置的显示器</option>
-                  </select>
+          <div data-host-panel="overview">
+            <section class="card" id="permissions-card" aria-labelledby="permissions-heading" hidden>
+              <div class="card-heading">
+                <div class="permission-card-title">
+                  <h2 id="permissions-heading" data-i18n="systemPermissions">系统权限</h2>
+                  <span class="count" id="permission-missing-count" hidden></span>
+                  <span class="permission-ready-pill" id="permission-ready-summary" hidden data-i18n="permissionReadySummary">系统权限已就绪</span>
                 </div>
-                <div class="setting-row">
-                  <div><label for="encoder" data-i18n="encoder">编码器</label><p data-i18n="encoderHelp">自动选择可用的编码器。</p></div>
-                  <select id="encoder" name="encoder">
-                    <option value="auto" data-i18n="automatic">自动</option>
-                    <option value="videotoolbox" hidden>Apple VideoToolbox</option>
-                    <option value="nvenc">NVIDIA NVENC</option>
-                    <option value="quicksync">Intel Quick Sync</option>
-                    <option value="amdvce">AMD AMF</option>
-                    <option value="software" data-i18n="softwareEncoding">软件编码</option>
-                  </select>
+                <div class="inline-controls">
+                  <button type="button" class="button primary" id="permission-card-restart" hidden data-i18n="restartEngineToApply">重启引擎使授权生效</button>
+                  <button type="button" class="button" id="permission-guide-open" data-i18n="permissionGuideOpen">权限引导</button>
                 </div>
-                <div class="setting-row">
-                  <div><label for="bitrate" data-i18n="bitrateLimit">码率上限</label><p id="bitrate-note" data-i18n="bitrateHelp">填 0 时采用 Moonlight 请求的码率。</p></div>
-                  <div class="unit-control"><input id="bitrate" type="number" name="maxBitrateMbps" min="0" step="0.001" value="0" required aria-describedby="bitrate-note"><span>Mbps</span></div>
+              </div>
+              <p class="empty-text" id="permissions-note" data-i18n="systemPermissionsHelp">开启录屏与辅助功能权限后，远端客户端即可正常观看画面、收听系统声音并操作键鼠。</p>
+              <ul class="item-list" id="permissions-list"></ul>
+            </section>
+
+            <section class="card" id="remote-access-card" aria-labelledby="remote-access-heading" hidden>
+              <div class="card-heading">
+                <h2 id="remote-access-heading" data-i18n="remoteAccessTitle">远程访问（内置 Tailscale）</h2>
+                <span class="status-label" id="remote-access-status" data-phase="stopped"></span>
+              </div>
+              <p class="empty-text" id="remote-access-detail" data-i18n="remoteAccessHelp">无需安装独立 Tailscale 客户端，仅暴露 SideLantern 串流端口，不开放管理端口。</p>
+              <p class="host-error notice" id="remote-access-error" role="status" hidden></p>
+              <div class="inline-controls">
+                <button type="button" class="button primary" id="remote-access-toggle"></button>
+                <button type="button" class="button" id="remote-access-login" hidden data-i18n="remoteAccessSignIn">浏览器登录 Tailscale</button>
+                <button type="button" class="button" id="remote-access-copy" hidden data-i18n="copyRemoteAddress">复制远程地址</button>
+                <button type="button" class="button destructive" id="remote-access-logout" hidden data-i18n="remoteAccessSignOut">退出账号</button>
+              </div>
+            </section>
+
+            <section class="card" aria-labelledby="pair-heading">
+              <div class="card-heading"><h2 id="pair-heading" data-i18n="pairingRequests">配对请求</h2><button type="button" id="legacy-pair" class="button" hidden data-i18n="enterMoonlightPin">输入 Moonlight PIN</button></div>
+              <p class="empty-text" id="pair-empty" data-i18n="startPairing">在另一台 SideLantern 或 Moonlight 中选择此主机，发起配对。</p>
+              <ul class="item-list" id="pairings" hidden></ul>
+            </section>
+
+            <section class="card" aria-labelledby="activity-heading">
+              <div class="card-heading"><h2 id="activity-heading" data-i18n="activeStreams">当前串流</h2><span class="count" id="session-count" hidden></span></div>
+              <p class="empty-text" id="session-empty" data-i18n="loadingConnections">正在读取连接状态。</p>
+              <ul class="item-list" id="sessions" hidden></ul>
+            </section>
+
+            <section class="card" aria-labelledby="devices-heading">
+              <div class="card-heading"><h2 id="devices-heading" data-i18n="pairedDevices">已配对设备</h2><span class="count" id="device-count" hidden></span></div>
+              <p class="empty-text" id="device-empty" data-i18n="loadingDevices">正在读取配对记录。</p>
+              <ul class="item-list" id="devices" hidden></ul>
+              <p class="card-footnote" id="device-cache" hidden data-i18n="cachedDevices">服务已停止。显示最近读取的配对记录。</p>
+            </section>
+          </div>
+
+          <div data-host-panel="apps" hidden>
+            <div class="subtab-head">
+              <p class="muted" data-i18n="streamingAppsIntro">管理客户端连接此主机时看到的应用。</p>
+              <div class="inline-controls">
+                <button type="button" class="button" id="refresh-apps" disabled data-i18n="refreshApps">刷新列表</button>
+                <button type="button" class="button primary" id="add-stream-app" disabled data-i18n="addStreamApp">新增应用</button>
+              </div>
+            </div>
+            <div class="card">
+              <p class="empty-text" id="app-list-status" role="status" data-i18n="startServiceToReadApps">开启本机被控并启动服务后可管理串流应用。</p>
+              <ul class="item-list" id="stream-app-list" hidden></ul>
+            </div>
+          </div>
+
+          <div data-host-panel="display" hidden>
+            <div class="card display-status">
+              <span class="display-large" aria-hidden="true"></span>
+              <div>
+                <h2 id="display-title" data-i18n="probingDisplay">正在检测虚拟显示器</h2>
+                <p id="display-reason" class="muted"></p>
+                <p id="display-mode" class="muted" hidden></p>
+              </div>
+            </div>
+            <div class="card" id="display-controls" hidden>
+              <div class="setting-row">
+                <div>
+                  <span class="setting-label" data-i18n="virtualDisplayPower">虚拟副屏开关</span>
+                  <p data-i18n="virtualDisplayPowerHelp">启用后可作为主机扩展屏使用，支持普通 Moonlight 与无线副屏。</p>
                 </div>
-                <div class="setting-row">
-                  <div><span class="setting-label" data-i18n="videoFormat">视频格式</span><p data-i18n="videoFormatHelp">自动模式根据编码器能力提供支持。</p></div>
-                  <div class="inline-controls">
-                    <label class="small-field">HEVC<select name="hevc"><option value="auto" data-i18n="automatic">自动</option><option value="disabled" data-i18n="disabled">禁用</option></select></label>
-                    <label class="small-field">AV1<select name="av1"><option value="auto" data-i18n="automatic">自动</option><option value="disabled" data-i18n="disabled">禁用</option></select></label>
+                <button type="button" class="button primary" id="display-toggle" data-i18n="enableVirtualDisplay">启用虚拟副屏</button>
+              </div>
+              <div class="setting-row" id="display-mode-row" hidden>
+                <div>
+                  <label for="display-mode-select" data-i18n="virtualDisplayResolution">分辨率与刷新率</label>
+                  <p data-i18n="virtualDisplayResolutionHelp">选择扩展屏的桌面分辨率和刷新率。</p>
+                </div>
+                <div class="inline-controls">
+                  <select id="display-mode-select"></select>
+                  <button type="button" class="button" id="display-mode-apply" data-i18n="applyDisplayMode">应用模式</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div data-host-panel="settings" hidden>
+            <p class="page-intro" data-i18n="streamingSettingsIntro">主屏和虚拟副屏共用此主机编码设置。串流分辨率、帧率和目标码率由客户端控制。</p>
+            <form id="stream-form">
+              <fieldset id="stream-fields" disabled>
+                <div class="card">
+                  <div class="setting-row">
+                    <div><label for="source" data-i18n="streamingSource">串流来源</label><p id="source-note" data-i18n="defaultSource">主显示器为默认来源。</p></div>
+                    <select id="source" disabled>
+                      <option value="primary" data-i18n="primaryDisplay">主显示器</option>
+                      <option id="source-virtual" value="virtual" hidden data-i18n="virtualMonitor">虚拟副屏</option>
+                      <option id="source-configured" value="configured" disabled hidden data-i18n="configuredDisplay">已配置的显示器</option>
+                    </select>
+                  </div>
+                  <div class="setting-row">
+                    <div><label for="encoder" data-i18n="encoder">编码器</label><p data-i18n="encoderHelp">自动选择可用的编码器。</p></div>
+                    <select id="encoder" name="encoder">
+                      <option value="auto" data-i18n="automatic">自动</option>
+                      <option value="videotoolbox" hidden>Apple VideoToolbox</option>
+                      <option value="nvenc">NVIDIA NVENC</option>
+                      <option value="quicksync">Intel Quick Sync</option>
+                      <option value="amdvce">AMD AMF</option>
+                      <option value="software" data-i18n="softwareEncoding">软件编码</option>
+                    </select>
+                  </div>
+                  <div class="setting-row">
+                    <div><label for="bitrate" data-i18n="bitrateLimit">码率上限</label><p id="bitrate-note" data-i18n="bitrateHelp">填 0 时采用客户端请求的码率。</p></div>
+                    <div class="unit-control"><input id="bitrate" type="number" name="maxBitrateMbps" min="0" step="0.001" value="0" required aria-describedby="bitrate-note"><span>Mbps</span></div>
+                  </div>
+                  <div class="setting-row">
+                    <div><span class="setting-label" data-i18n="videoFormat">视频格式</span><p data-i18n="videoFormatHelp">自动模式根据编码器能力提供支持。</p></div>
+                    <div class="inline-controls">
+                      <label class="small-field">HEVC<select name="hevc"><option value="auto" data-i18n="automatic">自动</option><option value="disabled" data-i18n="disabled">禁用</option></select></label>
+                      <label class="small-field">AV1<select name="av1"><option value="auto" data-i18n="automatic">自动</option><option value="disabled" data-i18n="disabled">禁用</option></select></label>
+                    </div>
+                  </div>
+                  <div class="setting-row">
+                    <div><label for="audio" data-i18n="hostAudio">传输主机声音</label></div>
+                    <label class="switch-label"><input type="checkbox" id="audio" name="audio" checked><span data-i18n="enabled">启用</span></label>
                   </div>
                 </div>
-                <div class="setting-row">
-                  <div><label for="audio" data-i18n="hostAudio">传输主机声音</label></div>
-                  <label class="switch-label"><input type="checkbox" id="audio" name="audio" checked><span data-i18n="enabled">启用</span></label>
+                <div class="form-actions">
+                  <button type="submit" class="button primary" id="save-settings" disabled data-i18n="saveAndApply">保存并应用</button>
+                  <p id="stream-feedback" class="muted" role="status" data-i18n="startServiceForSettings">启动服务后可读取和修改主机编码设置。</p>
                 </div>
-              </div>
-              <div class="form-actions">
-                <button type="submit" class="button primary" id="save-settings" disabled data-i18n="saveAndApply">保存并应用</button>
-                <p id="stream-feedback" class="muted" role="status" data-i18n="startServiceForSettings">启动服务后可读取和修改设置。</p>
-              </div>
-            </fieldset>
-          </form>
+              </fieldset>
+            </form>
+          </div>
         </section>
 
-        <section data-panel="display" hidden>
-          <header class="page-heading"><h1 data-i18n="virtualDisplay">虚拟显示器</h1></header>
-          <div class="card display-status">
-            <span class="display-large" aria-hidden="true"></span>
+        <section data-panel="client-settings" aria-labelledby="client-settings-title" hidden>
+          <header class="page-heading">
             <div>
-              <h2 id="display-title" data-i18n="probingDisplay">正在检测虚拟显示器</h2>
-              <p id="display-reason" class="muted"></p>
-              <p id="display-mode" class="muted" hidden></p>
+              <h1 id="client-settings-title" data-i18n="clientSettings">客户端设置</h1>
+              <p class="page-subtitle" data-i18n="clientSettingsIntro">仅用于这台电脑发起的串流，不会修改远端主机的编码设置。</p>
             </div>
-          </div>
-          <div class="card" id="display-controls" hidden>
-            <div class="setting-row">
-              <div>
-                <span class="setting-label" data-i18n="virtualDisplayPower">虚拟副屏开关</span>
-                <p data-i18n="virtualDisplayPowerHelp">启用后可作为主机扩展屏使用，支持普通 Moonlight 与无线副屏。</p>
+          </header>
+          <form id="client-settings-form">
+            <div class="card settings-card">
+              <div class="setting-row">
+                <div><label for="client-resolution" data-i18n="clientResolution">分辨率</label><p data-i18n="clientResolutionHelp">请求远端输出的串流分辨率，受远端显示器和编码能力限制。</p></div>
+                <select id="client-resolution" name="resolution">
+                  <option value="1920x1080">1920 × 1080</option>
+                  <option value="2560x1440" selected>2560 × 1440</option>
+                  <option value="3840x2160">3840 × 2160</option>
+                </select>
               </div>
-              <button type="button" class="button primary" id="display-toggle" data-i18n="enableVirtualDisplay">启用虚拟副屏</button>
+              <div class="setting-row">
+                <div><label for="client-fps" data-i18n="clientFps">帧率</label><p data-i18n="clientFpsHelp">更高的帧率需要更稳定的网络连接。</p></div>
+                <select id="client-fps" name="fps">
+                  <option value="30">30 FPS</option>
+                  <option value="60" selected>60 FPS</option>
+                  <option value="120">120 FPS</option>
+                </select>
+              </div>
+              <div class="setting-row">
+                <div><label for="client-bitrate" data-i18n="clientBitrate">目标码率</label><p data-i18n="clientBitrateHelp">向远端主机请求的视频码率（2–150 Mbps）。</p></div>
+                <div class="unit-control"><input id="client-bitrate" type="number" name="bitrateMbps" min="2" max="150" step="1" value="20" required><span>Mbps</span></div>
+              </div>
+              <div class="setting-row">
+                <div><label for="client-codec" data-i18n="clientCodec">解码格式</label><p data-i18n="clientCodecHelp">自动模式会优先选择双方均支持的硬件编解码格式。</p></div>
+                <select id="client-codec" name="codec">
+                  <option value="auto" data-i18n="clientCodecAuto">自动</option>
+                  <option value="h264">H.264</option>
+                  <option value="hevc">HEVC (H.265)</option>
+                  <option value="av1">AV1</option>
+                </select>
+              </div>
+              <div class="setting-row">
+                <div><label for="client-display-mode" data-i18n="clientDisplayMode">默认显示模式</label><p data-i18n="clientDisplayModeHelp">连接 SideLantern 主机时默认请求的屏幕模式。</p></div>
+                <select id="client-display-mode" name="displayMode">
+                  <option value="primary" data-i18n="displayModePrimary">主显示器</option>
+                  <option value="secondary" data-i18n="displayModeSecondary">扩展副屏（物理）</option>
+                  <option value="extend" data-i18n="displayModeExtend">无线扩展副屏</option>
+                </select>
+              </div>
+              <div class="setting-row">
+                <div><label for="client-capture-keys" data-i18n="clientCaptureKeys">捕获系统快捷键</label><p data-i18n="clientCaptureKeysHelp">让串流窗口将可捕获的系统快捷键发送给远端电脑。</p></div>
+                <label class="switch-label"><input type="checkbox" id="client-capture-keys" name="captureSystemKeys"><span data-i18n="enabled">启用</span></label>
+              </div>
+              <div class="setting-row">
+                <div><label for="client-mouse-mode" data-i18n="clientMouseMode">鼠标模式</label><p data-i18n="clientMouseModeHelp">相对模式适合游戏与全屏操作，绝对模式贴合桌面指针。</p></div>
+                <select id="client-mouse-mode" name="mouseMode">
+                  <option value="relative" data-i18n="mouseModeRelative">相对模式</option>
+                  <option value="absolute" data-i18n="mouseModeAbsolute">绝对模式</option>
+                </select>
+              </div>
+              <div class="setting-row">
+                <div><label for="client-window-mode" data-i18n="clientWindowMode">窗口模式</label><p data-i18n="clientWindowModeHelp">选择原生串流窗口的默认显示方式。</p></div>
+                <select id="client-window-mode" name="windowMode">
+                  <option value="windowed" data-i18n="windowModeWindowed">窗口化</option>
+                  <option value="fullscreen" data-i18n="windowModeFullscreen">全屏</option>
+                </select>
+              </div>
+              <div class="setting-row">
+                <div><label for="client-host-audio" data-i18n="clientHostAudio">在远端主机同时播放声音</label><p data-i18n="clientHostAudioHelp">串流时仍在远端电脑本机保留声音输出。</p></div>
+                <label class="switch-label"><input type="checkbox" id="client-host-audio" name="hostAudio"><span data-i18n="enabled">启用</span></label>
+              </div>
             </div>
-            <div class="setting-row" id="display-mode-row" hidden>
-              <div>
-                <label for="display-mode-select" data-i18n="virtualDisplayResolution">分辨率与刷新率</label>
-                <p data-i18n="virtualDisplayResolutionHelp">选择扩展屏的桌面分辨率和刷新率。</p>
-              </div>
-              <div class="inline-controls">
-                <select id="display-mode-select"></select>
-                <button type="button" class="button" id="display-mode-apply" data-i18n="applyDisplayMode">应用模式</button>
-              </div>
-            </div>
-          </div>
+            <p id="client-settings-feedback" class="inline-message" role="status" hidden></p>
+          </form>
         </section>
       </div>
     </main>
   </div>
+
+  <dialog id="add-device-dialog" aria-labelledby="add-device-heading">
+    <header class="dialog-heading">
+      <h2 id="add-device-heading" data-i18n="addDeviceTitle">添加远程设备</h2>
+      <button type="button" class="text-button" data-close data-i18n="close">关闭</button>
+    </header>
+    <p class="dialog-detail" data-i18n="addDeviceDesc">输入远端主机的名称、IP 地址或主机名，以及可选的自定义端口。</p>
+    <form id="add-device-form">
+      <label class="field-label">
+        <span data-i18n="addDeviceName">设备名称</span>
+        <input id="add-device-name" name="name" type="text" maxlength="64" data-i18n-placeholder="addDeviceNamePlaceholder" placeholder="例如：办公室 PC">
+      </label>
+      <label class="field-label">
+        <span data-i18n="addDeviceAddress">IP 地址或主机名</span>
+        <input id="add-device-address" name="address" type="text" required maxlength="253" spellcheck="false" data-i18n-placeholder="addDeviceAddressPlaceholder" placeholder="例如：192.168.1.42 或 100.64.0.27">
+      </label>
+      <label class="field-label">
+        <span data-i18n="addDevicePort">端口</span>
+        <input id="add-device-port" name="port" type="number" min="1024" max="65000" value="47989" required>
+      </label>
+      <p class="inline-message error" id="add-device-feedback" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button type="button" class="button" data-close data-i18n="cancel">取消</button>
+        <button type="submit" class="button primary" id="add-device-submit" data-i18n="addDeviceSubmit">添加到列表</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="client-pair-dialog" aria-labelledby="client-pair-heading">
+    <header class="dialog-heading">
+      <h2 id="client-pair-heading"></h2>
+      <button type="button" class="text-button" data-close data-i18n="close">关闭</button>
+    </header>
+    <p class="dialog-detail" data-i18n="clientPairDesc">请在远端主机的「本机主机 → 配对请求」（或 Sunshine 网页端）中输入以下四位配对码。</p>
+    <p class="pin-display" id="client-pair-pin">0000</p>
+    <p class="inline-message" id="client-pair-status" role="status"></p>
+    <p class="inline-message error" id="client-pair-error" role="alert" hidden></p>
+    <div class="dialog-actions">
+      <button type="button" class="button" id="client-pair-cancel" data-i18n="clientPairCancel">取消配对</button>
+    </div>
+  </dialog>
+
+  <dialog id="launch-stream-dialog" aria-labelledby="launch-stream-heading">
+    <header class="dialog-heading">
+      <h2 id="launch-stream-heading"></h2>
+      <button type="button" class="text-button" data-close data-i18n="close">关闭</button>
+    </header>
+    <p class="dialog-detail" id="launch-stream-status"></p>
+    <form id="launch-stream-form">
+      <label class="field-label">
+        <span data-i18n="launchStreamAppLabel">串流应用</span>
+        <select id="launch-stream-app"></select>
+      </label>
+      <label class="field-label">
+        <span data-i18n="launchStreamModeLabel">显示模式</span>
+        <select id="launch-stream-mode"></select>
+      </label>
+      <p class="inline-message" id="launch-stream-mode-note" hidden></p>
+      <p class="inline-message error" id="launch-stream-error" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button type="button" class="button" data-close data-i18n="cancel">取消</button>
+        <button type="submit" class="button primary" id="launch-stream-submit" data-i18n="launchStreamStart">开始串流</button>
+      </div>
+    </form>
+  </dialog>
 
   <dialog id="preferences-dialog" aria-labelledby="preferences-heading">
     <header class="dialog-heading"><h2 id="preferences-heading" data-i18n="appSettings">应用设置</h2><button type="button" class="text-button" data-close data-i18n="close">关闭</button></header>
@@ -212,7 +517,7 @@
       <select id="theme" disabled><option value="system" data-i18n="systemTheme">跟随系统</option><option value="light" data-i18n="lightTheme">浅色</option><option value="dark" data-i18n="darkTheme">深色</option></select>
     </div>
     <div class="setting-row">
-      <div><label for="launch-login" id="launch-login-label" data-i18n="launchAtLogin">登录 Windows 时启动</label><p data-i18n="launchAtLoginHelp">登录后在托盘启动并运行串流主机。</p></div>
+      <div><label for="launch-login" id="launch-login-label" data-i18n="launchAtLogin">登录 Windows 时启动</label><p data-i18n="launchAtLoginHelp">登录后在托盘启动。</p></div>
       <label class="switch-label"><input type="checkbox" id="launch-login" disabled><span data-i18n="enabled">启用</span></label>
     </div>
     <div class="setting-row"><span class="setting-label" data-i18n="logs">日志</span><button type="button" class="button" id="open-logs" data-i18n="openLogs">打开日志目录</button></div>
@@ -222,7 +527,7 @@
 
   <dialog id="pair-dialog" aria-labelledby="pin-heading">
     <form id="pin-form">
-      <h2 id="pin-heading" data-i18n="moonlightPairing">Moonlight 配对</h2>
+      <h2 id="pin-heading" data-i18n="moonlightPairing">设备配对</h2>
       <p class="dialog-detail" id="pair-detail"></p>
       <label class="field-label"><span data-i18n="deviceName">设备名称</span><input id="pair-name" name="name" type="text" maxlength="64" required></label>
       <label class="field-label"><span data-i18n="pairingCode">四位配对码</span><input id="pair-pin" name="pin" type="text" inputmode="numeric" autocomplete="off" pattern="[0-9]{4}" maxlength="4" required placeholder="0000"></label>
@@ -253,7 +558,7 @@
       <h2 id="permission-guide-heading" data-i18n="permissionGuideTitle">macOS 权限引导</h2>
       <button type="button" class="text-button" data-close data-i18n="close">关闭</button>
     </header>
-    <p class="dialog-detail" id="permission-guide-intro" data-i18n="permissionGuideIntro">开启以下两项核心权限后，Moonlight 即可正常观看画面、收听系统声音并远程操作键鼠。</p>
+    <p class="dialog-detail" id="permission-guide-intro" data-i18n="permissionGuideIntro">开启以下两项核心权限后，远端客户端即可正常观看画面、收听系统声音并远程操作键鼠。</p>
     <ul class="permission-guide-list" id="permission-guide-list"></ul>
     <div class="permission-optional" id="permission-guide-optional" hidden>
       <p class="permission-section-label" data-i18n="permissionGuideOptionalHeading">可选项</p>
