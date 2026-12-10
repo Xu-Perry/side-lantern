@@ -30,23 +30,19 @@ const OPTIONAL_PERMISSION_IDS = ['local_network'];
 const PERMISSION_GUIDE_DETAILS = {
   screen_recording: 'permissionGuideScreen',
   input: 'permissionGuideInput',
-  local_network: 'permissionGuideNetwork',
-  screen_sharing: 'permissionGuideScreenSharing'
+  local_network: 'permissionGuideNetwork'
 };
 const PERMISSION_LABELS = {
   screen_recording: 'permissionScreenRecording',
   input: 'permissionInput',
   system_audio: 'permissionSystemAudio',
   local_network: 'permissionLocalNetwork',
-  screen_sharing: 'permissionScreenSharing',
   microphone: 'permissionMicrophone',
   notifications: 'permissionNotifications'
 };
 const PERMISSION_STATUS_LABELS = {
   granted: 'permissionGranted',
   restart_required: 'permissionRestartRequired',
-  ready: 'remoteUnlockReady',
-  not_enabled: 'remoteUnlockNotEnabled',
   denied: 'permissionDenied',
   not_determined: 'permissionNotDetermined',
   on_use: 'permissionNotVerified',
@@ -319,7 +315,7 @@ function buildPermissionStepItem(permission, snapshot, { optional = false } = {}
 
   item.append(body);
 
-  const resolved = permission.status === 'granted' || permission.status === 'restart_required' || permission.status === 'ready' || permission.status === 'unsupported';
+  const resolved = permission.status === 'granted' || permission.status === 'restart_required' || permission.status === 'unsupported';
   if (!resolved && permission.requestable !== false) {
     const useSettingsDirectly = optional || requestedPermissions.has(permission.id) || snapshot.phase !== 'running';
     const button = itemButton(
@@ -390,18 +386,6 @@ function renderPermissions(snapshot) {
   const optionalPermissions = OPTIONAL_PERMISSION_IDS
     .map((id) => byIdMap.get(id))
     .filter((item) => item && item.status !== 'unsupported');
-  const guideOptionalPermissions = snapshot.remoteUnlock?.available === true
-    ? [
-        ...optionalPermissions,
-        {
-          id: 'screen_sharing',
-          status: snapshot.remoteUnlock.enabled ? 'ready' : 'not_enabled',
-          required: false,
-          verifiable: true,
-          requestable: true
-        }
-      ]
-    : optionalPermissions;
 
   card.hidden = corePermissions.length === 0;
   if (corePermissions.length === 0) return;
@@ -426,7 +410,7 @@ function renderPermissions(snapshot) {
   }
   previousPermissionsReady = allReady;
 
-  renderPermissionGuideDialog(snapshot, corePermissions, guideOptionalPermissions);
+  renderPermissionGuideDialog(snapshot, corePermissions, optionalPermissions);
 
   if (allReady) card.dataset.ready = 'true';
   else delete card.dataset.ready;
@@ -934,9 +918,6 @@ function reportPermissionFeedback(key, values) {
 }
 
 function openMacSettings(id) {
-  if (id === 'screen_sharing') {
-    return run(() => api.openPermissionSettings(id), reportPermissionFeedback('permissionSharingManualPath'));
-  }
   const pane = id === 'system_audio' ? 'screen_recording' : id;
   return run(() => api.openPermissionSettings(id), reportPermissionFeedback('permissionManualPath',
     () => ({permission: t(PERMISSION_LABELS[pane])})));

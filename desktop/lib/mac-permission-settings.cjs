@@ -1,5 +1,4 @@
 const PRIVACY_FALLBACK = 'x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension';
-const SHARING_FALLBACK = 'x-apple.systempreferences:com.apple.preferences.sharing';
 
 const PANES = {
   screen_recording: {
@@ -21,10 +20,6 @@ const PANES = {
   microphone: {
     url: 'x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone',
     fallback: PRIVACY_FALLBACK
-  },
-  screen_sharing: {
-    url: 'x-apple.systempreferences:com.apple.Sharing-Settings.extension',
-    fallback: SHARING_FALLBACK
   }
 };
 

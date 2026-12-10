@@ -1827,216 +1827,16 @@ namespace nvhttp {
     }
 
     /**
-     * @brief Query host lock-screen state and local unlock capability.
-     *
-     * @param response HTTPS response object to populate.
-     */
-    void lock_screen_status(const resp_https_t &response) {
-#ifdef __APPLE__
-  #ifdef SUNSHINE_TESTS
-      const auto options = platf::macos::lock_screen::test_support::active_options();
-  #else
-      const platf::macos::lock_screen::unlock_options_t options {};
-  #endif
-      const auto status = platf::macos::lock_screen::query_status(options);
-      write_json_response(
-        response,
-        SimpleWeb::StatusCode::success_ok,
-        {
-          {"locked", status.locked},
-          {"unlockSupported", status.unlock_supported},
-          {"reason", status.unlock_supported ? "ok" : "screen_sharing_disabled"},
-          {"platform", "macos"},
-        }
-      );
-#elif defined(_WIN32)
-      write_json_response(
-        response,
-        SimpleWeb::StatusCode::success_ok,
-        {
-          {"locked", false},
-          {"unlockSupported", false},
-          {"reason", "unsupported_platform"},
-          {"platform", "windows"},
-        }
-      );
-#else
-      write_json_response(
-        response,
-        SimpleWeb::StatusCode::success_ok,
-        {
-          {"locked", false},
-          {"unlockSupported", false},
-          {"reason", "unsupported_platform"},
-          {"platform", "linux"},
-        }
-      );
-#endif
-    }
-
-    /**
-     * @brief Attempt to unlock the host lock screen via local RFB Security Type 30.
-     *
-     * @param response HTTPS response object to populate.
-     * @param request HTTPS request containing JSON credentials.
-     */
-    void lock_screen_unlock(const resp_https_t &response, const req_https_t &request) {
-#ifndef __APPLE__
-      (void) request;
-      write_json_response(
-        response,
-        SimpleWeb::StatusCode::client_error_bad_request,
-        {
-          {"unlocked", false},
-          {"locked", false},
-          {"reason", "unsupported_platform"},
-        }
-      );
-#else
-  #ifdef SUNSHINE_TESTS
-      const auto options = platf::macos::lock_screen::test_support::active_options();
-  #else
-      const platf::macos::lock_screen::unlock_options_t options {};
-  #endif
-
-      std::string body = request->content.string();
-      std::string password;
-      std::string username;
-      auto secret_guard = util::fail_guard([&]() {
-        if (!body.empty()) {
-          OPENSSL_cleanse(body.data(), body.size());
-          body.clear();
-        }
-        if (!password.empty()) {
-          OPENSSL_cleanse(password.data(), password.size());
-          password.clear();
-        }
-        if (!username.empty()) {
-          OPENSSL_cleanse(username.data(), username.size());
-          username.clear();
-        }
-      });
-
-      const auto query_locked = [&]() -> bool {
-        return options.is_locked_fn ? options.is_locked_fn() : platf::macos::lock_screen::is_screen_locked();
-      };
-
-      auto parsed = nlohmann::json::parse(body, nullptr, false);
-      if (parsed.is_discarded() || !parsed.is_object()) {
-        write_json_response(
-          response,
-          SimpleWeb::StatusCode::client_error_bad_request,
-          {
-            {"unlocked", false},
-            {"locked", query_locked()},
-            {"reason", "invalid_request"},
-          }
-        );
-        return;
-      }
-
-      if (!parsed.contains("password") || !parsed["password"].is_string()) {
-        write_json_response(
-          response,
-          SimpleWeb::StatusCode::client_error_bad_request,
-          {
-            {"unlocked", false},
-            {"locked", query_locked()},
-            {"reason", "invalid_request"},
-          }
-        );
-        return;
-      }
-
-      {
-        auto &pw_ref = parsed["password"].get_ref<std::string &>();
-        password = pw_ref;
-        if (!pw_ref.empty()) {
-          OPENSSL_cleanse(pw_ref.data(), pw_ref.size());
-          pw_ref.clear();
-        }
-      }
-
-      if (parsed.contains("username") && !parsed["username"].is_null()) {
-        if (!parsed["username"].is_string()) {
-          write_json_response(
-            response,
-            SimpleWeb::StatusCode::client_error_bad_request,
-            {
-              {"unlocked", false},
-              {"locked", query_locked()},
-              {"reason", "invalid_request"},
-            }
-          );
-          return;
-        }
-        auto &user_ref = parsed["username"].get_ref<std::string &>();
-        username = user_ref;
-        if (!user_ref.empty()) {
-          OPENSSL_cleanse(user_ref.data(), user_ref.size());
-          user_ref.clear();
-        }
-      }
-
-      if (password.empty()) {
-        write_json_response(
-          response,
-          SimpleWeb::StatusCode::client_error_bad_request,
-          {
-            {"unlocked", false},
-            {"locked", query_locked()},
-            {"reason", "invalid_request"},
-          }
-        );
-        return;
-      }
-
-      const auto outcome = platf::macos::lock_screen::unlock_with_rfb(password, username, options);
-      SimpleWeb::StatusCode status = SimpleWeb::StatusCode::client_error_conflict;
-      switch (outcome.result) {
-        case platf::macos::lock_screen::unlock_result_e::ok:
-        case platf::macos::lock_screen::unlock_result_e::already_unlocked:
-          status = SimpleWeb::StatusCode::success_ok;
-          break;
-        case platf::macos::lock_screen::unlock_result_e::invalid_request:
-          status = SimpleWeb::StatusCode::client_error_bad_request;
-          break;
-        case platf::macos::lock_screen::unlock_result_e::invalid_credentials:
-          status = SimpleWeb::StatusCode::client_error_unauthorized;
-          break;
-        case platf::macos::lock_screen::unlock_result_e::screen_sharing_disabled:
-          status = SimpleWeb::StatusCode::server_error_service_unavailable;
-          break;
-        case platf::macos::lock_screen::unlock_result_e::still_locked:
-          status = SimpleWeb::StatusCode::client_error_conflict;
-          break;
-      }
-
-      write_json_response(
-        response,
-        status,
-        {
-          {"unlocked", outcome.unlocked},
-          {"locked", outcome.locked},
-          {"reason", std::string {platf::macos::lock_screen::unlock_result_reason(outcome.result)}},
-        }
-      );
-#endif
-    }
-
-    /**
-     * @brief Wake the macOS display before configuring capture for a stream launch or resume.
+     * @brief Wake the macOS display and wait briefly for it to power on before configuring capture.
      */
     void wake_display_for_stream() {
 #ifdef __APPLE__
   #ifdef SUNSHINE_TESTS
-      const auto options = platf::macos::lock_screen::test_support::active_options();
-      if (options.wake_display_fn) {
-        options.wake_display_fn();
-        return;
-      }
+      const auto options = platf::macos::lock_screen::test_support::active_wake_options();
+      (void) platf::macos::lock_screen::wake_display_and_wait(options);
+  #else
+      (void) platf::macos::lock_screen::wake_display_and_wait();
   #endif
-      platf::macos::lock_screen::wake_display();
 #endif
     }
   }  // namespace
@@ -2314,16 +2114,6 @@ namespace nvhttp {
       server.resource["^/sidelantern/v1/manual-video$"]["POST"] = authenticated_stream_handler(
         [](bool &, const resp_https_t &response, const req_https_t &request, const named_cert_t &client) {
           manual_video(response, request, client, true);
-        }
-      );
-      server.resource["^/sidelantern/v1/lock-screen$"]["GET"] = authenticated_stream_handler(
-        [](bool &, const resp_https_t &response, const req_https_t &, const named_cert_t &) {
-          lock_screen_status(response);
-        }
-      );
-      server.resource["^/sidelantern/v1/lock-screen/unlock$"]["POST"] = authenticated_stream_handler(
-        [](bool &, const resp_https_t &response, const req_https_t &request, const named_cert_t &) {
-          lock_screen_unlock(response, request);
         }
       );
     }

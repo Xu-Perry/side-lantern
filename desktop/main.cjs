@@ -19,7 +19,6 @@ const { macosBackupStorage } = require('./lib/macos-backup-storage.cjs');
 const { windowsBackupStorage } = require('./lib/windows-backup-storage.cjs');
 const { languageFromWindows, validatePreferences } = require('./lib/preferences.cjs');
 const { openPermissionSettings } = require('./lib/mac-permission-settings.cjs');
-const { probeScreenSharing } = require('./lib/remote-unlock.cjs');
 const { translate } = require('./renderer/i18n.js');
 
 const isMac = process.platform === 'darwin';
@@ -42,8 +41,6 @@ let quitAllowed = false;
 let timer;
 let display = {available: false, detected: false, enabled: false};
 let nextDisplayRefresh = 0;
-let remoteUnlock = {available: isMac, enabled: false};
-let remoteUnlockProbe = null;
 
 app.setName('SideLantern');
 app.setAppUserModelId('com.sidelantern.desktop');
@@ -187,7 +184,6 @@ function state() {
     macAppPath: getMacAppBundlePath(),
     preferences, display,
     remoteAccess: {...ts, displayAddress},
-    remoteUnlock,
     platform: process.platform, hostname: 'SideLantern',
     address: address ? (installed ? address : `${address}:${port}`) : '',
     managementPort: port + 1, version: app.getVersion()};
@@ -313,23 +309,6 @@ async function refreshDisplay(force = false) {
   publish();
 }
 
-async function refreshRemoteUnlock() {
-  if (!isMac) return remoteUnlock;
-  if (remoteUnlockProbe) return remoteUnlockProbe;
-  remoteUnlockProbe = probeScreenSharing()
-    .then(enabled => {
-      const changed = remoteUnlock.enabled !== enabled;
-      remoteUnlock = {available: true, enabled};
-      if (changed) publish();
-      return remoteUnlock;
-    })
-    .catch(() => remoteUnlock)
-    .finally(() => {
-      remoteUnlockProbe = null;
-    });
-  return remoteUnlockProbe;
-}
-
 function requestQuit() {
   if (!quitJob) quitJob = (async () => {
     try {
@@ -352,7 +331,7 @@ function requestQuit() {
 
 function registerIpc() {
   const actions = {
-    getState: async () => {await Promise.all([host.refresh(), refreshRemoteUnlock()]); return state();},
+    getState: async () => {await host.refresh(); return state();},
     start: async () => {await host.start(); await syncRemoteAccessToEngine(); await refreshDisplay(true); return state();},
     stop: async () => {await host.stop(); await refreshDisplay(true); return state();},
     restartHost: async () => {
@@ -460,7 +439,7 @@ async function createWindow() {
   view.webContents.session.setPermissionCheckHandler(() => false);
   view.on('focus', () => {
     if (isMac) {
-      void Promise.all([host.refresh(), refreshRemoteUnlock()]).finally(publish);
+      void host.refresh().finally(publish);
     }
   });
   view.on('minimize', () => view.close());
@@ -615,7 +594,6 @@ async function boot() {
     if (window?.isVisible()) {
       void host.refresh();
       void refreshDisplay();
-      void refreshRemoteUnlock();
     }
   }, 2000);
   timer.unref();
