@@ -20,7 +20,7 @@ Works with SideLantern clients as well as standard [Moonlight](https://moonlight
 - **Cross-platform host**: Native capture and hardware encoding on Windows (x64, MttVDD virtual display) and macOS (ScreenCaptureKit, VideoToolbox, virtual display).
 - **Display modes & live controls**: Primary desktop, secondary display only, and wireless extended display, with live resolution, frame rate, and bitrate switching.
 - **Optional embedded Tailscale**: Userspace Tailscale support for remote streaming without installing system Tailscale; LAN and external Tailscale remain fully supported.
-- **Remote lock-screen unlock**: Detect locked hosts and unlock them remotely from paired clients.
+- **Lock-screen streaming**: Wakes sleeping displays on stream launch and streams the Windows or macOS lock screen directly so you can unlock with the client keyboard.
 - **Bidirectional file transfer**: Browse host drives and transfer files over certificate-pinned HTTPS using existing device pairing.
 - **Desktop tray app**: Manage pairing, active sessions, displays, permissions, and settings in English or Simplified Chinese with light/dark theme support.
 
