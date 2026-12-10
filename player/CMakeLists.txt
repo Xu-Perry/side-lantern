@@ -93,6 +93,11 @@ if(SUNSHINE_FFMPEG_DIR AND EXISTS "${SUNSHINE_FFMPEG_DIR}/lib/pkgconfig/libavcod
 
     pkg_check_modules(PLAYER_FFMPEG REQUIRED IMPORTED_TARGET libavcodec libavutil libswscale)
     set(PLAYER_FFMPEG_TARGET PkgConfig::PLAYER_FFMPEG)
+    if(APPLE AND TARGET PkgConfig::PLAYER_FFMPEG)
+        # Prevent CMake from deduplicating separate `-framework;Name` tokens from FFmpeg .pc files;
+        # all required Apple frameworks are linked explicitly below.
+        set_target_properties(PkgConfig::PLAYER_FFMPEG PROPERTIES INTERFACE_LINK_OPTIONS "")
+    endif()
 
     if(EXISTS "${SUNSHINE_FFMPEG_DIR}/lib/pkgconfig/opus.pc")
         pkg_check_modules(PLAYER_BUNDLED_OPUS REQUIRED IMPORTED_TARGET opus)
@@ -113,6 +118,11 @@ if(SUNSHINE_FFMPEG_DIR AND EXISTS "${SUNSHINE_FFMPEG_DIR}/lib/pkgconfig/libavcod
 else()
     pkg_check_modules(PLAYER_FFMPEG REQUIRED IMPORTED_TARGET libavcodec libavutil libswscale)
     set(PLAYER_FFMPEG_TARGET PkgConfig::PLAYER_FFMPEG)
+    if(APPLE AND TARGET PkgConfig::PLAYER_FFMPEG)
+        # Prevent CMake from deduplicating separate `-framework;Name` tokens from FFmpeg .pc files;
+        # all required Apple frameworks are linked explicitly below.
+        set_target_properties(PkgConfig::PLAYER_FFMPEG PROPERTIES INTERFACE_LINK_OPTIONS "")
+    endif()
 endif()
 
 if(NOT PLAYER_OPUS_TARGET)
