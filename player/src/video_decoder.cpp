@@ -5,12 +5,41 @@
 #include "video_decoder.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
+#include <string>
 #include <thread>
+
+extern "C" {
+#include <libavutil/error.h>
+}
 
 namespace sidelantern::player {
 
   namespace {
+
+    /**
+     * @brief Format an FFmpeg negative error code as a human-readable string.
+     *
+     * @param errnum FFmpeg error code.
+     * @return Formatted error description string.
+     */
+    std::string ffmpeg_error_string(int errnum) {
+      char buf[AV_ERROR_MAX_STRING_SIZE] = {};
+      av_strerror(errnum, buf, sizeof(buf));
+      return std::string(buf);
+    }
+
+    /**
+     * @brief Return a readable label for an FFmpeg hardware device type.
+     *
+     * @param type FFmpeg hardware device type.
+     * @return Static C string name for diagnostics.
+     */
+    const char *hw_device_type_name(AVHWDeviceType type) {
+      const char *name = av_hwdevice_get_type_name(type);
+      return name != nullptr ? name : "none";
+    }
 
     /**
      * @brief Map a Moonlight `VIDEO_FORMAT_*` constant to an FFmpeg `AVCodecID`.
@@ -104,13 +133,18 @@ namespace sidelantern::player {
   bool VideoDecoder::open_decoder(AVCodecID codec_id, bool allow_hw) {
     release_ffmpeg();
 
+    const char *codec_name = avcodec_get_name(codec_id);
     const AVCodec *codec = avcodec_find_decoder(codec_id);
     if (codec == nullptr) {
+      std::fprintf(stderr, "[decoder] avcodec_find_decoder failed for codec=%s\n", codec_name);
+      std::fflush(stderr);
       return false;
     }
 
     codec_ctx_ = avcodec_alloc_context3(codec);
     if (codec_ctx_ == nullptr) {
+      std::fprintf(stderr, "[decoder] avcodec_alloc_context3 failed for codec=%s\n", codec_name);
+      std::fflush(stderr);
       release_ffmpeg();
       return false;
     }
@@ -131,11 +165,22 @@ namespace sidelantern::player {
           break;
         }
         if ((config->methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX) != 0 && config->device_type == hw_type) {
-          if (av_hwdevice_ctx_create(&hw_device_ctx_, hw_type, nullptr, nullptr, 0) == 0) {
+          const int hw_err = av_hwdevice_ctx_create(&hw_device_ctx_, hw_type, nullptr, nullptr, 0);
+          if (hw_err == 0) {
             hw_pix_fmt_ = config->pix_fmt;
             codec_ctx_->hw_device_ctx = av_buffer_ref(hw_device_ctx_);
             codec_ctx_->get_format = &VideoDecoder::select_hw_pixel_format;
             hw_active_.store(true, std::memory_order_release);
+          } else {
+            const std::string err_str = ffmpeg_error_string(hw_err);
+            std::fprintf(
+              stderr,
+              "[decoder] hw init failed codec=%s hw=%s (%s); falling back to sw\n",
+              codec_name,
+              hw_device_type_name(hw_type),
+              err_str.c_str()
+            );
+            std::fflush(stderr);
           }
           break;
         }
@@ -150,7 +195,19 @@ namespace sidelantern::player {
       codec_ctx_->thread_count = 1;
     }
 
-    if (avcodec_open2(codec_ctx_, codec, nullptr) < 0) {
+    const int open_err = avcodec_open2(codec_ctx_, codec, nullptr);
+    if (open_err < 0) {
+      const std::string err_str = ffmpeg_error_string(open_err);
+      const bool tried_hw = hw_active_.load(std::memory_order_acquire);
+      std::fprintf(
+        stderr,
+        "[decoder] avcodec_open2 failed codec=%s mode=%s (%s)%s\n",
+        codec_name,
+        tried_hw ? hw_device_type_name(hw_type) : "sw",
+        err_str.c_str(),
+        allow_hw ? "; falling back to sw" : ""
+      );
+      std::fflush(stderr);
       release_ffmpeg();
       if (allow_hw) {
         return open_decoder(codec_id, false);
@@ -163,6 +220,8 @@ namespace sidelantern::player {
     sw_frame_ = av_frame_alloc();
     converted_frame_ = av_frame_alloc();
     if (packet_ == nullptr || frame_ == nullptr || sw_frame_ == nullptr || converted_frame_ == nullptr) {
+      std::fprintf(stderr, "[decoder] failed to allocate FFmpeg packet/frame buffers for codec=%s\n", codec_name);
+      std::fflush(stderr);
       release_ffmpeg();
       return false;
     }
@@ -175,6 +234,15 @@ namespace sidelantern::player {
     std::lock_guard<std::mutex> lock(decode_mutex_);
     const AVCodecID codec_id = moonlight_format_to_avcodec(video_format);
     if (codec_id == AV_CODEC_ID_NONE) {
+      std::fprintf(
+        stderr,
+        "[decoder] setup failed: unsupported video_format=0x%x %dx%d@%dfps\n",
+        video_format,
+        width,
+        height,
+        fps
+      );
+      std::fflush(stderr);
       return -1;
     }
 
@@ -184,8 +252,29 @@ namespace sidelantern::player {
     decoded_frames_.store(0);
 
     if (!open_decoder(codec_id, true)) {
+      std::fprintf(
+        stderr,
+        "[decoder] setup failed codec=%s %dx%d@%dfps\n",
+        avcodec_get_name(codec_id),
+        width,
+        height,
+        fps
+      );
+      std::fflush(stderr);
       return -2;
     }
+
+    const bool hw = hw_active_.load(std::memory_order_acquire);
+    std::fprintf(
+      stderr,
+      "[decoder] setup ok codec=%s %dx%d@%dfps mode=%s\n",
+      avcodec_get_name(codec_id),
+      width,
+      height,
+      fps,
+      hw ? hw_device_type_name(preferred_hw_device_type()) : "sw"
+    );
+    std::fflush(stderr);
     return 0;
   }
 
@@ -311,6 +400,9 @@ namespace sidelantern::player {
     const int send_err = avcodec_send_packet(codec_ctx_, packet_);
     if (send_err < 0) {
       if (hw_active_.load(std::memory_order_acquire) && !has_decoded_hw_frame_) {
+        const std::string err_str = ffmpeg_error_string(send_err);
+        std::fprintf(stderr, "[decoder] hw avcodec_send_packet failed (%s); falling back to sw\n", err_str.c_str());
+        std::fflush(stderr);
         open_decoder(codec_id_, false);
       }
       return DR_NEED_IDR;
@@ -324,6 +416,9 @@ namespace sidelantern::player {
       }
       if (recv_err < 0) {
         if (hw_active_.load(std::memory_order_acquire) && !has_decoded_hw_frame_) {
+          const std::string err_str = ffmpeg_error_string(recv_err);
+          std::fprintf(stderr, "[decoder] hw avcodec_receive_frame failed (%s); falling back to sw\n", err_str.c_str());
+          std::fflush(stderr);
           open_decoder(codec_id_, false);
         }
         return DR_NEED_IDR;
@@ -336,8 +431,16 @@ namespace sidelantern::player {
         if (av_hwframe_transfer_data(sw_frame_, frame_, 0) < 0) {
           av_frame_unref(sw_frame_);
           sw_frame_->format = AV_PIX_FMT_NONE;
-          if (av_hwframe_transfer_data(sw_frame_, frame_, 0) < 0) {
+          const int transfer_err = av_hwframe_transfer_data(sw_frame_, frame_, 0);
+          if (transfer_err < 0) {
             if (!has_decoded_hw_frame_) {
+              const std::string err_str = ffmpeg_error_string(transfer_err);
+              std::fprintf(
+                stderr,
+                "[decoder] hw av_hwframe_transfer_data failed (%s); falling back to sw\n",
+                err_str.c_str()
+              );
+              std::fflush(stderr);
               open_decoder(codec_id_, false);
             }
             return DR_NEED_IDR;

@@ -45,12 +45,21 @@ function createTailscaleController({
   initialHostingEnabled,
   spawn = defaultSpawn,
   openExternal = () => {},
-  onChange = () => {}
+  onChange = () => {},
+  onLog = () => {}
 }) {
   const configFile = path.join(stateDirectory, 'config.json');
   const available = typeof binaryPath === 'string' && binaryPath.length > 0;
   let explicitHostingConfigured = typeof initialHostingEnabled === 'boolean';
   let desiredHostingEnabled = explicitHostingConfigured ? initialHostingEnabled : true;
+
+  function emitLog(data, isChunk = false) {
+    try {
+      onLog(data, isChunk);
+    } catch {
+      // Never let log callbacks interrupt Tailscale control flow.
+    }
+  }
 
   let state = {
     available,
@@ -152,6 +161,7 @@ function createTailscaleController({
     }
     if (event.type === 'error') {
       const message = typeof event.message === 'string' ? event.message : 'Tailscale 发生未知错误。';
+      emitLog(`[lifecycle] error: ${message}`);
       update({ error: message });
       resolveWaiters(authWaiters, '');
       for (const waiter of targetReadyWaiters.splice(0, targetReadyWaiters.length)) {
@@ -186,6 +196,7 @@ function createTailscaleController({
         basePort: Number(event.basePort || 47989),
         localPorts: event.localPorts && typeof event.localPorts === 'object' ? { ...event.localPorts } : null
       };
+      emitLog(`[lifecycle] target_ready targetIp=${activeTarget.targetIp} basePort=${activeTarget.basePort}`);
       update({ activeTarget, error: null });
       for (const waiter of targetReadyWaiters.splice(0, targetReadyWaiters.length)) {
         waiter.resolve(activeTarget);
@@ -193,12 +204,14 @@ function createTailscaleController({
       return;
     }
     if (event.type === 'target_key_ready') {
+      emitLog('[lifecycle] target_key_ready');
       for (const waiter of targetKeyWaiters.splice(0, targetKeyWaiters.length)) {
         waiter.resolve(true);
       }
       return;
     }
     if (event.type === 'target_cleared') {
+      emitLog('[lifecycle] target_cleared');
       update({ activeTarget: null });
       resolveWaiters(targetClearedWaiters, true);
       return;
@@ -207,13 +220,19 @@ function createTailscaleController({
       const phase = typeof event.phase === 'string' && event.phase ? event.phase : 'stopped';
       const clearAuth = phase === 'running' || phase === 'stopped';
       if (clearAuth) lastOpenedAuthUrl = '';
+      const nextIp = typeof event.ip === 'string' ? event.ip : '';
+      const nextMode = typeof event.connectionMode === 'string' ? event.connectionMode : '';
+      const nextHosting = typeof event.hostingEnabled === 'boolean' ? event.hostingEnabled : state.hostingEnabled;
+      if (phase !== state.phase || nextIp !== state.ip || nextMode !== state.connectionMode || nextHosting !== state.hostingEnabled) {
+        emitLog(`[lifecycle] status phase=${phase} ip=${nextIp || '-'} mode=${nextMode || '-'} hosting=${nextHosting}`);
+      }
       update({
         phase,
-        ip: typeof event.ip === 'string' ? event.ip : '',
+        ip: nextIp,
         dnsName: typeof event.dnsName === 'string' ? event.dnsName : '',
         hostname: typeof event.hostname === 'string' && event.hostname ? event.hostname : state.hostname,
-        connectionMode: typeof event.connectionMode === 'string' ? event.connectionMode : '',
-        hostingEnabled: typeof event.hostingEnabled === 'boolean' ? event.hostingEnabled : state.hostingEnabled,
+        connectionMode: nextMode,
+        hostingEnabled: nextHosting,
         authUrl: clearAuth ? '' : state.authUrl,
         ...(phase !== 'running' ? { peers: phase === 'stopped' ? [] : state.peers, activeTarget: phase === 'stopped' ? null : state.activeTarget } : {}),
         error: typeof event.message === 'string' && event.message ? event.message : (phase === 'running' ? null : state.error)
@@ -263,6 +282,7 @@ function createTailscaleController({
     stdoutBuffer = '';
     lastOpenedAuthUrl = '';
 
+    emitLog(`[lifecycle] starting tsnet helper hostname=${hostname} basePort=${port} hosting=${desiredHostingEnabled}`);
     const proc = spawn(binaryPath, [], {
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true
@@ -270,8 +290,9 @@ function createTailscaleController({
     child = proc;
 
     proc.stdout?.on('data', onStdoutChunk);
-    proc.stderr?.on('data', () => {});
+    proc.stderr?.on('data', (chunk) => emitLog(chunk, true));
     proc.once('error', (error) => {
+      emitLog(`[lifecycle] process error: ${error.message}`);
       if (child === proc) {
         child = null;
         update({
@@ -288,6 +309,7 @@ function createTailscaleController({
       rejectAllPendingRpc(error.message);
     });
     proc.once('exit', (code, signal) => {
+      emitLog(`[lifecycle] exit code=${code ?? 'null'} signal=${signal ?? 'null'} stopping=${stoppingChild}`);
       if (child === proc) {
         child = null;
         if (stoppingChild) {

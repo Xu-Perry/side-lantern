@@ -3,7 +3,18 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 
 const DEFAULT_HOST_PORT = 47989;
-const VALID_RESOLUTIONS = ['1920x1080', '2560x1440', '3840x2160'];
+const PRESET_RESOLUTIONS = Object.freeze([
+  '1280x720',
+  '1920x1080',
+  '2560x1440',
+  '2560x1600',
+  '3440x1440',
+  '3840x2160'
+]);
+const MIN_RESOLUTION_WIDTH = 640;
+const MAX_RESOLUTION_WIDTH = 7680;
+const MIN_RESOLUTION_HEIGHT = 360;
+const MAX_RESOLUTION_HEIGHT = 4320;
 const VALID_FPS = [30, 60, 120];
 const VALID_CODECS = ['auto', 'h264', 'hevc', 'av1'];
 const VALID_DISPLAY_MODES = ['primary', 'secondary', 'extend'];
@@ -24,11 +35,42 @@ const DEFAULT_STREAM_SETTINGS = Object.freeze({
   hostAudio: false
 });
 
+function parseAndValidateResolution(raw) {
+  if (typeof raw !== 'string') {
+    throw new Error(`无效的分辨率设置（请使用 宽x高 格式，例如 1920x1080）：${raw}`);
+  }
+  const trimmed = raw.trim();
+  const match = /^(\d+)\s*[xX×]\s*(\d+)$/.exec(trimmed);
+  if (!match) {
+    throw new Error(`无效的分辨率格式（请使用 宽x高，例如 1920x1080）：${raw}`);
+  }
+  const width = Number(match[1]);
+  const height = Number(match[2]);
+  if (
+    !Number.isInteger(width) ||
+    !Number.isInteger(height) ||
+    width < MIN_RESOLUTION_WIDTH ||
+    width > MAX_RESOLUTION_WIDTH ||
+    height < MIN_RESOLUTION_HEIGHT ||
+    height > MAX_RESOLUTION_HEIGHT
+  ) {
+    throw new Error(
+      `分辨率超出支持范围（宽 ${MIN_RESOLUTION_WIDTH}–${MAX_RESOLUTION_WIDTH}，高 ${MIN_RESOLUTION_HEIGHT}–${MAX_RESOLUTION_HEIGHT}）：${width}x${height}`
+    );
+  }
+  if (width % 2 !== 0 || height % 2 !== 0) {
+    throw new Error(`视频编码器要求分辨率的宽和高必须为偶数：${width}x${height}`);
+  }
+  return {
+    width,
+    height,
+    normalized: `${width}x${height}`
+  };
+}
+
 function validateStreamSettings(input, base = DEFAULT_STREAM_SETTINGS) {
   const merged = { ...DEFAULT_STREAM_SETTINGS, ...base, ...(input || {}) };
-  if (!VALID_RESOLUTIONS.includes(merged.resolution)) {
-    throw new Error(`无效的分辨率设置：${merged.resolution}`);
-  }
+  const { normalized: resolution } = parseAndValidateResolution(merged.resolution);
   const fps = Number(merged.fps);
   if (!VALID_FPS.includes(fps)) {
     throw new Error(`无效的帧率设置：${merged.fps}`);
@@ -50,7 +92,7 @@ function validateStreamSettings(input, base = DEFAULT_STREAM_SETTINGS) {
     throw new Error(`无效的窗口模式：${merged.windowMode}`);
   }
   return {
-    resolution: merged.resolution,
+    resolution,
     fps,
     bitrateKbps,
     codec: merged.codec,
@@ -101,11 +143,16 @@ function normalizeHostEntry(raw) {
 }
 
 function parseResolution(resolution) {
-  const [w, h] = String(resolution || '2560x1440').split('x').map(Number);
-  if (Number.isInteger(w) && Number.isInteger(h) && w > 0 && h > 0) {
-    return { width: w, height: h };
+  try {
+    const { width, height } = parseAndValidateResolution(resolution);
+    return { width, height };
+  } catch {
+    const [w, h] = String(resolution || '2560x1440').split('x').map(Number);
+    if (Number.isInteger(w) && Number.isInteger(h) && w > 0 && h > 0) {
+      return { width: w, height: h };
+    }
+    return { width: 2560, height: 1440 };
   }
-  return { width: 2560, height: 1440 };
 }
 
 function createClientStore({ dataDirectory, onChange = () => {} }) {
@@ -317,8 +364,10 @@ function createClientStore({ dataDirectory, onChange = () => {} }) {
 module.exports = {
   DEFAULT_HOST_PORT,
   DEFAULT_STREAM_SETTINGS,
+  PRESET_RESOLUTIONS,
   createClientStore,
   normalizeHostEntry,
+  parseAndValidateResolution,
   parseResolution,
   validateStreamSettings
 };

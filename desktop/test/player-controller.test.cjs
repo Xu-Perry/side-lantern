@@ -123,3 +123,51 @@ test('player controller reports PLAYER_BINARY_MISSING cleanly when binary is not
   );
   assert.equal(controller.getState().phase, 'error');
 });
+
+test('player controller forwards stderr chunks and lifecycle events to onLog without leaking riKeyHex', async () => {
+  let spawnedProc = null;
+  const logged = [];
+  const controller = createPlayerController({
+    binaryPath: '/opt/sidelantern/sidelantern-player',
+    existsSync: () => true,
+    spawn(_bin, args) {
+      spawnedProc = new FakePlayerProcess(args);
+      return spawnedProc;
+    },
+    onLog(data, isChunk) {
+      logged.push({ text: Buffer.isBuffer(data) ? data.toString('utf8') : String(data), isChunk });
+    }
+  });
+
+  const secretKey = 'FEDCBA9876543210FEDCBA9876543210';
+  await controller.start({
+    hostId: 'host-1',
+    hostName: 'STUDIO-PC',
+    hostAddress: '192.168.1.28',
+    rtspSessionUrl: 'rtspenc://192.168.1.28:48010',
+    riKeyHex: secretKey,
+    width: 3024,
+    height: 1964,
+    fps: 60,
+    bitrateKbps: 25000,
+    codec: 'hevc'
+  });
+
+  spawnedProc.stderr.write('[decoder] setup ok codec=hevc 3024x1964@60fps mode=videotoolbox\n');
+  spawnedProc.emitEvent({ type: 'state', phase: 'streaming', message: 'Streaming' });
+  spawnedProc.emitEvent({ type: 'error', code: 'STAGE_FAILED', message: 'RTSP failed' });
+  await new Promise(r => setImmediate(r));
+
+  const stopPromise = controller.stop();
+  await new Promise(r => setImmediate(r));
+  spawnedProc.emit('exit', 0, null);
+  await stopPromise;
+
+  const combined = logged.map(entry => entry.text).join('\n');
+  assert.match(combined, /3024x1964@60fps/);
+  assert.match(combined, /setup ok codec=hevc/);
+  assert.match(combined, /state phase=streaming/);
+  assert.match(combined, /error code=STAGE_FAILED/);
+  assert.match(combined, /exit code=0/);
+  assert.equal(combined.includes(secretKey), false);
+});

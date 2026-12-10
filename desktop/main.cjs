@@ -23,6 +23,7 @@ const { loadOrCreateClientIdentity } = require('./lib/client-identity.cjs');
 const { createClientStore, parseResolution } = require('./lib/client-store.cjs');
 const { createLanDiscovery } = require('./lib/lan-discovery.cjs');
 const { createPlayerController } = require('./lib/player-controller.cjs');
+const { createDiagnosticsLog } = require('./lib/diagnostics-log.cjs');
 const { mergeRemoteDevices } = require('./lib/remote-devices.cjs');
 const gamestream = require('./lib/gamestream-client.cjs');
 const { translate } = require('./renderer/i18n.js');
@@ -65,6 +66,11 @@ if (installed && process.platform === 'win32') {
 const dataDir = app.getPath('userData');
 const privateHost = path.join(dataDir, 'host');
 const preferencesFile = path.join(dataDir, 'preferences.json');
+const diagnosticsLog = createDiagnosticsLog({dataDirectory: dataDir});
+
+function logDesktop(message) {
+  void diagnosticsLog.append('desktop', message);
+}
 
 const host = createHostController({open: openPrivateHost, onChange: publish, resolvePermissions: enrichMacPermissions});
 const clientStore = createClientStore({dataDirectory: dataDir, onChange: publish});
@@ -86,6 +92,10 @@ function isPlayerActive() {
 
 const player = createPlayerController({
   binaryPath: playerBinary,
+  onLog: (data, isChunk) => {
+    if (isChunk) void diagnosticsLog.appendChunk('player', data);
+    else void diagnosticsLog.append('player', data);
+  },
   onChange: () => {
     if (!isPlayerActive() && activeRemoteSession) {
       const wasTailscale = activeRemoteSession.isTailscale;
@@ -115,6 +125,10 @@ const tailscale = (isMac || isWin) && existsSync(tsnetBinary)
       hostname: formatTailscaleHostname(os.hostname()),
       initialHostingEnabled: false,
       openExternal: url => shell.openExternal(url),
+      onLog: (data, isChunk) => {
+        if (isChunk) void diagnosticsLog.appendChunk('tsnet', data);
+        else void diagnosticsLog.append('tsnet', data);
+      },
       onChange: () => {
         void syncRemoteAccessToEngine();
         publish();
@@ -390,6 +404,7 @@ function rewriteRtspForLoopback(sessionUrl, localRtspPort) {
 
 async function setAllowRemoteControl(enabled) {
   const next = Boolean(enabled);
+  logDesktop(`allowRemoteControl -> ${next}`);
   await clientStore.setAllowRemoteControl(next);
   await tailscale.setHosting(next, port).catch(() => {});
   if (next) {
@@ -460,10 +475,56 @@ function openDesktop() {
 }
 
 async function openLogs() {
-  const logDirectory = path.join(privateHost, 'logs');
+  const logDirectory = diagnosticsLog.logsDirectory;
   await fs.mkdir(logDirectory, {recursive: true});
   const failure = await shell.openPath(logDirectory);
   if (failure) throw new Error(failure);
+}
+
+async function exportLogs() {
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').replace('T', '_').slice(0, 19);
+  const defaultFileName = `SideLantern-diagnostics-${stamp}.txt`;
+  let defaultDir = dataDir;
+  try {
+    defaultDir = app.getPath('downloads') || app.getPath('documents') || dataDir;
+  } catch {
+    defaultDir = dataDir;
+  }
+  const options = {
+    title: translate(preferences.language, 'logsExportTitle'),
+    defaultPath: path.join(defaultDir, defaultFileName),
+    filters: [{name: 'Diagnostic Report', extensions: ['txt']}]
+  };
+  const parent = window && !window.isDestroyed() ? window : undefined;
+  const {canceled, filePath} = parent
+    ? await dialog.showSaveDialog(parent, options)
+    : await dialog.showSaveDialog(options);
+  if (canceled || !filePath) {
+    return {canceled: true};
+  }
+  const snapshot = state();
+  const summary = {
+    appVersion: snapshot.version,
+    platform: process.platform,
+    arch: process.arch,
+    osRelease: os.release(),
+    electronVersion: process.versions.electron,
+    nodeVersion: process.versions.node,
+    packaged: installed,
+    hostPhase: snapshot.phase,
+    allowRemoteControl: snapshot.allowRemoteControl,
+    tailscalePhase: snapshot.remoteAccess?.phase || 'stopped',
+    tailscaleMode: snapshot.remoteAccess?.connectionMode || '',
+    playerPhase: snapshot.player?.phase || 'idle',
+    clientResolution: snapshot.clientSettings?.resolution,
+    clientFps: snapshot.clientSettings?.fps,
+    clientBitrateKbps: snapshot.clientSettings?.bitrateKbps,
+    clientCodec: snapshot.clientSettings?.codec,
+    clientDisplayMode: snapshot.clientSettings?.displayMode
+  };
+  const written = await diagnosticsLog.exportDiagnosticBundle({targetFile: filePath, summary});
+  logDesktop(`exported diagnostic bundle (${written.bytes} bytes)`);
+  return {canceled: false, filePath: written.filePath, bytes: written.bytes};
 }
 
 async function pickCoverImage(current) {
@@ -496,17 +557,20 @@ async function refreshDisplay(force = false) {
 function requestQuit() {
   if (!quitJob) quitJob = (async () => {
     try {
+      logDesktop('quit requested');
       activePairAbort?.abort();
       lanDiscovery.stop();
       await player.teardown();
       await host.stop();
       await tailscale.teardown();
       await virtualDisplay.teardown();
+      await diagnosticsLog.flush().catch(() => {});
       quitAllowed = true;
       clearInterval(timer);
       tray?.destroy();
       app.quit();
     } catch (error) {
+      logDesktop(`quit failed: ${error?.message || error}`);
       openDesktop();
       throw error;
     } finally {
@@ -520,24 +584,29 @@ function registerIpc() {
   const actions = {
     getState: async () => {await host.refresh(); return state();},
     start: async () => {
+      logDesktop('host start requested');
       await clientStore.setAllowRemoteControl(true);
       await tailscale.setHosting(true, port).catch(() => {});
       await host.start();
       await syncRemoteAccessToEngine();
       await refreshDisplay(true);
       updateTrayMenu();
+      logDesktop('host started');
       return state();
     },
     stop: async () => {
+      logDesktop('host stop requested');
       await clientStore.setAllowRemoteControl(false);
       await host.stop();
       await tailscale.setHosting(false, port).catch(() => {});
       await refreshDisplay(true);
       updateTrayMenu();
+      logDesktop('host stopped');
       return state();
     },
     setAllowRemoteControl,
     restartHost: async () => {
+      logDesktop('host restart requested');
       const {sessions} = await host.refresh();
       if (!Array.isArray(sessions) || sessions.length) {
         const key = Array.isArray(sessions) ? 'permissionRestartBusy' : 'permissionRestartCheck';
@@ -547,6 +616,7 @@ function registerIpc() {
       await host.start();
       await syncRemoteAccessToEngine();
       await refreshDisplay(true);
+      logDesktop('host restarted');
       return state();
     },
     revealAppInFinder: async () => {
@@ -560,6 +630,7 @@ function registerIpc() {
     logoutRemoteAccess: async () => {await tailscale.logout(); await syncRemoteAccessToEngine(); return state();},
     probeTailscaleHost: async value => tailscale.probeHost(value || {}),
     refreshRemoteDevices: async () => {
+      logDesktop('refreshing remote devices (LAN + Tailscale)');
       lanDiscovery.refresh();
       if (tailscale.getState().phase === 'running') {
         await tailscale.refreshPeers().catch(() => {});
@@ -618,6 +689,7 @@ function registerIpc() {
     pairRemoteHost: async value => {
       const device = findRemoteDevice(value?.hostId);
       const pin = String(value?.pin || '').trim();
+      logDesktop(`pairing remote host name=${device.name} address=${device.address}:${device.port} route=${device.route}`);
       const identity = await ensureClientIdentity();
       const saved = await clientStore.upsertHost({
         id: device.id,
@@ -648,6 +720,7 @@ function registerIpc() {
           platform: info?.hostPlatform || '',
           httpsPort: info?.httpsPort || saved.httpsPort
         });
+        logDesktop(`paired remote host name=${device.name} address=${device.address}`);
         return state();
       } finally {
         if (activePairAbort === controller) activePairAbort = null;
@@ -701,6 +774,10 @@ function registerIpc() {
       const identity = await ensureClientIdentity();
       const clientSettings = clientStore.getState().streamSettings;
       const {width, height} = parseResolution(clientSettings.resolution);
+      logDesktop(
+        `starting remote stream host=${device.name} (${device.address}:${device.port}) route=${device.route} ` +
+        `${width}x${height}@${clientSettings.fps}fps bitrate=${clientSettings.bitrateKbps}kbps codec=${clientSettings.codec}`
+      );
       const endpoint = await resolveEndpointForDevice(device);
 
       try {
@@ -802,6 +879,7 @@ function registerIpc() {
       }
     },
     stopRemoteStream: async value => {
+      logDesktop(`stopping remote stream cancelRemote=${Boolean(value?.cancelRemote)}`);
       const current = activeRemoteSession;
       activeRemoteSession = null;
       await player.stop();
@@ -825,7 +903,7 @@ function registerIpc() {
       return state();
     },
     copyText: async value => {
-      if (typeof value !== 'string' || !value || value.length > 256) throw new Error('复制内容无效。');
+      if (typeof value !== 'string' || !value || value.length > 512 * 1024) throw new Error('复制内容无效。');
       clipboard.writeText(value);
       return true;
     },
@@ -871,15 +949,22 @@ function registerIpc() {
     saveApplication: host.saveApplication,
     deleteApplication: host.deleteApplication,
     openLogs,
+    getLogs: async value => diagnosticsLog.readLogs({source: value?.source, maxLines: value?.maxLines}),
+    exportLogs,
     pickCoverImage: async value => pickCoverImage(value)
   };
   for (const [name, action] of Object.entries(actions)) {
-    ipcMain.handle(`side-lantern:${name}`, (event, input) => {
+    ipcMain.handle(`side-lantern:${name}`, async (event, input) => {
       if (event.sender !== window?.webContents || event.senderFrame?.parent ||
           event.senderFrame?.url !== pathToFileURL(rendererFile).href) {
         throw new Error('未授权的桌面请求。');
       }
-      return action(input);
+      try {
+        return await action(input);
+      } catch (error) {
+        logDesktop(`IPC ${name} failed: ${error?.message || error}`);
+        throw error;
+      }
     });
   }
   ipcMain.on('side-lantern:startAppDrag', (event) => {
@@ -997,13 +1082,17 @@ function requestsMigration(args) {
 
 async function boot() {
   await fs.mkdir(dataDir, {recursive: true});
+  logDesktop(`startup version=${app.getVersion()} platform=${process.platform} arch=${process.arch} packaged=${installed} port=${port}`);
   if (await migrateProfile()) {
     app.exit(0);
     return;
   }
   await loadPreferences();
   const clientState = await clientStore.load();
-  await ensureClientIdentity().catch(err => console.error('Client identity init failed:', err.message));
+  await ensureClientIdentity().catch(err => {
+    console.error('Client identity init failed:', err.message);
+    logDesktop(`client identity init failed: ${err.message}`);
+  });
   if (!smoke) {
     await tailscale.setHosting(clientState.allowRemoteControl, port).catch(() => {});
     await tailscale.load();
@@ -1068,7 +1157,10 @@ async function boot() {
     void host.start().then(async () => {
       await syncRemoteAccessToEngine();
       await refreshDisplay(true);
-    }).catch(error => console.error(error.message));
+    }).catch(error => {
+      console.error(error.message);
+      logDesktop(`auto-start host failed: ${error.message}`);
+    });
   }
   timer = setInterval(() => {
     if (window?.isVisible()) {
@@ -1078,6 +1170,11 @@ async function boot() {
   }, 2000);
   timer.unref();
 }
+
+process.on('unhandledRejection', reason => {
+  const message = reason instanceof Error ? (reason.stack || reason.message) : String(reason);
+  logDesktop(`unhandledRejection: ${message}`);
+});
 
 if (!app.requestSingleInstanceLock()) {
   if (requestsMigration(process.argv)) {
@@ -1100,6 +1197,8 @@ if (!app.requestSingleInstanceLock()) {
   app.whenReady().then(boot).catch(async error => {
     console.error(error.stack);
     if (error.cause) console.error(error.cause.message);
+    logDesktop(`fatal startup error: ${error.stack || error.message}`);
+    await diagnosticsLog.flush().catch(() => {});
     lanDiscovery.stop();
     await player.teardown().catch(console.error);
     await tailscale.teardown().catch(console.error);

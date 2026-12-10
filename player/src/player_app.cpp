@@ -173,6 +173,8 @@ namespace sidelantern::player {
         if (cmd.type == IpcCommandType::Stop) {
           exited_by_stdin_ = true;
           lock.unlock();
+          std::fprintf(stderr, "[player] received stop before start; exiting cleanly\n");
+          std::fflush(stderr);
           shared_->emitter->emit_state("stopped", "Stopped");
           if (stdin_thread_.joinable()) {
             stdin_thread_.join();
@@ -197,6 +199,8 @@ namespace sidelantern::player {
       if (!have_start && shared_->stdin_eof) {
         exited_by_stdin_ = true;
         lock.unlock();
+        std::fprintf(stderr, "[player] stdin EOF before start; exiting cleanly\n");
+        std::fflush(stderr);
         shared_->emitter->emit_state("stopped", "Stopped");
         if (stdin_thread_.joinable()) {
           stdin_thread_.join();
@@ -205,10 +209,29 @@ namespace sidelantern::player {
       }
     }
 
+    std::fprintf(
+      stderr,
+      "[player] session start host=%s:%d %dx%d@%dfps bitrate=%dkbps codec=%s mouseMode=%s fullscreen=%s captureSystemKeys=%s showStatsOverlay=%s\n",
+      active_start_.host_address.c_str(),
+      active_start_.http_port,
+      active_start_.width,
+      active_start_.height,
+      active_start_.fps,
+      active_start_.bitrate_kbps,
+      active_start_.codec.c_str(),
+      active_start_.mouse_mode.c_str(),
+      active_start_.fullscreen ? "true" : "false",
+      active_start_.capture_system_keys ? "true" : "false",
+      active_start_.show_stats_overlay ? "true" : "false"
+    );
+    std::fflush(stderr);
+
     shared_->emitter->emit_state("connecting", "Initializing player...");
 
     std::string sdl_err;
     if (!init_sdl_session(active_start_, sdl_err)) {
+      std::fprintf(stderr, "[player] SDL init failed: %s\n", sdl_err.c_str());
+      std::fflush(stderr);
       terminal_event_emitted_.store(true);
       shared_->emitter->emit_error("SDL_INIT_FAILED", sdl_err);
       shared_->stop_requested.store(true);
@@ -263,7 +286,10 @@ namespace sidelantern::player {
       }
     }
 
-    return exit_code_.load();
+    const int final_code = exit_code_.load();
+    std::fprintf(stderr, "[player] exiting cleanly (exit_code=%d)\n", final_code);
+    std::fflush(stderr);
+    return final_code;
   }
 
   bool PlayerApp::init_sdl_session(const StartCommand &cmd, std::string &error_out) {
@@ -473,6 +499,8 @@ namespace sidelantern::player {
       if (rc == 0) {
         connection_started_.store(true, std::memory_order_release);
       } else {
+        std::fprintf(stderr, "[player] LiStartConnection failed (rc=%d)\n", rc);
+        std::fflush(stderr);
         if (!shared_->stop_requested.load(std::memory_order_acquire) && !terminal_event_emitted_.exchange(true)) {
           shared_->emitter->emit_error(
             "CONNECTION_FAILED",
@@ -1075,8 +1103,16 @@ namespace sidelantern::player {
     if (self == nullptr) {
       return;
     }
+    const char *name = LiGetStageName(stage);
+    std::fprintf(
+      stderr,
+      "[player] stage failed: %s (stage=%d, error=%d)\n",
+      name != nullptr ? name : "unknown",
+      stage,
+      error_code
+    );
+    std::fflush(stderr);
     if (!self->shared_->stop_requested.load(std::memory_order_acquire) && !self->terminal_event_emitted_.exchange(true)) {
-      const char *name = LiGetStageName(stage);
       std::string msg = std::string("Stage ") + (name != nullptr ? name : std::to_string(stage)) +
                         " failed (error " + std::to_string(error_code) + ")";
       self->shared_->emitter->emit_error("STAGE_FAILED", msg);
@@ -1091,6 +1127,8 @@ namespace sidelantern::player {
     if (self == nullptr) {
       return;
     }
+    std::fprintf(stderr, "[player] connection started\n");
+    std::fflush(stderr);
     self->streaming_.store(true, std::memory_order_release);
     self->shared_->emitter->emit_state("streaming", "Streaming");
     push_sdl_wake_event(self->shared_);
@@ -1101,6 +1139,8 @@ namespace sidelantern::player {
     if (self == nullptr) {
       return;
     }
+    std::fprintf(stderr, "[player] connection terminated (code=%d)\n", error_code);
+    std::fflush(stderr);
     self->streaming_.store(false, std::memory_order_release);
     if (!self->terminal_event_emitted_.exchange(true)) {
       if (error_code == ML_ERROR_GRACEFUL_TERMINATION) {

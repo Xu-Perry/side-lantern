@@ -24,7 +24,7 @@ function createElement() {
   };
 }
 
-function mount(initialState, approvePairing, setPreferences, applicationBridge) {
+function mount(initialState, approvePairing, setPreferences, applicationBridge, windowOverrides = {}) {
   const elements = new Map();
   const element = (id) => {
     if (!elements.has(id)) elements.set(id, createElement());
@@ -33,10 +33,20 @@ function mount(initialState, approvePairing, setPreferences, applicationBridge) 
   element('stream-form').elements = Object.fromEntries(
     ['encoder', 'maxBitrateMbps', 'hevc', 'av1', 'audio'].map((name) => [name, createElement()])
   );
-  element('client-settings-form').elements = Object.fromEntries(
-    ['resolution', 'fps', 'bitrateMbps', 'codec', 'displayMode', 'captureSystemKeys', 'showStatsOverlay', 'mouseMode', 'windowMode', 'hostAudio']
-      .map((name) => [name, createElement()])
-  );
+  element('client-settings-form').elements = {
+    resolution: element('client-resolution'),
+    customWidth: element('client-resolution-width'),
+    customHeight: element('client-resolution-height'),
+    fps: element('client-fps'),
+    bitrateMbps: element('client-bitrate'),
+    codec: element('client-codec'),
+    displayMode: element('client-display-mode'),
+    captureSystemKeys: element('client-capture-keys'),
+    showStatsOverlay: element('client-stats-overlay'),
+    mouseMode: element('client-mouse-mode'),
+    windowMode: element('client-window-mode'),
+    hostAudio: element('client-host-audio')
+  };
   let update;
   const bridge = {
     async getState() { return initialState; },
@@ -53,6 +63,8 @@ function mount(initialState, approvePairing, setPreferences, applicationBridge) 
   const hostSubPanels = hostTabs.map((hostPanel) => ({ ...createElement(), dataset: { hostPanel }, hidden: hostPanel !== 'overview' }));
   const filterKeys = ['all', 'lan', 'tailscale', 'manual'];
   const filters = filterKeys.map((filter) => ({ ...createElement(), dataset: { filter } }));
+  const logSourceKeys = ['all', 'desktop', 'player', 'tsnet', 'sunshine'];
+  const logSourceButtons = logSourceKeys.map((logSource) => ({ ...createElement(), dataset: { logSource } }));
   const goButtons = ['host', 'devices'].map((go) => ({ ...createElement(), dataset: { go } }));
   const staticLabel = { ...createElement(), dataset: { i18n: 'appSettings' } };
   const source = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
@@ -66,12 +78,19 @@ function mount(initialState, approvePairing, setPreferences, applicationBridge) 
       if (selector === '[data-host-tab]') return hostTabButtons;
       if (selector === '[data-host-panel]') return hostSubPanels;
       if (selector === '[data-filter]') return filters;
+      if (selector === '[data-log-source]') return logSourceButtons;
       if (selector === '[data-go]') return goButtons;
       if (selector === '[data-i18n]') return [staticLabel];
       return [];
     }
   };
-  const window = { sideLantern: bridge, addEventListener() {} };
+  const window = {
+    sideLantern: bridge,
+    addEventListener() {},
+    screen: { width: 1512, height: 982 },
+    devicePixelRatio: 2,
+    ...windowOverrides
+  };
   const translator = path.join(__dirname, 'i18n.js');
   const context = vm.createContext({ document, window });
   if (fs.existsSync(translator)) vm.runInContext(fs.readFileSync(translator, 'utf8'), context);
@@ -84,6 +103,7 @@ function mount(initialState, approvePairing, setPreferences, applicationBridge) 
     hostTabButtons,
     hostSubPanels,
     filters,
+    logSourceButtons,
     goButtons,
     staticLabel,
     publish: (state) => update(state)
@@ -692,4 +712,143 @@ test('remote device unpair, async player.error surfacing, and host unpair error 
   assert.deepEqual(calls[1], ['unpair', 'client-1']);
   assert.equal(renderer.element('action-notice').hidden, false);
   assert.match(renderer.element('action-message').textContent, /Failed to unpair client/);
+});
+
+test('custom client resolution supports loading saved custom value, switching to custom, applying WxH, rejecting odd, and matching screen', async () => {
+  const savedPatches = [];
+  let current = getState({
+    clientSettings: {
+      resolution: '3024x1964',
+      fps: 60,
+      bitrateKbps: 20000,
+      codec: 'auto',
+      displayMode: 'primary',
+      captureSystemKeys: false,
+      showStatsOverlay: false,
+      mouseMode: 'relative',
+      windowMode: 'windowed',
+      hostAudio: false
+    }
+  });
+
+  const renderer = mount(current, undefined, undefined, {
+    async setClientStreamSettings(patch) {
+      savedPatches.push({ ...patch });
+      current = { ...current, clientSettings: { ...current.clientSettings, ...patch } };
+      return current;
+    }
+  }, {
+    screen: { width: 1728, height: 1117 },
+    devicePixelRatio: 2
+  });
+  await nextTurn();
+
+  // Loaded saved custom resolution selects "custom" and populates W x H
+  assert.equal(renderer.element('client-resolution').value, 'custom');
+  assert.equal(renderer.element('client-resolution-custom').hidden, false);
+  assert.equal(renderer.element('client-resolution-width').value, '3024');
+  assert.equal(renderer.element('client-resolution-height').value, '1964');
+
+  // Switch back to a preset resolution
+  renderer.element('client-resolution').value = '2560x1440';
+  await renderer.element('client-settings-form').handlers.get('change')({ target: renderer.element('client-resolution') });
+  assert.equal(renderer.element('client-resolution-custom').hidden, true);
+  assert.equal(savedPatches.at(-1).resolution, '2560x1440');
+
+  // Switch to custom mode without triggering an invalid IPC save
+  const countBeforeCustom = savedPatches.length;
+  renderer.element('client-resolution').value = 'custom';
+  await renderer.element('client-settings-form').handlers.get('change')({ target: renderer.element('client-resolution') });
+  assert.equal(renderer.element('client-resolution-custom').hidden, false);
+  assert.equal(savedPatches.length, countBeforeCustom);
+
+  // Odd dimension shows error and does not call API
+  renderer.element('client-resolution-width').value = '1921';
+  renderer.element('client-resolution-height').value = '1080';
+  renderer.element('client-resolution-apply').handlers.get('click')();
+  await nextTurn();
+  assert.equal(savedPatches.length, countBeforeCustom);
+  assert.match(renderer.element('client-settings-feedback').textContent, /偶数/);
+
+  // Valid custom resolution saves via Apply button
+  renderer.element('client-resolution-width').value = '2880';
+  renderer.element('client-resolution-height').value = '1800';
+  renderer.element('client-resolution-apply').handlers.get('click')();
+  await nextTurn();
+  assert.equal(savedPatches.at(-1).resolution, '2880x1800');
+
+  // "Match this screen" computes even physical screen dimensions (1728*2 x 1117*2 = 3456x2234) and saves
+  renderer.element('client-resolution-match-screen').handlers.get('click')();
+  await nextTurn();
+  assert.equal(renderer.element('client-resolution-width').value, '3456');
+  assert.equal(renderer.element('client-resolution-height').value, '2234');
+  assert.equal(savedPatches.at(-1).resolution, '3456x2234');
+});
+
+test('in-app diagnostic log viewer loads, filters by source, copies, exports, and opens folder', async () => {
+  const calls = [];
+  const logBySource = {
+    all: [
+      { source: 'desktop', text: '[2026-04-20T12:00:00.000Z] startup' },
+      { source: 'player', text: '[2026-04-20T12:00:01.000Z] [decoder] setup ok codec=hevc' }
+    ],
+    player: [
+      { source: 'player', text: '[2026-04-20T12:00:01.000Z] [decoder] setup ok codec=hevc' }
+    ],
+    sunshine: []
+  };
+
+  const renderer = mount(getState(), undefined, undefined, {
+    async getLogs(opts) {
+      calls.push(['getLogs', opts]);
+      return { entries: logBySource[opts.source] || [], sources: ['desktop', 'player', 'tsnet', 'sunshine'] };
+    },
+    async copyText(text) {
+      calls.push(['copyText', text]);
+      return true;
+    },
+    async exportLogs() {
+      calls.push(['exportLogs']);
+      return { canceled: false, filePath: '/tmp/SideLantern-diagnostics.txt' };
+    },
+    async openLogs() {
+      calls.push(['openLogs']);
+    }
+  });
+  await nextTurn();
+
+  // Open logs dialog from View logs button
+  renderer.element('view-logs').handlers.get('click')();
+  await nextTurn();
+  assert.equal(renderer.element('logs-dialog').open, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[0])), ['getLogs', { source: 'all', maxLines: 200 }]);
+  assert.match(renderer.element('logs-output').textContent, /\[desktop\].*startup/);
+  assert.match(renderer.element('logs-output').textContent, /\[player\].*setup ok codec=hevc/);
+
+  // Filter to player source
+  renderer.logSourceButtons.find((b) => b.dataset.logSource === 'player').handlers.get('click')();
+  await nextTurn();
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[1])), ['getLogs', { source: 'player', maxLines: 200 }]);
+  assert.equal(renderer.element('logs-output').textContent, '[2026-04-20T12:00:01.000Z] [decoder] setup ok codec=hevc');
+
+  // Copy logs
+  await renderer.element('logs-copy').handlers.get('click')();
+  assert.equal(calls[2][0], 'copyText');
+  assert.match(calls[2][1], /setup ok codec=hevc/);
+  assert.match(renderer.element('logs-feedback').textContent, /剪贴板/);
+
+  // Export diagnostic report
+  await renderer.element('logs-export').handlers.get('click')();
+  assert.deepEqual(calls[3], ['exportLogs']);
+  assert.match(renderer.element('logs-feedback').textContent, /已导出/);
+
+  // Open folder
+  await renderer.element('logs-open-folder').handlers.get('click')();
+  assert.deepEqual(calls[4], ['openLogs']);
+
+  // Empty source renders clean empty state
+  renderer.logSourceButtons.find((b) => b.dataset.logSource === 'sunshine').handlers.get('click')();
+  await nextTurn();
+  assert.match(renderer.element('logs-output').textContent, /暂无日志/);
+  assert.equal(renderer.element('logs-copy').disabled, true);
 });

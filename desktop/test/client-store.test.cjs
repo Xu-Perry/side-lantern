@@ -3,7 +3,13 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
-const { createClientStore, DEFAULT_STREAM_SETTINGS, parseResolution } = require('../lib/client-store.cjs');
+const {
+  createClientStore,
+  DEFAULT_STREAM_SETTINGS,
+  PRESET_RESOLUTIONS,
+  parseAndValidateResolution,
+  parseResolution
+} = require('../lib/client-store.cjs');
 
 test('fresh install defaults allowRemoteControl to false and persists stream settings & hosts', async (t) => {
   const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'sl-cstore-fresh-')));
@@ -101,4 +107,52 @@ test('validates invalid ports and stream settings cleanly', async (t) => {
   await assert.rejects(() => store.updateStreamSettings({ fps: 999 }), /帧率/);
   await assert.rejects(() => store.updateStreamSettings({ bitrateKbps: 100 }), /码率/);
   assert.deepEqual(parseResolution('2560x1440'), { width: 2560, height: 1440 });
+});
+
+test('supports valid custom resolutions, rejects odd/out-of-range/malformed values, and persists reload', async (t) => {
+  const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'sl-cstore-res-')));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+
+  assert.deepEqual(
+    [...PRESET_RESOLUTIONS],
+    ['1280x720', '1920x1080', '2560x1440', '2560x1600', '3440x1440', '3840x2160']
+  );
+
+  assert.deepEqual(parseAndValidateResolution('3024x1964'), { width: 3024, height: 1964, normalized: '3024x1964' });
+  assert.deepEqual(parseAndValidateResolution(' 3440X1440 '), { width: 3440, height: 1440, normalized: '3440x1440' });
+  assert.deepEqual(parseAndValidateResolution('640x360'), { width: 640, height: 360, normalized: '640x360' });
+  assert.deepEqual(parseAndValidateResolution('7680x4320'), { width: 7680, height: 4320, normalized: '7680x4320' });
+
+  // Odd dimensions rejected with clear Chinese explanation about video encoders requiring even dimensions
+  assert.throws(() => parseAndValidateResolution('1921x1080'), /偶数/);
+  assert.throws(() => parseAndValidateResolution('1920x1081'), /偶数/);
+
+  // Out-of-range and malformed values rejected
+  assert.throws(() => parseAndValidateResolution('638x360'), /范围/);
+  assert.throws(() => parseAndValidateResolution('7682x4320'), /范围/);
+  assert.throws(() => parseAndValidateResolution('1920x358'), /范围/);
+  assert.throws(() => parseAndValidateResolution('1920x4322'), /范围/);
+  assert.throws(() => parseAndValidateResolution('invalid'), /格式/);
+  assert.throws(() => parseAndValidateResolution('1920'), /格式/);
+  assert.throws(() => parseAndValidateResolution(''), /格式/);
+  assert.throws(() => parseAndValidateResolution(null), /分辨率/);
+
+  const store = createClientStore({ dataDirectory: dir });
+  await store.load();
+
+  await store.updateStreamSettings({ resolution: '3024x1964' });
+  assert.equal(store.getState().streamSettings.resolution, '3024x1964');
+  assert.deepEqual(parseResolution(store.getState().streamSettings.resolution), { width: 3024, height: 1964 });
+
+  await store.updateStreamSettings({ resolution: '3440x1440' });
+  assert.equal(store.getState().streamSettings.resolution, '3440x1440');
+
+  await store.updateStreamSettings({ resolution: '3024x1964' });
+  await assert.rejects(() => store.updateStreamSettings({ resolution: '1921x1080' }), /偶数/);
+  await assert.rejects(() => store.updateStreamSettings({ resolution: '320x240' }), /范围/);
+
+  // Verify persistence across reload
+  const reloaded = createClientStore({ dataDirectory: dir });
+  const state = await reloaded.load();
+  assert.equal(state.streamSettings.resolution, '3024x1964');
 });

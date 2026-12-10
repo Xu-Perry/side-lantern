@@ -374,13 +374,30 @@
           </header>
           <form id="client-settings-form">
             <div class="card settings-card">
-              <div class="setting-row">
+              <div class="setting-row setting-row-resolution">
                 <div><label for="client-resolution" data-i18n="clientResolution">分辨率</label><p data-i18n="clientResolutionHelp">请求远端输出的串流分辨率，受远端显示器和编码能力限制。</p></div>
-                <select id="client-resolution" name="resolution">
-                  <option value="1920x1080">1920 × 1080</option>
-                  <option value="2560x1440" selected>2560 × 1440</option>
-                  <option value="3840x2160">3840 × 2160</option>
-                </select>
+                <div class="resolution-controls">
+                  <select id="client-resolution" name="resolution">
+                    <option value="1280x720">1280 × 720</option>
+                    <option value="1920x1080">1920 × 1080</option>
+                    <option value="2560x1440" selected>2560 × 1440</option>
+                    <option value="2560x1600">2560 × 1600</option>
+                    <option value="3440x1440">3440 × 1440</option>
+                    <option value="3840x2160">3840 × 2160</option>
+                    <option value="custom" data-i18n="clientResolutionCustom">自定义</option>
+                  </select>
+                  <div class="custom-resolution-controls" id="client-resolution-custom" hidden>
+                    <div class="custom-resolution-inputs">
+                      <input id="client-resolution-width" name="customWidth" type="number" min="640" max="7680" step="2" inputmode="numeric" aria-label="自定义宽度" data-i18n-label="clientResolutionWidth" placeholder="2560">
+                      <span class="resolution-times" aria-hidden="true">×</span>
+                      <input id="client-resolution-height" name="customHeight" type="number" min="360" max="4320" step="2" inputmode="numeric" aria-label="自定义高度" data-i18n-label="clientResolutionHeight" placeholder="1440">
+                    </div>
+                    <div class="inline-controls">
+                      <button type="button" class="button small primary" id="client-resolution-apply" data-i18n="clientResolutionApply">应用</button>
+                      <button type="button" class="button small" id="client-resolution-match-screen" data-i18n="clientResolutionMatchScreen">填入本机屏幕</button>
+                    </div>
+                  </div>
+                </div>
               </div>
               <div class="setting-row">
                 <div><label for="client-fps" data-i18n="clientFps">帧率</label><p data-i18n="clientFpsHelp">更高的帧率需要更稳定的网络连接。</p></div>
@@ -524,7 +541,13 @@
       <div><label for="launch-login" id="launch-login-label" data-i18n="launchAtLogin">登录 Windows 时启动</label><p data-i18n="launchAtLoginHelp">登录后在托盘启动。</p></div>
       <label class="switch-label"><input type="checkbox" id="launch-login" disabled><span data-i18n="enabled">启用</span></label>
     </div>
-    <div class="setting-row"><span class="setting-label" data-i18n="logs">日志</span><button type="button" class="button" id="open-logs" data-i18n="openLogs">打开日志目录</button></div>
+    <div class="setting-row">
+      <span class="setting-label" data-i18n="logs">日志</span>
+      <div class="inline-controls">
+        <button type="button" class="button" id="view-logs" data-i18n="viewLogs">查看日志</button>
+        <button type="button" class="button" id="open-logs" data-i18n="openLogs">打开日志目录</button>
+      </div>
+    </div>
     <div class="setting-row version-row"><span class="setting-label" data-i18n="version">SideLantern 版本</span><code id="version" data-i18n="versionLoading">读取中</code></div>
     <p class="inline-message" id="preferences-feedback" role="status" hidden></p>
   </dialog>
@@ -589,6 +612,31 @@
     <div class="dialog-actions">
       <button type="button" class="button" id="permission-guide-close" data-i18n="permissionGuideLater">稍后再说</button>
       <button type="button" class="button primary" id="restart-engine-permissions" hidden data-i18n="restartEngineToApply">重启引擎使授权生效</button>
+    </div>
+  </dialog>
+
+  <dialog id="logs-dialog" class="logs-dialog" aria-labelledby="logs-heading">
+    <header class="dialog-heading">
+      <h2 id="logs-heading" data-i18n="logsTitle">诊断日志</h2>
+      <button type="button" class="text-button" data-close data-i18n="close">关闭</button>
+    </header>
+    <div class="logs-toolbar">
+      <div class="filters logs-filters" role="group" aria-label="筛选日志来源" data-i18n-label="logsSourceFilter">
+        <button type="button" class="filter" data-log-source="all" aria-pressed="true" data-i18n="logsSourceAll">全部</button>
+        <button type="button" class="filter" data-log-source="desktop" aria-pressed="false" data-i18n="logsSourceDesktop">应用</button>
+        <button type="button" class="filter" data-log-source="player" aria-pressed="false" data-i18n="logsSourcePlayer">播放器</button>
+        <button type="button" class="filter" data-log-source="tsnet" aria-pressed="false" data-i18n="logsSourceTsnet">Tailscale</button>
+        <button type="button" class="filter" data-log-source="sunshine" aria-pressed="false" data-i18n="logsSourceSunshine">主机引擎</button>
+      </div>
+    </div>
+    <pre id="logs-output" class="logs-output" tabindex="0"></pre>
+    <p class="inline-message" id="logs-feedback" role="status" hidden></p>
+    <div class="dialog-actions logs-actions">
+      <button type="button" class="button" id="logs-refresh" data-i18n="logsRefresh">刷新</button>
+      <button type="button" class="button" id="logs-copy" data-i18n="logsCopy">复制日志</button>
+      <button type="button" class="button primary" id="logs-export" data-i18n="logsExport">导出诊断报告</button>
+      <button type="button" class="button" id="logs-open-folder" data-i18n="logsOpenFolder">打开目录</button>
+      <button type="button" class="button" data-close data-i18n="close">关闭</button>
     </div>
   </dialog>
 

@@ -374,6 +374,12 @@ input:not([type="checkbox"]):not([type="search"]), select {
 .small-field, .unit-control, .switch-label { display: inline-flex; align-items: center; gap: 7px; }
 .small-field { flex-wrap: wrap; }
 .unit-control input { width: 92px; }
+.setting-row-resolution { align-items: flex-start; }
+.resolution-controls { display: grid; gap: 8px; justify-items: end; }
+.custom-resolution-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+.custom-resolution-inputs { display: inline-flex; align-items: center; gap: 6px; }
+.custom-resolution-inputs input { width: 88px; font-variant-numeric: tabular-nums; }
+.resolution-times { color: var(--muted); font-weight: 600; }
 .switch-label input { accent-color: var(--accent); inline-size: 16px; block-size: 16px; }
 .form-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 9px 14px; margin-top: 13px; }
 .display-status { display: flex; align-items: center; gap: 15px; padding: 22px 16px; }
@@ -473,6 +479,26 @@ dialog h2 { font-size: 21px; font-weight: 680; }
 .permission-drag-tile:active { cursor: grabbing; }
 .permission-drag-tile img { border-radius: 8px; flex: 0 0 36px; pointer-events: none; }
 .permission-app-path { overflow-wrap: anywhere; }
+
+.logs-dialog { width: min(780px, calc(100% - 24px)); }
+.logs-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+.logs-filters { margin-bottom: 0; }
+.logs-output {
+  margin: 0;
+  padding: 12px 14px;
+  min-height: 280px;
+  max-height: min(56vh, 460px);
+  overflow: auto;
+  border: 1px solid var(--stroke);
+  border-radius: 10px;
+  background: var(--surface-raised);
+  color: var(--ink);
+  font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.logs-actions { justify-content: flex-end; }
 
 @media (max-width: 900px) {
   .dashboard { grid-template-columns: minmax(0, 1fr); }

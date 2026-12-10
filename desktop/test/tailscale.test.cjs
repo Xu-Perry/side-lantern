@@ -256,3 +256,66 @@ test('createTailscaleController supports bidirectional setHosting, refreshPeers,
   proc.emit('exit', 0, null);
   await teardownPromise;
 });
+
+test('createTailscaleController forwards stderr chunks and lifecycle/target events to onLog without leaking riKeyHex', async (t) => {
+  const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'sl-tsnet-log-')));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+
+  let proc;
+  const logged = [];
+  const controller = createTailscaleController({
+    binaryPath: '/usr/local/bin/side-lantern-tsnet',
+    stateDirectory: dir,
+    port: 47989,
+    hostname: 'macbook-sl-server',
+    spawn() {
+      proc = new FakeHelperProcess();
+      return proc;
+    },
+    onLog(data, isChunk) {
+      logged.push({ text: Buffer.isBuffer(data) ? data.toString('utf8') : String(data), isChunk });
+    }
+  });
+
+  await controller.setEnabled(true);
+  await new Promise((r) => setImmediate(r));
+
+  proc.stderr.write('tsnet: magicsock listening on :0\n');
+  proc.emitEvent({ type: 'status', phase: 'running', ip: '100.64.0.10', connectionMode: 'direct', hostingEnabled: false });
+  await new Promise((r) => setImmediate(r));
+
+  const secretKey = 'AABBCCDDEEFF00112233445566778899';
+  const selectPromise = controller.selectTarget({ targetIp: '100.64.0.27', basePort: 47989, riKeyHex: secretKey });
+  await new Promise((r) => setImmediate(r));
+  proc.emitEvent({
+    type: 'target_ready',
+    targetIp: '100.64.0.27',
+    basePort: 47989,
+    localPorts: { https: 50001, http: 50002, rtsp: 50003, video: 50004, control: 50005, audio: 50006 }
+  });
+  await selectPromise;
+
+  const keyPromise = controller.setTargetRtspKey(secretKey);
+  await new Promise((r) => setImmediate(r));
+  proc.emitEvent({ type: 'target_key_ready' });
+  await keyPromise;
+
+  const clearPromise = controller.clearTarget();
+  await new Promise((r) => setImmediate(r));
+  proc.emitEvent({ type: 'target_cleared' });
+  await clearPromise;
+
+  const teardownPromise = controller.teardown();
+  await new Promise((r) => setImmediate(r));
+  proc.emit('exit', 0, null);
+  await teardownPromise;
+
+  const combined = logged.map((entry) => entry.text).join('\n');
+  assert.match(combined, /starting tsnet helper/);
+  assert.match(combined, /magicsock listening/);
+  assert.match(combined, /status phase=running ip=100\.64\.0\.10/);
+  assert.match(combined, /target_ready targetIp=100\.64\.0\.27/);
+  assert.match(combined, /target_cleared/);
+  assert.match(combined, /exit code=0/);
+  assert.equal(combined.includes(secretKey), false);
+});

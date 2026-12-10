@@ -10,6 +10,8 @@ const hostTabButtons = [...ui.querySelectorAll('[data-host-tab]')];
 const hostSubPanels = [...ui.querySelectorAll('[data-host-panel]')];
 const filterButtons = [...ui.querySelectorAll('[data-filter]')];
 const goButtons = [...ui.querySelectorAll('[data-go]')];
+const logSourceButtons = [...ui.querySelectorAll('[data-log-source]')];
+const PRESET_RESOLUTIONS = ['1280x720', '1920x1080', '2560x1440', '2560x1600', '3440x1440', '3840x2160'];
 
 const pageTitles = {
   devices: 'remoteDevices',
@@ -87,6 +89,7 @@ const applicationDialog = byId('stream-app-dialog');
 const addDeviceDialog = byId('add-device-dialog');
 const clientPairDialog = byId('client-pair-dialog');
 const launchStreamDialog = byId('launch-stream-dialog');
+const logsDialog = byId('logs-dialog');
 
 const applicationFields = {
   name: byId('stream-app-name'),
@@ -120,6 +123,10 @@ let editingApplication;
 let activeClientPair = null;
 let activeLaunchDevice = null;
 let lastShownPlayerError = '';
+let customResolutionEditing = false;
+let currentLogSource = 'all';
+let logsLoading = false;
+let currentLogText = '';
 
 function t(key, values) {
   return translate(language, key, values);
@@ -819,10 +826,82 @@ function renderStream(snapshot) {
     : streamApplied ? 'settingsApplied' : 'settingsApplyOnSave'));
 }
 
+function parseResolutionDims(resolution) {
+  const match = /^(\d+)\s*[xX×]\s*(\d+)$/.exec(String(resolution || '').trim());
+  if (match) {
+    const width = Number(match[1]);
+    const height = Number(match[2]);
+    if (Number.isInteger(width) && Number.isInteger(height) && width > 0 && height > 0) {
+      return { width, height };
+    }
+  }
+  return { width: 2560, height: 1440 };
+}
+
+function validateCustomResolutionInputs() {
+  const widthInput = byId('client-resolution-width');
+  const heightInput = byId('client-resolution-height');
+  const width = Number(widthInput?.value);
+  const height = Number(heightInput?.value);
+  if (
+    !Number.isInteger(width) ||
+    !Number.isInteger(height) ||
+    width < 640 ||
+    width > 7680 ||
+    height < 360 ||
+    height > 4320
+  ) {
+    return { ok: false, errorKey: 'clientResolutionRangeError' };
+  }
+  if (width % 2 !== 0 || height % 2 !== 0) {
+    return { ok: false, errorKey: 'clientResolutionOddError' };
+  }
+  return { ok: true, width, height, resolution: `${width}x${height}` };
+}
+
+function getCurrentScreenResolution() {
+  const dpr = Number(window.devicePixelRatio) || 1;
+  const rawW = Math.round((Number(window.screen?.width) || 1920) * dpr);
+  const rawH = Math.round((Number(window.screen?.height) || 1080) * dpr);
+  const clampEven = (value, min, max) => {
+    const clamped = Math.min(max, Math.max(min, value));
+    return clamped - (clamped % 2);
+  };
+  return {
+    width: clampEven(rawW, 640, 7680),
+    height: clampEven(rawH, 360, 4320)
+  };
+}
+
+function setClientSettingsFeedback(message, isError = false) {
+  const target = byId('client-settings-feedback');
+  if (!target) return;
+  target.className = isError ? 'inline-message error' : 'inline-message';
+  setStatusMessage('client-settings-feedback', message);
+}
+
 function renderClientSettings(snapshot) {
   const cs = snapshot.clientSettings;
   if (!cs || !clientFields) return;
-  if (clientFields.resolution) clientFields.resolution.value = cs.resolution;
+  const isPreset = PRESET_RESOLUTIONS.includes(cs.resolution);
+  const customBox = byId('client-resolution-custom');
+  const widthInput = byId('client-resolution-width');
+  const heightInput = byId('client-resolution-height');
+
+  if (customResolutionEditing) {
+    if (clientFields.resolution) clientFields.resolution.value = 'custom';
+    if (customBox) customBox.hidden = false;
+  } else if (isPreset) {
+    if (clientFields.resolution) clientFields.resolution.value = cs.resolution;
+    if (customBox) customBox.hidden = true;
+  } else {
+    if (clientFields.resolution) clientFields.resolution.value = 'custom';
+    if (customBox) customBox.hidden = false;
+    const dims = parseResolutionDims(cs.resolution);
+    if (widthInput) widthInput.value = String(dims.width);
+    if (heightInput) heightInput.value = String(dims.height);
+  }
+
   if (clientFields.fps) clientFields.fps.value = String(cs.fps);
   if (clientFields.bitrateMbps) clientFields.bitrateMbps.value = String(Math.round((cs.bitrateKbps || 20000) / 1000));
   if (clientFields.codec) clientFields.codec.value = cs.codec;
@@ -1290,11 +1369,26 @@ byId('tailscale-summary-logout')?.addEventListener('click', () => {
 });
 
 // Client streaming settings form
-byId('client-settings-form')?.addEventListener('change', async () => {
-  if (busy || !api?.setClientStreamSettings || !clientFields) return;
+async function saveClientStreamSettings({ resolutionOverride, requireValidCustom = false } = {}) {
+  if (busy || !api?.setClientStreamSettings || !clientFields) return false;
+  let resolution = resolutionOverride;
+  if (!resolution) {
+    if (clientFields.resolution?.value === 'custom') {
+      const check = validateCustomResolutionInputs();
+      if (!check.ok) {
+        if (requireValidCustom) {
+          setClientSettingsFeedback(t(check.errorKey), true);
+        }
+        return false;
+      }
+      resolution = check.resolution;
+    } else {
+      resolution = clientFields.resolution?.value;
+    }
+  }
   const bitrateMbps = Number(clientFields.bitrateMbps?.value || 20);
   const patch = {
-    resolution: clientFields.resolution?.value,
+    resolution,
     fps: Number(clientFields.fps?.value || 60),
     bitrateKbps: Math.round(bitrateMbps * 1000),
     codec: clientFields.codec?.value,
@@ -1305,9 +1399,84 @@ byId('client-settings-form')?.addEventListener('change', async () => {
     windowMode: clientFields.windowMode?.value,
     hostAudio: Boolean(clientFields.hostAudio?.checked)
   };
-  if (await run(() => api.setClientStreamSettings(patch), (msg) => setStatusMessage('client-settings-feedback', msg))) {
-    setStatusMessage('client-settings-feedback', t('clientSettingsSaved'));
+  const ok = await run(() => api.setClientStreamSettings(patch), (msg) => setClientSettingsFeedback(msg, true));
+  if (ok) {
+    customResolutionEditing = !PRESET_RESOLUTIONS.includes(resolution);
+    setClientSettingsFeedback(t('clientSettingsSaved'), false);
   }
+  return ok;
+}
+
+byId('client-settings-form')?.addEventListener('change', async (event) => {
+  if (busy || !clientFields) return;
+  const target = event?.target;
+  const widthInput = byId('client-resolution-width');
+  const heightInput = byId('client-resolution-height');
+  const customBox = byId('client-resolution-custom');
+
+  if (target === clientFields.resolution) {
+    if (clientFields.resolution.value === 'custom') {
+      customResolutionEditing = true;
+      if (customBox) customBox.hidden = false;
+      const dims = parseResolutionDims(state?.clientSettings?.resolution);
+      if (widthInput && !widthInput.value) widthInput.value = String(dims.width);
+      if (heightInput && !heightInput.value) heightInput.value = String(dims.height);
+      setClientSettingsFeedback('', false);
+      return;
+    }
+    customResolutionEditing = false;
+    if (customBox) customBox.hidden = true;
+    await saveClientStreamSettings({ resolutionOverride: clientFields.resolution.value });
+    return;
+  }
+
+  if (target && (target === widthInput || target === heightInput)) {
+    customResolutionEditing = true;
+    const check = validateCustomResolutionInputs();
+    if (check.ok) {
+      await saveClientStreamSettings({ resolutionOverride: check.resolution });
+    } else {
+      setClientSettingsFeedback(t(check.errorKey), true);
+    }
+    return;
+  }
+
+  if (clientFields.resolution?.value === 'custom') {
+    const check = validateCustomResolutionInputs();
+    if (check.ok) {
+      await saveClientStreamSettings({ resolutionOverride: check.resolution });
+    } else if (!target) {
+      setClientSettingsFeedback(t(check.errorKey), true);
+    } else {
+      await saveClientStreamSettings({ resolutionOverride: state?.clientSettings?.resolution || '2560x1440' });
+    }
+    return;
+  }
+
+  customResolutionEditing = false;
+  await saveClientStreamSettings({ resolutionOverride: clientFields.resolution?.value });
+});
+
+byId('client-settings-form')?.addEventListener('submit', (event) => {
+  event.preventDefault();
+  void saveClientStreamSettings({ requireValidCustom: clientFields?.resolution?.value === 'custom' });
+});
+
+byId('client-resolution-apply')?.addEventListener('click', () => {
+  void saveClientStreamSettings({ requireValidCustom: true });
+});
+
+byId('client-resolution-match-screen')?.addEventListener('click', () => {
+  const { width, height } = getCurrentScreenResolution();
+  customResolutionEditing = true;
+  if (clientFields?.resolution) clientFields.resolution.value = 'custom';
+  const customBox = byId('client-resolution-custom');
+  if (customBox) customBox.hidden = false;
+  const widthInput = byId('client-resolution-width');
+  const heightInput = byId('client-resolution-height');
+  if (widthInput) widthInput.value = String(width);
+  if (heightInput) heightInput.value = String(height);
+  void saveClientStreamSettings({ resolutionOverride: `${width}x${height}` });
 });
 
 // Existing Host handlers (fully preserved)
@@ -1450,6 +1619,108 @@ byId('language').addEventListener('change', updatePreferences);
 byId('launch-login').addEventListener('change', updatePreferences);
 byId('open-logs').addEventListener('click', () => {
   run(() => api.openLogs(), (message) => setStatusMessage('preferences-feedback', message));
+});
+
+function setLogsFeedback(message, isError = false) {
+  const target = byId('logs-feedback');
+  if (!target) return;
+  target.className = isError ? 'inline-message error' : 'inline-message';
+  setStatusMessage('logs-feedback', message);
+}
+
+function renderLogFilterButtons() {
+  for (const button of logSourceButtons) {
+    button.setAttribute('aria-pressed', String(button.dataset.logSource === currentLogSource));
+  }
+}
+
+function updateLogButtons() {
+  const refreshBtn = byId('logs-refresh');
+  const copyBtn = byId('logs-copy');
+  const exportBtn = byId('logs-export');
+  if (refreshBtn) refreshBtn.disabled = logsLoading;
+  if (copyBtn) copyBtn.disabled = logsLoading || !currentLogText;
+  if (exportBtn) exportBtn.disabled = logsLoading;
+}
+
+async function loadLogs() {
+  if (!api?.getLogs || logsLoading) return;
+  logsLoading = true;
+  const output = byId('logs-output');
+  if (output && !currentLogText) {
+    output.textContent = t('logsLoading');
+  }
+  updateLogButtons();
+  try {
+    const result = await api.getLogs({ source: currentLogSource, maxLines: 200 });
+    const entries = Array.isArray(result?.entries) ? result.entries : [];
+    const formatted = entries
+      .map((entry) => (currentLogSource === 'all' ? `[${entry.source}] ${entry.text}` : entry.text))
+      .join('\n');
+    currentLogText = formatted;
+    if (output) {
+      output.textContent = formatted || t('logsEmpty');
+      output.scrollTop = output.scrollHeight || 0;
+    }
+  } catch (error) {
+    setLogsFeedback(errorText(error), true);
+  } finally {
+    logsLoading = false;
+    updateLogButtons();
+  }
+}
+
+byId('view-logs')?.addEventListener('click', () => {
+  if (!logsDialog) return;
+  setLogsFeedback('', false);
+  renderLogFilterButtons();
+  logsDialog.showModal();
+  void loadLogs();
+});
+
+for (const button of logSourceButtons) {
+  button.addEventListener('click', () => {
+    currentLogSource = button.dataset.logSource || 'all';
+    setLogsFeedback('', false);
+    renderLogFilterButtons();
+    void loadLogs();
+  });
+}
+
+byId('logs-refresh')?.addEventListener('click', () => {
+  setLogsFeedback('', false);
+  void loadLogs();
+});
+
+byId('logs-copy')?.addEventListener('click', async () => {
+  if (!currentLogText || !api?.copyText) return;
+  try {
+    await api.copyText(currentLogText);
+    setLogsFeedback(t('logsCopied'), false);
+  } catch (error) {
+    setLogsFeedback(errorText(error), true);
+  }
+});
+
+byId('logs-export')?.addEventListener('click', async () => {
+  if (!api?.exportLogs) return;
+  try {
+    const res = await api.exportLogs();
+    if (res && !res.canceled) {
+      setLogsFeedback(t('logsExported'), false);
+    }
+  } catch (error) {
+    setLogsFeedback(errorText(error), true);
+  }
+});
+
+byId('logs-open-folder')?.addEventListener('click', async () => {
+  if (!api?.openLogs) return;
+  try {
+    await api.openLogs();
+  } catch (error) {
+    setLogsFeedback(errorText(error), true);
+  }
 });
 
 byId('display-toggle')?.addEventListener('click', () => {

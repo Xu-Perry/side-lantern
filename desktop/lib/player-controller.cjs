@@ -9,9 +9,18 @@ function createPlayerController({
   binaryPath = '',
   existsSync = defaultExistsSync,
   spawn = defaultSpawn,
-  onChange = () => {}
+  onChange = () => {},
+  onLog = () => {}
 } = {}) {
   const isAvailable = () => typeof binaryPath === 'string' && binaryPath.length > 0 && existsSync(binaryPath);
+
+  function emitLog(data, isChunk = false) {
+    try {
+      onLog(data, isChunk);
+    } catch {
+      // Never let log callbacks interrupt player control flow.
+    }
+  }
 
   let state = {
     available: isAvailable(),
@@ -54,20 +63,24 @@ function createPlayerController({
       const phase = ['connecting', 'streaming', 'stopped'].includes(event.phase)
         ? event.phase
         : state.phase;
+      const msg = typeof event.message === 'string' ? event.message : '';
+      emitLog(`[lifecycle] state phase=${phase}${msg ? ` message=${msg}` : ''}`);
       update({
         phase: phase === 'stopped' ? 'idle' : phase,
-        message: typeof event.message === 'string' ? event.message : '',
+        message: msg,
         ...(phase === 'streaming' ? { error: null } : {}),
         ...(phase === 'stopped' ? { hostId: null, hostName: '', appTitle: '', stats: null } : {})
       });
       return;
     }
     if (event.type === 'error') {
+      const errMsg = typeof event.message === 'string' && event.message
+        ? event.message
+        : (typeof event.code === 'string' ? event.code : '播放器发生未知错误。');
+      emitLog(`[lifecycle] error code=${event.code || 'UNKNOWN'} message=${errMsg}`);
       update({
         phase: 'error',
-        error: typeof event.message === 'string' && event.message
-          ? event.message
-          : (typeof event.code === 'string' ? event.code : '播放器发生未知错误。')
+        error: errMsg
       });
       return;
     }
@@ -108,6 +121,7 @@ function createPlayerController({
     }
 
     stopping = true;
+    emitLog('[lifecycle] stopping player process');
     sendCommand({ type: 'stop' });
 
     const exitPromise = once(proc, 'exit').catch(() => {});
@@ -157,6 +171,14 @@ function createPlayerController({
       stdoutBuffer = '';
 
       // Security contract: NEVER pass riKeyHex or session secrets via argv!
+      emitLog(
+        `[lifecycle] start host=${options.hostAddress}:${Number(options.httpPort || 47989)} ` +
+        `${Number(options.width || 1920)}x${Number(options.height || 1080)}@${Number(options.fps || 60)}fps ` +
+        `bitrate=${Number(options.bitrateKbps || 20000)}kbps codec=${options.codec || 'auto'} ` +
+        `mouse=${options.mouseMode === 'absolute' ? 'absolute' : 'relative'} ` +
+        `fullscreen=${Boolean(options.fullscreen)} captureKeys=${Boolean(options.captureSystemKeys)} ` +
+        `statsOverlay=${Boolean(options.showStatsOverlay)}`
+      );
       const proc = spawn(binaryPath, ['--ipc-stdio'], {
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true
@@ -164,8 +186,9 @@ function createPlayerController({
       child = proc;
 
       proc.stdout?.on('data', onStdoutChunk);
-      proc.stderr?.on('data', () => {});
+      proc.stderr?.on('data', (chunk) => emitLog(chunk, true));
       proc.once('error', (error) => {
+        emitLog(`[lifecycle] process error: ${error.message}`);
         if (child === proc) {
           child = null;
           update({
@@ -179,6 +202,7 @@ function createPlayerController({
         }
       });
       proc.once('exit', (code, signal) => {
+        emitLog(`[lifecycle] exit code=${code ?? 'null'} signal=${signal ?? 'null'} stopping=${stopping}`);
         if (child === proc) {
           child = null;
           if (stopping || code === 0) {
