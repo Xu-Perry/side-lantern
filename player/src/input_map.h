@@ -47,6 +47,28 @@ namespace sidelantern::player {
   char sdl_keymod_to_li_modifiers(uint16_t sdl_mod, bool extended);
 
   /**
+   * @brief Combine SDL event modifiers, live modifier state, and physical Ctrl/Alt/Shift key states.
+   *
+   * On Windows with IME or Alt-key interception, `ev.key.keysym.mod` can miss modifier bits even
+   * while the physical Ctrl/Alt/Shift keys are held. Merging physical key state ensures local
+   * escape hotkeys (`Ctrl+Alt+Shift+Q/Z/F/S`) always trigger reliably.
+   *
+   * @param event_mod Modifier bitmask from `SDL_KeyboardEvent::keysym.mod`.
+   * @param live_mod Modifier bitmask from `SDL_GetModState()`.
+   * @param ctrl_down Whether left or right Ctrl physical scancode is currently pressed.
+   * @param alt_down Whether left or right Alt physical scancode is currently pressed.
+   * @param shift_down Whether left or right Shift physical scancode is currently pressed.
+   * @return Combined `KMOD_*` bitmask suitable for `detect_local_hotkey()`.
+   */
+  uint16_t combine_physical_modifier_mask(
+    uint16_t event_mod,
+    uint16_t live_mod,
+    bool ctrl_down,
+    bool alt_down,
+    bool shift_down
+  );
+
+  /**
    * @brief Detect built-in `Ctrl+Alt+Shift+<key>` local player hotkeys.
    *
    * @param scancode Pressed key scancode.

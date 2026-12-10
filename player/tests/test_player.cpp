@@ -420,6 +420,11 @@ namespace {
       detect_local_hotkey(SDL_SCANCODE_S, static_cast<uint16_t>(KMOD_LCTRL | KMOD_LALT | KMOD_LSHIFT)) ==
       LocalHotkey::ToggleStatsOverlay
     );
+    const uint16_t physical_only_mod = combine_physical_modifier_mask(0, 0, true, true, true);
+    CHECK(detect_local_hotkey(SDL_SCANCODE_Q, physical_only_mod) == LocalHotkey::Quit);
+    CHECK(detect_local_hotkey(SDL_SCANCODE_Z, physical_only_mod) == LocalHotkey::ToggleGrab);
+    CHECK(detect_local_hotkey(SDL_SCANCODE_S, physical_only_mod) == LocalHotkey::ToggleStatsOverlay);
+    CHECK(detect_local_hotkey(SDL_SCANCODE_Q, combine_physical_modifier_mask(0, 0, true, true, false)) == LocalHotkey::None);
 
     CHECK(video_format_label(VIDEO_FORMAT_H264) == "H.264");
     CHECK(video_format_label(VIDEO_FORMAT_H265) == "HEVC");

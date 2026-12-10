@@ -306,8 +306,10 @@ namespace sidelantern::player {
       flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
     }
 
+    const std::string base_title = cmd.title.empty() ? "SideLantern" : cmd.title;
+    const std::string window_title = base_title + " [Ctrl+Alt+Shift+Z: Mouse | Q: Quit | S: HUD]";
     window_ = SDL_CreateWindow(
-      cmd.title.empty() ? "SideLantern" : cmd.title.c_str(),
+      window_title.c_str(),
       SDL_WINDOWPOS_CENTERED,
       SDL_WINDOWPOS_CENTERED,
       win_w,
@@ -319,6 +321,10 @@ namespace sidelantern::player {
       shutdown_sdl_session();
       return false;
     }
+
+    // Disable SDL text-input/IME composition so Windows Chinese IME never intercepts
+    // Ctrl+Shift or Ctrl+Alt+Shift+Q/Z/F/S hotkeys or swallows game keystrokes.
+    SDL_StopTextInput();
 
     renderer_ = SDL_CreateRenderer(window_, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
     if (renderer_ == nullptr) {
@@ -539,7 +545,9 @@ namespace sidelantern::player {
     if (window_ == nullptr) {
       return;
     }
-    SDL_SetWindowKeyboardGrab(window_, (capture_system_keys_ || mouse_captured_) ? SDL_TRUE : SDL_FALSE);
+    // Only grab OS system shortcuts (Alt+Tab, Win, Alt+F4) when captureSystemKeys is explicitly enabled;
+    // relative mouse capture must never trap Windows users who left captureSystemKeys disabled.
+    SDL_SetWindowKeyboardGrab(window_, capture_system_keys_ ? SDL_TRUE : SDL_FALSE);
     SDL_SetRelativeMouseMode(mouse_captured_ ? SDL_TRUE : SDL_FALSE);
   }
 
@@ -635,7 +643,19 @@ namespace sidelantern::player {
             return;
           }
           if (is_down) {
-            const LocalHotkey hotkey = detect_local_hotkey(ev.key.keysym.scancode, ev.key.keysym.mod);
+            int num_keys = 0;
+            const uint8_t *kb = SDL_GetKeyboardState(&num_keys);
+            const auto scancode_down = [&](SDL_Scancode sc) -> bool {
+              return kb != nullptr && static_cast<int>(sc) < num_keys && kb[sc] != 0;
+            };
+            const uint16_t effective_mod = combine_physical_modifier_mask(
+              ev.key.keysym.mod,
+              static_cast<uint16_t>(SDL_GetModState()),
+              scancode_down(SDL_SCANCODE_LCTRL) || scancode_down(SDL_SCANCODE_RCTRL),
+              scancode_down(SDL_SCANCODE_LALT) || scancode_down(SDL_SCANCODE_RALT),
+              scancode_down(SDL_SCANCODE_LSHIFT) || scancode_down(SDL_SCANCODE_RSHIFT)
+            );
+            const LocalHotkey hotkey = detect_local_hotkey(ev.key.keysym.scancode, effective_mod);
             if (hotkey == LocalHotkey::Quit) {
               release_pressed_keys();
               running_ = false;

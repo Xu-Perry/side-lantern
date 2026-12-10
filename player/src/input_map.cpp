@@ -185,6 +185,26 @@ namespace sidelantern::player {
     return modifiers;
   }
 
+  uint16_t combine_physical_modifier_mask(
+    uint16_t event_mod,
+    uint16_t live_mod,
+    bool ctrl_down,
+    bool alt_down,
+    bool shift_down
+  ) {
+    uint16_t combined = static_cast<uint16_t>(event_mod | live_mod);
+    if (ctrl_down) {
+      combined = static_cast<uint16_t>(combined | KMOD_LCTRL);
+    }
+    if (alt_down) {
+      combined = static_cast<uint16_t>(combined | KMOD_LALT);
+    }
+    if (shift_down) {
+      combined = static_cast<uint16_t>(combined | KMOD_LSHIFT);
+    }
+    return combined;
+  }
+
   LocalHotkey detect_local_hotkey(SDL_Scancode scancode, uint16_t sdl_mod) {
     const bool has_ctrl = (sdl_mod & KMOD_CTRL) != 0;
     const bool has_alt = (sdl_mod & KMOD_ALT) != 0;
