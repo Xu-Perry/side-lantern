@@ -289,6 +289,7 @@ strip_homebrew_rpaths() {
       in_rpath = 0
     }
   ')
+  [[ ${#rpaths[@]} -eq 0 ]] && return 0
   for rpath in "${rpaths[@]}"; do
     case "$rpath" in
       /opt/homebrew/*|/usr/local/opt/*|/usr/local/Cellar/*|/usr/local/lib|/usr/local/lib/*)
