@@ -70,6 +70,7 @@ type helper struct {
 	proxy          *PortProxy
 	outbound       *OutboundProxy
 	basePort       int
+	wgPort         uint16
 	hostname       string
 	hostingEnabled bool
 	lastAuth       string
@@ -121,10 +122,13 @@ func (h *helper) start(cmd Command) {
 
 	hostname := SanitizeHostname(cmd.Hostname)
 	ctx, cancel := context.WithCancel(context.Background())
+	wgPort := PickListenPort(DefaultWGPortStart, DefaultWGPortEnd)
+	log.Printf("tsnet wireguard listen udp port=%d (preferred range %d-%d)", wgPort, DefaultWGPortStart, DefaultWGPortEnd)
 
 	srv := &tsnet.Server{
 		Dir:       stateDir,
 		Hostname:  hostname,
+		Port:      wgPort,
 		Ephemeral: false,
 		UserLogf: func(format string, args ...any) {
 			log.Printf(format, args...)
@@ -139,6 +143,7 @@ func (h *helper) start(cmd Command) {
 	h.proxy = &PortProxy{}
 	h.outbound = &OutboundProxy{}
 	h.basePort = basePort
+	h.wgPort = wgPort
 	h.hostname = hostname
 	h.hostingEnabled = hostingEnabled
 	h.lastAuth = ""
@@ -150,6 +155,7 @@ func (h *helper) start(cmd Command) {
 		Phase:          "starting",
 		Hostname:       hostname,
 		HostingEnabled: boolPtr(hostingEnabled),
+		WGPort:         wgPort,
 	})
 
 	if err := srv.Start(); err != nil {
@@ -534,11 +540,13 @@ func (h *helper) refreshStatus() {
 	}
 	proxy := h.proxy
 	basePort := h.basePort
+	wgPort := h.wgPort
 	hostname := h.hostname
 	hostingEnabled = h.hostingEnabled
 	h.mu.Unlock()
 
 	ev := statusToEvent(st, hostname, hostingEnabled)
+	ev.WGPort = wgPort
 	if ev.Phase == "running" && ev.IP != "" && hostingEnabled {
 		if err := proxy.Start(ctx, srv, basePort, tailscaleBindIPs(st, ev.IP)); err != nil {
 			h.emitError(err)
@@ -724,6 +732,7 @@ func (h *helper) stop() {
 	h.cancel = nil
 	h.server = nil
 	h.lc = nil
+	h.wgPort = 0
 	h.lastAuth = ""
 	h.lastPeersJSON = ""
 	h.mu.Unlock()

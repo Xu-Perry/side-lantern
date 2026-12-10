@@ -2,12 +2,21 @@ package main
 
 import (
 	"fmt"
+	"net"
 	"sort"
 	"strings"
 )
 
 // DefaultBasePort is the standard GameStream HTTP base port.
 const DefaultBasePort = 47989
+
+// DefaultWGPortStart and DefaultWGPortEnd define the compact non-official WireGuard UDP
+// listen port range used by side-lantern-tsnet (avoiding official Tailscale's 41641 and
+// Sunshine's 47984-48010 so router port forwarding and firewall rules stay predictable).
+const (
+	DefaultWGPortStart uint16 = 41642
+	DefaultWGPortEnd   uint16 = 41649
+)
 
 // Command represents one NDJSON control message read from stdin.
 type Command struct {
@@ -64,6 +73,34 @@ type Event struct {
 	TargetIP       string      `json:"targetIp,omitempty"`
 	BasePort       int         `json:"basePort,omitempty"`
 	LocalPorts     *LocalPorts `json:"localPorts,omitempty"`
+	WGPort         uint16      `json:"wgPort,omitempty"`
+}
+
+// PickListenPort picks the first available UDP port in [start, end] (inclusive).
+// Falls back to 0 (OS ephemeral) only if every port in the range is unavailable.
+func PickListenPort(start, end uint16) uint16 {
+	return pickListenPortWithProbe(start, end, probeUDPPortAvailable)
+}
+
+func probeUDPPortAvailable(port uint16) bool {
+	conn, err := net.ListenPacket("udp4", fmt.Sprintf(":%d", port))
+	if err != nil {
+		return false
+	}
+	_ = conn.Close()
+	return true
+}
+
+func pickListenPortWithProbe(start, end uint16, available func(uint16) bool) uint16 {
+	if start == 0 || end < start || available == nil {
+		return 0
+	}
+	for port := int(start); port <= int(end); port++ {
+		if available(uint16(port)) {
+			return uint16(port)
+		}
+	}
+	return 0
 }
 
 // PortSpec lists the whitelisted GameStream TCP and UDP ports derived from basePort.

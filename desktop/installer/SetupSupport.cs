@@ -19,6 +19,8 @@ internal static class SetupSupport
     private const string FirewallGroup = "SideLantern Windows Host";
     private const string TcpRule = "SideLantern-Host-In-TCP";
     private const string UdpRule = "SideLantern-Host-In-UDP";
+    private const string TsnetUdpRule = "SideLantern-Tsnet-In-UDP";
+    private const string TsnetUdpPorts = "41642-41649";
     private const int AllNetworkProfiles = 0x7fffffff; // NET_FW_PROFILE2_ALL
     private const string ViGemSha256 = "89220a7865076b342892f98865f3499fb7c4cfd673159e89d352c360fd014c6a";
 
@@ -26,6 +28,7 @@ internal static class SetupSupport
     private static readonly string AppPath = Path.Combine(InstallPath, "SideLantern.exe");
     private static readonly string ServicePath = Path.Combine(InstallPath, "resources", "SideLanternService.exe");
     private static readonly string EnginePath = Path.Combine(InstallPath, "resources", "engine", "sunshine.exe");
+    private static readonly string TsnetPath = Path.Combine(InstallPath, "resources", "engine", "side-lantern-tsnet.exe");
     private static readonly string SetupPath = Path.Combine(InstallPath, "resources", "SetupSupport.exe");
     private static readonly string ViGemInstaller = Path.Combine(InstallPath, "resources", "ViGEmBusSetup.exe");
 
@@ -137,11 +140,16 @@ internal static class SetupSupport
 
     private static bool VerifyRule(dynamic rules, string name, bool allowOwned)
     {
+        return VerifyAppRule(rules, name, EnginePath, allowOwned);
+    }
+
+    private static bool VerifyAppRule(dynamic rules, string name, string appPath, bool allowOwned)
+    {
         bool found = false;
         foreach (dynamic rule in (IEnumerable)rules)
         {
             if (!String.Equals((string)rule.Name, name, StringComparison.OrdinalIgnoreCase)) continue;
-            if (!allowOwned || !String.Equals((string)rule.ApplicationName, EnginePath, StringComparison.OrdinalIgnoreCase) ||
+            if (!allowOwned || !String.Equals((string)rule.ApplicationName, appPath, StringComparison.OrdinalIgnoreCase) ||
                 !String.Equals((string)rule.Grouping, FirewallGroup, StringComparison.Ordinal))
                 throw new InvalidOperationException("A different application owns the firewall rule " + name + ".");
             found = true;
@@ -151,11 +159,16 @@ internal static class SetupSupport
 
     private static void AddRule(dynamic rules, string name, int protocol, string ports)
     {
+        AddAppRule(rules, name, EnginePath, protocol, ports);
+    }
+
+    private static void AddAppRule(dynamic rules, string name, string appPath, int protocol, string ports)
+    {
         dynamic rule = Activator.CreateInstance(Type.GetTypeFromProgID("HNetCfg.FWRule", true));
         rule.Name = name;
         rule.Grouping = FirewallGroup;
         rule.Description = "Allow paired SideLantern streaming over local and public networks.";
-        rule.ApplicationName = EnginePath;
+        rule.ApplicationName = appPath;
         rule.Protocol = protocol;
         rule.LocalPorts = ports;
         rule.RemoteAddresses = "*";
@@ -260,7 +273,8 @@ internal static class SetupSupport
         dynamic rules = Rules();
         bool hasTcpRule = VerifyRule(rules, TcpRule, isUpgrade);
         bool hasUdpRule = VerifyRule(rules, UdpRule, isUpgrade);
-        bool createdService = false, createdTcp = false, createdUdp = false, createdMarker = false;
+        bool hasTsnetRule = VerifyAppRule(rules, TsnetUdpRule, TsnetPath, isUpgrade);
+        bool createdService = false, createdTcp = false, createdUdp = false, createdTsnet = false, createdMarker = false;
         try
         {
             using (var marker = Registry.LocalMachine.CreateSubKey(SetupKey))
@@ -293,10 +307,16 @@ internal static class SetupSupport
                 AddRule(rules, UdpRule, 17, "47998-48000,48002");
                 createdUdp = true;
             }
+            if (!hasTsnetRule && File.Exists(TsnetPath))
+            {
+                AddAppRule(rules, TsnetUdpRule, TsnetPath, 17, TsnetUdpPorts);
+                createdTsnet = true;
+            }
         }
         catch (Exception cause)
         {
             bool rolledBack = true;
+            if (createdTsnet) rolledBack &= TryCleanup(() => rules.Remove(TsnetUdpRule));
             if (createdUdp) rolledBack &= TryCleanup(() => rules.Remove(UdpRule));
             if (createdTcp) rolledBack &= TryCleanup(() => rules.Remove(TcpRule));
             if (createdService) rolledBack &= TryCleanup(() => Sc("delete", ServiceName));
@@ -344,6 +364,7 @@ internal static class SetupSupport
         dynamic rules = Rules();
         bool hasTcpRule = VerifyRule(rules, TcpRule, true);
         bool hasUdpRule = VerifyRule(rules, UdpRule, true);
+        bool hasTsnetRule = VerifyAppRule(rules, TsnetUdpRule, TsnetPath, true);
         if (image != null)
         {
             using (var service = new ServiceController(ServiceName))
@@ -358,6 +379,7 @@ internal static class SetupSupport
         }
         if (hasTcpRule) rules.Remove(TcpRule);
         if (hasUdpRule) rules.Remove(UdpRule);
+        if (hasTsnetRule) rules.Remove(TsnetUdpRule);
         Registry.LocalMachine.DeleteSubKey(SetupKey, false);
     }
 
