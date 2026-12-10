@@ -905,6 +905,7 @@ function renderClientSettings(snapshot) {
   if (clientFields.fps) clientFields.fps.value = String(cs.fps);
   if (clientFields.bitrateMbps) clientFields.bitrateMbps.value = String(Math.round((cs.bitrateKbps || 20000) / 1000));
   if (clientFields.codec) clientFields.codec.value = cs.codec;
+  if (clientFields.hdr) clientFields.hdr.checked = cs.hdr === true;
   if (clientFields.displayMode) clientFields.displayMode.value = cs.displayMode;
   if (clientFields.captureSystemKeys) clientFields.captureSystemKeys.checked = cs.captureSystemKeys === true;
   if (clientFields.showStatsOverlay) clientFields.showStatsOverlay.checked = cs.showStatsOverlay === true;
@@ -1392,6 +1393,7 @@ async function saveClientStreamSettings({ resolutionOverride, requireValidCustom
     fps: Number(clientFields.fps?.value || 60),
     bitrateKbps: Math.round(bitrateMbps * 1000),
     codec: clientFields.codec?.value,
+    hdr: Boolean(clientFields.hdr?.checked),
     displayMode: clientFields.displayMode?.value,
     captureSystemKeys: Boolean(clientFields.captureSystemKeys?.checked),
     showStatsOverlay: Boolean(clientFields.showStatsOverlay?.checked),

@@ -31,6 +31,7 @@ function createPlayerController({
     message: '',
     error: null,
     stats: null,
+    hdr: false,
     captureSystemKeys: false,
     showStatsOverlay: false
   };
@@ -175,6 +176,7 @@ function createPlayerController({
         `[lifecycle] start host=${options.hostAddress}:${Number(options.httpPort || 47989)} ` +
         `${Number(options.width || 1920)}x${Number(options.height || 1080)}@${Number(options.fps || 60)}fps ` +
         `bitrate=${Number(options.bitrateKbps || 20000)}kbps codec=${options.codec || 'auto'} ` +
+        `hdr=${Boolean(options.hdr)} ` +
         `mouse=${options.mouseMode === 'absolute' ? 'absolute' : 'relative'} ` +
         `fullscreen=${Boolean(options.fullscreen)} captureKeys=${Boolean(options.captureSystemKeys)} ` +
         `statsOverlay=${Boolean(options.showStatsOverlay)}`
@@ -227,6 +229,7 @@ function createPlayerController({
         }
       });
 
+      const hdr = Boolean(options.hdr);
       const captureSystemKeys = Boolean(options.captureSystemKeys);
       const showStatsOverlay = Boolean(options.showStatsOverlay);
       update({
@@ -237,6 +240,7 @@ function createPlayerController({
         message: '',
         error: null,
         stats: null,
+        hdr,
         captureSystemKeys,
         showStatsOverlay
       });
@@ -255,6 +259,7 @@ function createPlayerController({
         fps: Number(options.fps || 60),
         bitrateKbps: Number(options.bitrateKbps || 20000),
         codec: options.codec || 'auto',
+        hdr,
         riKeyHex: options.riKeyHex,
         riKeyId: Number(options.riKeyId || 0),
         packetSize: Number(options.packetSize || 1024),

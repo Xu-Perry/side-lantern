@@ -1,6 +1,6 @@
 /**
  * @file player/src/input_map.cpp
- * @brief SDL2-to-Moonlight input translation tables and local hotkey detection.
+ * @brief SDL3-to-Moonlight input translation tables and local hotkey detection.
  */
 #include "input_map.h"
 
@@ -151,13 +151,14 @@ namespace sidelantern::player {
         return {0xAE, true};  // VK_VOLUME_DOWN
       case SDL_SCANCODE_VOLUMEUP:
         return {0xAF, true};  // VK_VOLUME_UP
-      case SDL_SCANCODE_AUDIONEXT:
+      case SDL_SCANCODE_MEDIA_NEXT_TRACK:
         return {0xB0, true};  // VK_MEDIA_NEXT_TRACK
-      case SDL_SCANCODE_AUDIOPREV:
+      case SDL_SCANCODE_MEDIA_PREVIOUS_TRACK:
         return {0xB1, true};  // VK_MEDIA_PREV_TRACK
-      case SDL_SCANCODE_AUDIOSTOP:
+      case SDL_SCANCODE_MEDIA_STOP:
         return {0xB2, true};  // VK_MEDIA_STOP
-      case SDL_SCANCODE_AUDIOPLAY:
+      case SDL_SCANCODE_MEDIA_PLAY:
+      case SDL_SCANCODE_MEDIA_PLAY_PAUSE:
         return {0xB3, true};  // VK_MEDIA_PLAY_PAUSE
 
       default:
@@ -167,16 +168,16 @@ namespace sidelantern::player {
 
   char sdl_keymod_to_li_modifiers(uint16_t sdl_mod, bool extended) {
     char modifiers = 0;
-    if ((sdl_mod & KMOD_SHIFT) != 0) {
+    if ((sdl_mod & SDL_KMOD_SHIFT) != 0) {
       modifiers |= MODIFIER_SHIFT;
     }
-    if ((sdl_mod & KMOD_CTRL) != 0) {
+    if ((sdl_mod & SDL_KMOD_CTRL) != 0) {
       modifiers |= MODIFIER_CTRL;
     }
-    if ((sdl_mod & KMOD_ALT) != 0) {
+    if ((sdl_mod & SDL_KMOD_ALT) != 0) {
       modifiers |= MODIFIER_ALT;
     }
-    if ((sdl_mod & KMOD_GUI) != 0) {
+    if ((sdl_mod & SDL_KMOD_GUI) != 0) {
       modifiers |= MODIFIER_META;
     }
     if (extended) {
@@ -194,21 +195,21 @@ namespace sidelantern::player {
   ) {
     uint16_t combined = static_cast<uint16_t>(event_mod | live_mod);
     if (ctrl_down) {
-      combined = static_cast<uint16_t>(combined | KMOD_LCTRL);
+      combined = static_cast<uint16_t>(combined | SDL_KMOD_LCTRL);
     }
     if (alt_down) {
-      combined = static_cast<uint16_t>(combined | KMOD_LALT);
+      combined = static_cast<uint16_t>(combined | SDL_KMOD_LALT);
     }
     if (shift_down) {
-      combined = static_cast<uint16_t>(combined | KMOD_LSHIFT);
+      combined = static_cast<uint16_t>(combined | SDL_KMOD_LSHIFT);
     }
     return combined;
   }
 
   LocalHotkey detect_local_hotkey(SDL_Scancode scancode, uint16_t sdl_mod) {
-    const bool has_ctrl = (sdl_mod & KMOD_CTRL) != 0;
-    const bool has_alt = (sdl_mod & KMOD_ALT) != 0;
-    const bool has_shift = (sdl_mod & KMOD_SHIFT) != 0;
+    const bool has_ctrl = (sdl_mod & SDL_KMOD_CTRL) != 0;
+    const bool has_alt = (sdl_mod & SDL_KMOD_ALT) != 0;
+    const bool has_shift = (sdl_mod & SDL_KMOD_SHIFT) != 0;
     if (!has_ctrl || !has_alt || !has_shift) {
       return LocalHotkey::None;
     }
@@ -243,49 +244,49 @@ namespace sidelantern::player {
     }
   }
 
-  int sdl_controller_button_to_li_flag(SDL_GameControllerButton button) {
+  int sdl_controller_button_to_li_flag(SDL_GamepadButton button) {
     switch (button) {
-      case SDL_CONTROLLER_BUTTON_A:
+      case SDL_GAMEPAD_BUTTON_SOUTH:
         return A_FLAG;
-      case SDL_CONTROLLER_BUTTON_B:
+      case SDL_GAMEPAD_BUTTON_EAST:
         return B_FLAG;
-      case SDL_CONTROLLER_BUTTON_X:
+      case SDL_GAMEPAD_BUTTON_WEST:
         return X_FLAG;
-      case SDL_CONTROLLER_BUTTON_Y:
+      case SDL_GAMEPAD_BUTTON_NORTH:
         return Y_FLAG;
-      case SDL_CONTROLLER_BUTTON_BACK:
+      case SDL_GAMEPAD_BUTTON_BACK:
         return BACK_FLAG;
-      case SDL_CONTROLLER_BUTTON_GUIDE:
+      case SDL_GAMEPAD_BUTTON_GUIDE:
         return SPECIAL_FLAG;
-      case SDL_CONTROLLER_BUTTON_START:
+      case SDL_GAMEPAD_BUTTON_START:
         return PLAY_FLAG;
-      case SDL_CONTROLLER_BUTTON_LEFTSTICK:
+      case SDL_GAMEPAD_BUTTON_LEFT_STICK:
         return LS_CLK_FLAG;
-      case SDL_CONTROLLER_BUTTON_RIGHTSTICK:
+      case SDL_GAMEPAD_BUTTON_RIGHT_STICK:
         return RS_CLK_FLAG;
-      case SDL_CONTROLLER_BUTTON_LEFTSHOULDER:
+      case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER:
         return LB_FLAG;
-      case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER:
+      case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER:
         return RB_FLAG;
-      case SDL_CONTROLLER_BUTTON_DPAD_UP:
+      case SDL_GAMEPAD_BUTTON_DPAD_UP:
         return UP_FLAG;
-      case SDL_CONTROLLER_BUTTON_DPAD_DOWN:
+      case SDL_GAMEPAD_BUTTON_DPAD_DOWN:
         return DOWN_FLAG;
-      case SDL_CONTROLLER_BUTTON_DPAD_LEFT:
+      case SDL_GAMEPAD_BUTTON_DPAD_LEFT:
         return LEFT_FLAG;
-      case SDL_CONTROLLER_BUTTON_DPAD_RIGHT:
+      case SDL_GAMEPAD_BUTTON_DPAD_RIGHT:
         return RIGHT_FLAG;
-      case SDL_CONTROLLER_BUTTON_MISC1:
+      case SDL_GAMEPAD_BUTTON_MISC1:
         return MISC_FLAG;
-      case SDL_CONTROLLER_BUTTON_PADDLE1:
+      case SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1:
         return PADDLE1_FLAG;
-      case SDL_CONTROLLER_BUTTON_PADDLE2:
+      case SDL_GAMEPAD_BUTTON_LEFT_PADDLE1:
         return PADDLE2_FLAG;
-      case SDL_CONTROLLER_BUTTON_PADDLE3:
+      case SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2:
         return PADDLE3_FLAG;
-      case SDL_CONTROLLER_BUTTON_PADDLE4:
+      case SDL_GAMEPAD_BUTTON_LEFT_PADDLE2:
         return PADDLE4_FLAG;
-      case SDL_CONTROLLER_BUTTON_TOUCHPAD:
+      case SDL_GAMEPAD_BUTTON_TOUCHPAD:
         return TOUCHPAD_FLAG;
       default:
         return 0;

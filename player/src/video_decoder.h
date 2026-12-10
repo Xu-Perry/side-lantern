@@ -25,8 +25,9 @@ namespace sidelantern::player {
    */
   enum class FramePixelFormat {
     None,  ///< No valid frame data.
-    NV12,  ///< Semi-planar 4:2:0 (Y plane + interleaved UV plane).
-    YUV420P,  ///< Planar 4:2:0 (separate Y, U, and V planes).
+    NV12,  ///< 8-bit semi-planar 4:2:0 (Y plane + interleaved UV plane).
+    YUV420P,  ///< 8-bit planar 4:2:0 (separate Y, U, and V planes).
+    P010,  ///< 10-bit semi-planar 4:2:0 (16-bit Y plane + interleaved 16-bit UV plane).
   };
 
   /**
@@ -37,9 +38,9 @@ namespace sidelantern::player {
     int width = 0;  ///< Frame width in pixels.
     int height = 0;  ///< Frame height in pixels.
     int y_pitch = 0;  ///< Byte stride of Y plane.
-    int uv_pitch = 0;  ///< Byte stride of UV plane (NV12) or U/V planes (YUV420P).
+    int uv_pitch = 0;  ///< Byte stride of UV plane (NV12/P010) or U/V planes (YUV420P).
     std::vector<uint8_t> y_plane;  ///< Y plane samples.
-    std::vector<uint8_t> u_or_uv_plane;  ///< Interleaved UV plane (NV12) or U plane (YUV420P).
+    std::vector<uint8_t> u_or_uv_plane;  ///< Interleaved UV plane (NV12/P010) or U plane (YUV420P).
     std::vector<uint8_t> v_plane;  ///< V plane samples (YUV420P only).
     uint64_t frame_index = 0;  ///< Monotonically increasing decoded frame sequence number.
   };
@@ -47,8 +48,9 @@ namespace sidelantern::player {
   /**
    * @brief FFmpeg-backed decoder consuming Annex B decode units from `moonlight-common-c`.
    *
-   * Attempts VideoToolbox on macOS and D3D11VA on Windows, transferring hardware surfaces to NV12,
-   * and falls back automatically to software decoding if hardware initialization or decoding fails.
+   * Attempts VideoToolbox on macOS and D3D11VA on Windows, transferring hardware surfaces to
+   * NV12 (8-bit) or P010 (10-bit HDR10), and falls back automatically to software decoding if
+   * hardware initialization or decoding fails.
    */
   class VideoDecoder {
   public:
@@ -140,6 +142,13 @@ namespace sidelantern::player {
      */
     bool using_hardware() const;
 
+    /**
+     * @brief Report whether the active video stream is 10-bit (P010 / Main10).
+     *
+     * @return `true` if decoding a 10-bit stream, `false` for 8-bit SDR streams.
+     */
+    bool is_10bit() const;
+
   private:
     /**
      * @brief FFmpeg `get_format` callback negotiating the active hardware pixel format.
@@ -184,6 +193,7 @@ namespace sidelantern::player {
     SwsContext *sws_ctx_ = nullptr;  ///< Cached color/pixel-format conversion context.
     std::vector<uint8_t> packet_buffer_;  ///< Contiguous Annex B assembly buffer.
     std::atomic<bool> hw_active_ {false};  ///< `true` when hardware decode is active.
+    std::atomic<bool> is_10bit_ {false};  ///< `true` when decoding a 10-bit (P010 / Main10) stream.
     bool has_decoded_hw_frame_ = false;  ///< Tracks whether HW decode has produced at least one frame.
 
     std::mutex frame_mutex_;  ///< Protects `latest_frame_` handoff to the main thread.

@@ -1,6 +1,6 @@
 /**
  * @file player/src/player_app.cpp
- * @brief Main-thread SDL2 presentation/input loop and moonlight-common-c session lifecycle.
+ * @brief Main-thread SDL3 presentation/input loop and moonlight-common-c session lifecycle.
  */
 #include "player_app.h"
 
@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
+#include <optional>
 
 namespace sidelantern::player {
 
@@ -211,7 +212,7 @@ namespace sidelantern::player {
 
     std::fprintf(
       stderr,
-      "[player] session start host=%s:%d %dx%d@%dfps bitrate=%dkbps codec=%s mouseMode=%s fullscreen=%s captureSystemKeys=%s showStatsOverlay=%s\n",
+      "[player] session start host=%s:%d %dx%d@%dfps bitrate=%dkbps codec=%s hdr=%s mouseMode=%s fullscreen=%s captureSystemKeys=%s showStatsOverlay=%s\n",
       active_start_.host_address.c_str(),
       active_start_.http_port,
       active_start_.width,
@@ -219,6 +220,7 @@ namespace sidelantern::player {
       active_start_.fps,
       active_start_.bitrate_kbps,
       active_start_.codec.c_str(),
+      active_start_.hdr ? "true" : "false",
       active_start_.mouse_mode.c_str(),
       active_start_.fullscreen ? "true" : "false",
       active_start_.capture_system_keys ? "true" : "false",
@@ -251,13 +253,13 @@ namespace sidelantern::player {
 
       SDL_Event ev {};
       bool force_redraw = false;
-      if (SDL_WaitEventTimeout(&ev, 8) == 1) {
+      if (SDL_WaitEventTimeout(&ev, 8)) {
         do {
-          if (ev.type == SDL_WINDOWEVENT && (ev.window.event == SDL_WINDOWEVENT_EXPOSED || ev.window.event == SDL_WINDOWEVENT_SIZE_CHANGED || ev.window.event == SDL_WINDOWEVENT_RESIZED)) {
+          if (ev.type == SDL_EVENT_WINDOW_EXPOSED || ev.type == SDL_EVENT_WINDOW_RESIZED || ev.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED || ev.type == SDL_EVENT_WINDOW_METAL_VIEW_RESIZED || ev.type == SDL_EVENT_WINDOW_HDR_STATE_CHANGED) {
             force_redraw = true;
           }
           handle_sdl_event(ev);
-        } while (running_ && SDL_PollEvent(&ev) == 1);
+        } while (running_ && SDL_PollEvent(&ev));
       }
 
       if (!running_) {
@@ -293,21 +295,17 @@ namespace sidelantern::player {
   }
 
   bool PlayerApp::init_sdl_session(const StartCommand &cmd, std::string &error_out) {
-    SDL_SetMainReady();
-    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
-    SDL_SetHint(SDL_HINT_GRAB_KEYBOARD, "1");
 #if defined(__APPLE__)
     SDL_SetHint(SDL_HINT_MAC_CTRL_CLICK_EMULATE_RIGHT_CLICK, "0");
 #endif
 
-    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER | SDL_INIT_EVENTS) != 0) {
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) {
       error_out = std::string("SDL_Init failed: ") + SDL_GetError();
       return false;
     }
     sdl_initialized_ = true;
 
-    const uint32_t wake_id = SDL_RegisterEvents(1);
-    sdl_wake_event_ = (wake_id != static_cast<uint32_t>(-1)) ? wake_id : 0;
+    sdl_wake_event_ = SDL_RegisterEvents(1);
     {
       std::lock_guard<std::mutex> lock(shared_->sdl_mutex);
       shared_->sdl_wake_event = sdl_wake_event_;
@@ -317,7 +315,8 @@ namespace sidelantern::player {
     int win_w = cmd.width;
     int win_h = cmd.height;
     SDL_Rect usable {};
-    if (SDL_GetDisplayUsableBounds(0, &usable) == 0 && usable.w > 0 && usable.h > 0) {
+    const SDL_DisplayID primary_display = SDL_GetPrimaryDisplay();
+    if (primary_display != 0 && SDL_GetDisplayUsableBounds(primary_display, &usable) && usable.w > 0 && usable.h > 0) {
       const double scale_w = static_cast<double>(usable.w * 9 / 10) / static_cast<double>(win_w);
       const double scale_h = static_cast<double>(usable.h * 9 / 10) / static_cast<double>(win_h);
       const double scale = std::min({1.0, scale_w, scale_h});
@@ -327,21 +326,14 @@ namespace sidelantern::player {
       }
     }
 
-    uint32_t flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI | SDL_WINDOW_SHOWN;
+    SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
     if (cmd.fullscreen) {
-      flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
+      flags |= SDL_WINDOW_FULLSCREEN;
     }
 
     const std::string base_title = cmd.title.empty() ? "SideLantern" : cmd.title;
     const std::string window_title = base_title + " [Ctrl+Alt+Shift+Z: Mouse | Q: Quit | S: HUD]";
-    window_ = SDL_CreateWindow(
-      window_title.c_str(),
-      SDL_WINDOWPOS_CENTERED,
-      SDL_WINDOWPOS_CENTERED,
-      win_w,
-      win_h,
-      flags
-    );
+    window_ = SDL_CreateWindow(window_title.c_str(), win_w, win_h, flags);
     if (window_ == nullptr) {
       error_out = std::string("SDL_CreateWindow failed: ") + SDL_GetError();
       shutdown_sdl_session();
@@ -350,17 +342,70 @@ namespace sidelantern::player {
 
     // Disable SDL text-input/IME composition so Windows Chinese IME never intercepts
     // Ctrl+Shift or Ctrl+Alt+Shift+Q/Z/F/S hotkeys or swallows game keystrokes.
-    SDL_StopTextInput();
+    SDL_StopTextInput(window_);
 
-    renderer_ = SDL_CreateRenderer(window_, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
-    if (renderer_ == nullptr) {
-      renderer_ = SDL_CreateRenderer(window_, -1, SDL_RENDERER_SOFTWARE);
+    const auto create_renderer = [&](std::optional<SDL_Colorspace> output_colorspace) -> SDL_Renderer * {
+      const SDL_PropertiesID props = SDL_CreateProperties();
+      if (props == 0) {
+        return nullptr;
+      }
+      SDL_SetPointerProperty(props, SDL_PROP_RENDERER_CREATE_WINDOW_POINTER, window_);
+      SDL_SetNumberProperty(props, SDL_PROP_RENDERER_CREATE_PRESENT_VSYNC_NUMBER, 1);
+      if (output_colorspace.has_value()) {
+        SDL_SetNumberProperty(
+          props,
+          SDL_PROP_RENDERER_CREATE_OUTPUT_COLORSPACE_NUMBER,
+          static_cast<Sint64>(*output_colorspace)
+        );
+      }
+      SDL_Renderer *ren = SDL_CreateRendererWithProperties(props);
+      SDL_DestroyProperties(props);
+      return ren;
+    };
+
+    const char *renderer_colorspace_label = "sdr";
+    if (cmd.hdr) {
+      renderer_ = create_renderer(SDL_COLORSPACE_HDR10);
+      if (renderer_ != nullptr) {
+        renderer_colorspace_label = "hdr10";
+      } else {
+        std::fprintf(
+          stderr,
+          "[player] HDR10 swapchain unavailable (%s); trying extended linear HDR (EDR/scRGB)\n",
+          SDL_GetError()
+        );
+        std::fflush(stderr);
+        renderer_ = create_renderer(SDL_COLORSPACE_SRGB_LINEAR);
+        if (renderer_ != nullptr) {
+          renderer_colorspace_label = "srgb-linear-hdr";
+        } else {
+          std::fprintf(
+            stderr,
+            "[player] extended linear HDR renderer unavailable (%s); falling back to SDR\n",
+            SDL_GetError()
+          );
+          std::fflush(stderr);
+        }
+      }
     }
     if (renderer_ == nullptr) {
-      error_out = std::string("SDL_CreateRenderer failed: ") + SDL_GetError();
+      renderer_ = create_renderer(std::nullopt);
+      renderer_colorspace_label = "sdr";
+    }
+    if (renderer_ == nullptr) {
+      error_out = std::string("SDL_CreateRendererWithProperties failed: ") + SDL_GetError();
       shutdown_sdl_session();
       return false;
     }
+
+    const char *renderer_name = SDL_GetRendererName(renderer_);
+    std::fprintf(
+      stderr,
+      "[player] SDL3 renderer=%s colorspace=%s\n",
+      renderer_name != nullptr ? renderer_name : "unknown",
+      renderer_colorspace_label
+    );
+    std::fflush(stderr);
 
     SDL_SetRenderDrawColor(renderer_, 0, 0, 0, 255);
     SDL_RenderClear(renderer_);
@@ -371,8 +416,12 @@ namespace sidelantern::player {
     absolute_mouse_mode_ = (cmd.mouse_mode == "absolute");
     fullscreen_ = cmd.fullscreen;
     mouse_captured_ = false;
+    rel_mouse_x_acc_ = 0.0f;
+    rel_mouse_y_acc_ = 0.0f;
     initial_grab_applied_ = false;
     initial_gamepads_announced_ = false;
+    hdr_active_.store(false, std::memory_order_release);
+    texture_hdr_ = false;
     last_stats_ = PlayerStats {};
     last_stats_.width = cmd.width;
     last_stats_.height = cmd.height;
@@ -381,11 +430,12 @@ namespace sidelantern::player {
     pressed_keys_.clear();
     apply_input_grab();
 
-    const int num_joysticks = SDL_NumJoysticks();
-    for (int i = 0; i < num_joysticks; ++i) {
-      if (SDL_IsGameController(i) == SDL_TRUE) {
-        add_gamepad(i);
+    int gamepad_count = 0;
+    if (SDL_JoystickID *gamepad_ids = SDL_GetGamepads(&gamepad_count); gamepad_ids != nullptr) {
+      for (int i = 0; i < gamepad_count; ++i) {
+        add_gamepad(gamepad_ids[i]);
       }
+      SDL_free(gamepad_ids);
     }
 
     auto shared_copy = shared_;
@@ -409,15 +459,15 @@ namespace sidelantern::player {
       std::lock_guard<std::mutex> lock(gamepads_mutex_);
       for (auto &slot : gamepads_) {
         if (slot.controller != nullptr) {
-          SDL_GameControllerClose(slot.controller);
+          SDL_CloseGamepad(slot.controller);
           slot = GamepadSlot {};
         }
       }
     }
 
     if (window_ != nullptr) {
-      SDL_SetRelativeMouseMode(SDL_FALSE);
-      SDL_SetWindowKeyboardGrab(window_, SDL_FALSE);
+      SDL_SetWindowRelativeMouseMode(window_, false);
+      SDL_SetWindowKeyboardGrab(window_, false);
     }
     if (texture_ != nullptr) {
       SDL_DestroyTexture(texture_);
@@ -425,6 +475,7 @@ namespace sidelantern::player {
       texture_width_ = 0;
       texture_height_ = 0;
       texture_format_ = FramePixelFormat::None;
+      texture_hdr_ = false;
     }
     if (renderer_ != nullptr) {
       SDL_DestroyRenderer(renderer_);
@@ -458,6 +509,7 @@ namespace sidelantern::player {
       cl_callbacks.connectionStarted = &PlayerApp::cb_connection_started;
       cl_callbacks.connectionTerminated = &PlayerApp::cb_connection_terminated;
       cl_callbacks.logMessage = &PlayerApp::cb_log_message;
+      cl_callbacks.setHdrMode = &PlayerApp::cb_set_hdr_mode;
       cl_callbacks.rumble = &PlayerApp::cb_rumble;
       cl_callbacks.rumbleTriggers = &PlayerApp::cb_rumble_triggers;
 
@@ -575,8 +627,12 @@ namespace sidelantern::player {
     }
     // Only grab OS system shortcuts (Alt+Tab, Win, Alt+F4) when captureSystemKeys is explicitly enabled;
     // relative mouse capture must never trap Windows users who left captureSystemKeys disabled.
-    SDL_SetWindowKeyboardGrab(window_, capture_system_keys_ ? SDL_TRUE : SDL_FALSE);
-    SDL_SetRelativeMouseMode(mouse_captured_ ? SDL_TRUE : SDL_FALSE);
+    SDL_SetWindowKeyboardGrab(window_, capture_system_keys_);
+    SDL_SetWindowRelativeMouseMode(window_, mouse_captured_);
+    if (!mouse_captured_) {
+      rel_mouse_x_acc_ = 0.0f;
+      rel_mouse_y_acc_ = 0.0f;
+    }
   }
 
   void PlayerApp::toggle_fullscreen() {
@@ -584,7 +640,7 @@ namespace sidelantern::player {
       return;
     }
     fullscreen_ = !fullscreen_;
-    SDL_SetWindowFullscreen(window_, fullscreen_ ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
+    SDL_SetWindowFullscreen(window_, fullscreen_);
   }
 
   void PlayerApp::release_pressed_keys() {
@@ -647,43 +703,40 @@ namespace sidelantern::player {
     }
 
     switch (ev.type) {
-      case SDL_QUIT:
+      case SDL_EVENT_QUIT:
+      case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
         running_ = false;
         return;
 
-      case SDL_WINDOWEVENT:
-        if (ev.window.event == SDL_WINDOWEVENT_CLOSE) {
-          running_ = false;
-        } else if (ev.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
-          release_pressed_keys();
-          if (mouse_captured_) {
-            mouse_captured_ = false;
-            apply_input_grab();
-          }
+      case SDL_EVENT_WINDOW_FOCUS_LOST:
+        release_pressed_keys();
+        if (mouse_captured_) {
+          mouse_captured_ = false;
+          apply_input_grab();
         }
         return;
 
-      case SDL_KEYDOWN:
-      case SDL_KEYUP:
+      case SDL_EVENT_KEY_DOWN:
+      case SDL_EVENT_KEY_UP:
         {
-          const bool is_down = (ev.type == SDL_KEYDOWN);
-          if (is_down && ev.key.repeat != 0) {
+          const bool is_down = (ev.type == SDL_EVENT_KEY_DOWN);
+          if (is_down && ev.key.repeat) {
             return;
           }
           if (is_down) {
             int num_keys = 0;
-            const uint8_t *kb = SDL_GetKeyboardState(&num_keys);
+            const bool *kb = SDL_GetKeyboardState(&num_keys);
             const auto scancode_down = [&](SDL_Scancode sc) -> bool {
-              return kb != nullptr && static_cast<int>(sc) < num_keys && kb[sc] != 0;
+              return kb != nullptr && static_cast<int>(sc) < num_keys && kb[sc];
             };
             const uint16_t effective_mod = combine_physical_modifier_mask(
-              ev.key.keysym.mod,
+              static_cast<uint16_t>(ev.key.mod),
               static_cast<uint16_t>(SDL_GetModState()),
               scancode_down(SDL_SCANCODE_LCTRL) || scancode_down(SDL_SCANCODE_RCTRL),
               scancode_down(SDL_SCANCODE_LALT) || scancode_down(SDL_SCANCODE_RALT),
               scancode_down(SDL_SCANCODE_LSHIFT) || scancode_down(SDL_SCANCODE_RSHIFT)
             );
-            const LocalHotkey hotkey = detect_local_hotkey(ev.key.keysym.scancode, effective_mod);
+            const LocalHotkey hotkey = detect_local_hotkey(ev.key.scancode, effective_mod);
             if (hotkey == LocalHotkey::Quit) {
               release_pressed_keys();
               running_ = false;
@@ -710,35 +763,41 @@ namespace sidelantern::player {
 
           if (!streaming_.load(std::memory_order_acquire)) {
             if (!is_down) {
-              pressed_keys_.erase(static_cast<int>(ev.key.keysym.scancode));
+              pressed_keys_.erase(static_cast<int>(ev.key.scancode));
             }
             return;
           }
 
-          const KeyMapping mapping = sdl_scancode_to_vk(ev.key.keysym.scancode);
+          const KeyMapping mapping = sdl_scancode_to_vk(ev.key.scancode);
           if (mapping.vk == 0) {
             return;
           }
-          const int scancode_key = static_cast<int>(ev.key.keysym.scancode);
+          const int scancode_key = static_cast<int>(ev.key.scancode);
           if (is_down) {
             pressed_keys_[scancode_key] = mapping;
           } else if (pressed_keys_.erase(scancode_key) == 0) {
             return;
           }
-          const char modifiers = sdl_keymod_to_li_modifiers(ev.key.keysym.mod, mapping.extended);
+          const char modifiers = sdl_keymod_to_li_modifiers(static_cast<uint16_t>(ev.key.mod), mapping.extended);
           const char action = is_down ? KEY_ACTION_DOWN : KEY_ACTION_UP;
           LiSendKeyboardEvent2(static_cast<short>(0x8000 | mapping.vk), action, modifiers, 0);
           return;
         }
 
-      case SDL_MOUSEMOTION:
+      case SDL_EVENT_MOUSE_MOTION:
         {
           if (!streaming_.load(std::memory_order_acquire)) {
             return;
           }
           if (mouse_captured_) {
-            if (ev.motion.xrel != 0 || ev.motion.yrel != 0) {
-              LiSendMouseMoveEvent(clamp_short(ev.motion.xrel), clamp_short(ev.motion.yrel));
+            rel_mouse_x_acc_ += ev.motion.xrel;
+            rel_mouse_y_acc_ += ev.motion.yrel;
+            const int dx = static_cast<int>(std::trunc(rel_mouse_x_acc_));
+            const int dy = static_cast<int>(std::trunc(rel_mouse_y_acc_));
+            rel_mouse_x_acc_ -= static_cast<float>(dx);
+            rel_mouse_y_acc_ -= static_cast<float>(dy);
+            if (dx != 0 || dy != 0) {
+              LiSendMouseMoveEvent(clamp_short(dx), clamp_short(dy));
             }
           } else if (window_ != nullptr) {
             int win_w = 0;
@@ -748,8 +807,10 @@ namespace sidelantern::player {
             const int vid_h = video_decoder_.active_height() > 0 ? video_decoder_.active_height() : active_start_.height;
             const SDL_Rect dst = compute_video_dst_rect(win_w, win_h, vid_w, vid_h);
             if (dst.w > 0 && dst.h > 0) {
-              const int rel_x = std::clamp(ev.motion.x - dst.x, 0, dst.w);
-              const int rel_y = std::clamp(ev.motion.y - dst.y, 0, dst.h);
+              const int mx = static_cast<int>(std::lround(ev.motion.x));
+              const int my = static_cast<int>(std::lround(ev.motion.y));
+              const int rel_x = std::clamp(mx - dst.x, 0, dst.w);
+              const int rel_y = std::clamp(my - dst.y, 0, dst.h);
               LiSendMousePositionEvent(
                 clamp_short(rel_x),
                 clamp_short(rel_y),
@@ -761,32 +822,32 @@ namespace sidelantern::player {
           return;
         }
 
-      case SDL_MOUSEBUTTONDOWN:
-      case SDL_MOUSEBUTTONUP:
+      case SDL_EVENT_MOUSE_BUTTON_DOWN:
+      case SDL_EVENT_MOUSE_BUTTON_UP:
         {
           if (!streaming_.load(std::memory_order_acquire)) {
             return;
           }
-          if (ev.type == SDL_MOUSEBUTTONDOWN && !mouse_captured_ && !absolute_mouse_mode_) {
+          if (ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN && !mouse_captured_ && !absolute_mouse_mode_) {
             mouse_captured_ = true;
             apply_input_grab();
           }
           const int li_button = sdl_mouse_button_to_li(ev.button.button);
           if (li_button != 0) {
-            const char action = (ev.type == SDL_MOUSEBUTTONDOWN) ? BUTTON_ACTION_PRESS : BUTTON_ACTION_RELEASE;
+            const char action = (ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN) ? BUTTON_ACTION_PRESS : BUTTON_ACTION_RELEASE;
             LiSendMouseButtonEvent(action, li_button);
           }
           return;
         }
 
-      case SDL_MOUSEWHEEL:
+      case SDL_EVENT_MOUSE_WHEEL:
         {
           if (!streaming_.load(std::memory_order_acquire)) {
             return;
           }
           const float direction = (ev.wheel.direction == SDL_MOUSEWHEEL_FLIPPED) ? -1.0f : 1.0f;
-          const int v_delta = static_cast<int>(std::lround(ev.wheel.preciseY * 120.0f * direction));
-          const int h_delta = static_cast<int>(std::lround(ev.wheel.preciseX * 120.0f * direction));
+          const int v_delta = static_cast<int>(std::lround(ev.wheel.y * 120.0f * direction));
+          const int h_delta = static_cast<int>(std::lround(ev.wheel.x * 120.0f * direction));
           if (v_delta != 0) {
             LiSendHighResScrollEvent(clamp_short(v_delta));
           }
@@ -796,26 +857,26 @@ namespace sidelantern::player {
           return;
         }
 
-      case SDL_CONTROLLERDEVICEADDED:
-        add_gamepad(ev.cdevice.which);
+      case SDL_EVENT_GAMEPAD_ADDED:
+        add_gamepad(ev.gdevice.which);
         return;
 
-      case SDL_CONTROLLERDEVICEREMOVED:
-        remove_gamepad(ev.cdevice.which);
+      case SDL_EVENT_GAMEPAD_REMOVED:
+        remove_gamepad(ev.gdevice.which);
         return;
 
-      case SDL_CONTROLLERBUTTONDOWN:
-      case SDL_CONTROLLERBUTTONUP:
+      case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+      case SDL_EVENT_GAMEPAD_BUTTON_UP:
         {
-          const int slot = find_gamepad_slot(ev.cbutton.which);
+          const int slot = find_gamepad_slot(ev.gbutton.which);
           if (slot < 0) {
             return;
           }
-          const int flag = sdl_controller_button_to_li_flag(static_cast<SDL_GameControllerButton>(ev.cbutton.button));
+          const int flag = sdl_controller_button_to_li_flag(static_cast<SDL_GamepadButton>(ev.gbutton.button));
           if (flag == 0) {
             return;
           }
-          if (ev.type == SDL_CONTROLLERBUTTONDOWN) {
+          if (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
             gamepads_[slot].buttons |= flag;
           } else {
             gamepads_[slot].buttons &= ~flag;
@@ -824,31 +885,31 @@ namespace sidelantern::player {
           return;
         }
 
-      case SDL_CONTROLLERAXISMOTION:
+      case SDL_EVENT_GAMEPAD_AXIS_MOTION:
         {
-          const int slot = find_gamepad_slot(ev.caxis.which);
+          const int slot = find_gamepad_slot(ev.gaxis.which);
           if (slot < 0) {
             return;
           }
           auto &gp = gamepads_[slot];
-          switch (ev.caxis.axis) {
-            case SDL_CONTROLLER_AXIS_LEFTX:
-              gp.lx = ev.caxis.value;
+          switch (ev.gaxis.axis) {
+            case SDL_GAMEPAD_AXIS_LEFTX:
+              gp.lx = ev.gaxis.value;
               break;
-            case SDL_CONTROLLER_AXIS_LEFTY:
-              gp.ly = invert_stick_y(ev.caxis.value);
+            case SDL_GAMEPAD_AXIS_LEFTY:
+              gp.ly = invert_stick_y(ev.gaxis.value);
               break;
-            case SDL_CONTROLLER_AXIS_RIGHTX:
-              gp.rx = ev.caxis.value;
+            case SDL_GAMEPAD_AXIS_RIGHTX:
+              gp.rx = ev.gaxis.value;
               break;
-            case SDL_CONTROLLER_AXIS_RIGHTY:
-              gp.ry = invert_stick_y(ev.caxis.value);
+            case SDL_GAMEPAD_AXIS_RIGHTY:
+              gp.ry = invert_stick_y(ev.gaxis.value);
               break;
-            case SDL_CONTROLLER_AXIS_TRIGGERLEFT:
-              gp.left_trigger = sdl_trigger_to_byte(ev.caxis.value);
+            case SDL_GAMEPAD_AXIS_LEFT_TRIGGER:
+              gp.left_trigger = sdl_trigger_to_byte(ev.gaxis.value);
               break;
-            case SDL_CONTROLLER_AXIS_TRIGGERRIGHT:
-              gp.right_trigger = sdl_trigger_to_byte(ev.caxis.value);
+            case SDL_GAMEPAD_AXIS_RIGHT_TRIGGER:
+              gp.right_trigger = sdl_trigger_to_byte(ev.gaxis.value);
               break;
             default:
               return;
@@ -867,32 +928,62 @@ namespace sidelantern::player {
       return;
     }
 
+    const bool current_hdr = hdr_active_.load(std::memory_order_acquire);
     const bool got_frame = video_decoder_.consume_latest_frame(render_frame_);
-    if (!got_frame && !force_redraw) {
+    const bool hdr_changed = (texture_ != nullptr && texture_hdr_ != current_hdr);
+    if (!got_frame && !force_redraw && !hdr_changed) {
       return;
     }
 
-    if (got_frame && render_frame_.width > 0 && render_frame_.height > 0 && render_frame_.format != FramePixelFormat::None) {
-      if (texture_ == nullptr || texture_width_ != render_frame_.width || texture_height_ != render_frame_.height || texture_format_ != render_frame_.format) {
+    if ((got_frame || hdr_changed) && render_frame_.width > 0 && render_frame_.height > 0 && render_frame_.format != FramePixelFormat::None) {
+      if (texture_ == nullptr || texture_width_ != render_frame_.width || texture_height_ != render_frame_.height || texture_format_ != render_frame_.format || texture_hdr_ != current_hdr) {
         if (texture_ != nullptr) {
           SDL_DestroyTexture(texture_);
           texture_ = nullptr;
         }
-        const uint32_t sdl_fmt = (render_frame_.format == FramePixelFormat::NV12) ? SDL_PIXELFORMAT_NV12 : SDL_PIXELFORMAT_IYUV;
-        texture_ = SDL_CreateTexture(
-          renderer_,
-          sdl_fmt,
-          SDL_TEXTUREACCESS_STREAMING,
-          render_frame_.width,
-          render_frame_.height
-        );
-        texture_width_ = render_frame_.width;
-        texture_height_ = render_frame_.height;
-        texture_format_ = render_frame_.format;
+        SDL_PixelFormat sdl_fmt = SDL_PIXELFORMAT_IYUV;
+        if (render_frame_.format == FramePixelFormat::P010) {
+          sdl_fmt = SDL_PIXELFORMAT_P010;
+        } else if (render_frame_.format == FramePixelFormat::NV12) {
+          sdl_fmt = SDL_PIXELFORMAT_NV12;
+        }
+        const SDL_Colorspace tex_colorspace = current_hdr ? SDL_COLORSPACE_BT2020_LIMITED : SDL_COLORSPACE_BT709_LIMITED;
+        const SDL_PropertiesID tex_props = SDL_CreateProperties();
+        if (tex_props != 0) {
+          SDL_SetNumberProperty(tex_props, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER, static_cast<Sint64>(sdl_fmt));
+          SDL_SetNumberProperty(tex_props, SDL_PROP_TEXTURE_CREATE_ACCESS_NUMBER, SDL_TEXTUREACCESS_STREAMING);
+          SDL_SetNumberProperty(tex_props, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, render_frame_.width);
+          SDL_SetNumberProperty(tex_props, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, render_frame_.height);
+          SDL_SetNumberProperty(tex_props, SDL_PROP_TEXTURE_CREATE_COLORSPACE_NUMBER, static_cast<Sint64>(tex_colorspace));
+          texture_ = SDL_CreateTextureWithProperties(renderer_, tex_props);
+          SDL_DestroyProperties(tex_props);
+        }
+        if (texture_ != nullptr) {
+          SDL_SetTextureScaleMode(texture_, SDL_SCALEMODE_LINEAR);
+          texture_width_ = render_frame_.width;
+          texture_height_ = render_frame_.height;
+          texture_format_ = render_frame_.format;
+          texture_hdr_ = current_hdr;
+        } else {
+          std::fprintf(
+            stderr,
+            "[player] SDL_CreateTextureWithProperties failed (%dx%d fmt=%d hdr=%s): %s\n",
+            render_frame_.width,
+            render_frame_.height,
+            static_cast<int>(render_frame_.format),
+            current_hdr ? "true" : "false",
+            SDL_GetError()
+          );
+          std::fflush(stderr);
+          texture_width_ = 0;
+          texture_height_ = 0;
+          texture_format_ = FramePixelFormat::None;
+          texture_hdr_ = false;
+        }
       }
 
       if (texture_ != nullptr) {
-        if (render_frame_.format == FramePixelFormat::NV12) {
+        if (render_frame_.format == FramePixelFormat::P010 || render_frame_.format == FramePixelFormat::NV12) {
           SDL_UpdateNVTexture(
             texture_,
             nullptr,
@@ -918,12 +1009,18 @@ namespace sidelantern::player {
 
     int out_w = 0;
     int out_h = 0;
-    SDL_GetRendererOutputSize(renderer_, &out_w, &out_h);
+    SDL_GetCurrentRenderOutputSize(renderer_, &out_w, &out_h);
     SDL_SetRenderDrawColor(renderer_, 0, 0, 0, 255);
     SDL_RenderClear(renderer_);
     if (texture_ != nullptr && texture_width_ > 0 && texture_height_ > 0) {
       const SDL_Rect dst = compute_video_dst_rect(out_w, out_h, texture_width_, texture_height_);
-      SDL_RenderCopy(renderer_, texture_, nullptr, &dst);
+      const SDL_FRect dst_f {
+        static_cast<float>(dst.x),
+        static_cast<float>(dst.y),
+        static_cast<float>(dst.w),
+        static_cast<float>(dst.h),
+      };
+      SDL_RenderTexture(renderer_, texture_, nullptr, &dst_f);
     }
     if (show_stats_overlay_) {
       OverlayMetrics metrics;
@@ -935,6 +1032,8 @@ namespace sidelantern::player {
       metrics.bitrate_mbps = measured_bitrate_mbps_;
       metrics.codec_label = video_format_label(active_video_format_.load(std::memory_order_acquire));
       metrics.hardware_decode = video_decoder_.using_hardware();
+      metrics.hdr_active = current_hdr;
+      metrics.is_10bit = video_decoder_.is_10bit();
       render_stats_overlay(renderer_, out_w, out_h, metrics);
     }
     SDL_RenderPresent(renderer_);
@@ -977,18 +1076,18 @@ namespace sidelantern::player {
     }
   }
 
-  void PlayerApp::add_gamepad(int device_index) {
-    SDL_GameController *controller = SDL_GameControllerOpen(device_index);
+  void PlayerApp::add_gamepad(SDL_JoystickID instance_id) {
+    SDL_Gamepad *controller = SDL_OpenGamepad(instance_id);
     if (controller == nullptr) {
       return;
     }
-    const SDL_JoystickID instance_id = SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(controller));
+    const SDL_JoystickID opened_id = SDL_GetGamepadID(controller);
     int free_slot = -1;
     uint16_t mask = 0;
     {
       std::lock_guard<std::mutex> lock(gamepads_mutex_);
-      if (find_gamepad_slot(instance_id) >= 0) {
-        SDL_GameControllerClose(controller);
+      if (find_gamepad_slot(opened_id) >= 0) {
+        SDL_CloseGamepad(controller);
         return;
       }
       for (int i = 0; i < static_cast<int>(gamepads_.size()); ++i) {
@@ -998,13 +1097,13 @@ namespace sidelantern::player {
         }
       }
       if (free_slot < 0) {
-        SDL_GameControllerClose(controller);
+        SDL_CloseGamepad(controller);
         return;
       }
 
       gamepads_[free_slot] = GamepadSlot {};
       gamepads_[free_slot].controller = controller;
-      gamepads_[free_slot].instance_id = instance_id;
+      gamepads_[free_slot].instance_id = opened_id;
       mask = active_gamepad_mask();
     }
 
@@ -1029,7 +1128,7 @@ namespace sidelantern::player {
       if (slot < 0) {
         return;
       }
-      SDL_GameControllerClose(gamepads_[slot].controller);
+      SDL_CloseGamepad(gamepads_[slot].controller);
       gamepads_[slot] = GamepadSlot {};
       mask = active_gamepad_mask();
     }
@@ -1164,14 +1263,25 @@ namespace sidelantern::player {
     va_end(args);
   }
 
+  void PlayerApp::cb_set_hdr_mode(bool hdr_enabled) {
+    auto *self = g_active_player.load(std::memory_order_acquire);
+    if (self == nullptr) {
+      return;
+    }
+    self->hdr_active_.store(hdr_enabled, std::memory_order_release);
+    std::fprintf(stderr, "[player] HDR mode %s by host\n", hdr_enabled ? "enabled" : "disabled");
+    std::fflush(stderr);
+    push_sdl_wake_event(self->shared_);
+  }
+
   void PlayerApp::cb_rumble(unsigned short controller_number, unsigned short low_freq, unsigned short high_freq) {
     auto *self = g_active_player.load(std::memory_order_acquire);
     if (self == nullptr || controller_number >= self->gamepads_.size()) {
       return;
     }
     std::lock_guard<std::mutex> lock(self->gamepads_mutex_);
-    if (SDL_GameController *ctrl = self->gamepads_[controller_number].controller; ctrl != nullptr) {
-      SDL_GameControllerRumble(ctrl, low_freq, high_freq, 10000);
+    if (SDL_Gamepad *ctrl = self->gamepads_[controller_number].controller; ctrl != nullptr) {
+      SDL_RumbleGamepad(ctrl, low_freq, high_freq, 10000);
     }
   }
 
@@ -1181,8 +1291,8 @@ namespace sidelantern::player {
       return;
     }
     std::lock_guard<std::mutex> lock(self->gamepads_mutex_);
-    if (SDL_GameController *ctrl = self->gamepads_[controller_number].controller; ctrl != nullptr) {
-      SDL_GameControllerRumbleTriggers(ctrl, left_trigger, right_trigger, 10000);
+    if (SDL_Gamepad *ctrl = self->gamepads_[controller_number].controller; ctrl != nullptr) {
+      SDL_RumbleGamepadTriggers(ctrl, left_trigger, right_trigger, 10000);
     }
   }
 

@@ -520,6 +520,7 @@ async function exportLogs() {
     clientFps: snapshot.clientSettings?.fps,
     clientBitrateKbps: snapshot.clientSettings?.bitrateKbps,
     clientCodec: snapshot.clientSettings?.codec,
+    clientHdr: snapshot.clientSettings?.hdr,
     clientDisplayMode: snapshot.clientSettings?.displayMode
   };
   const written = await diagnosticsLog.exportDiagnosticBundle({targetFile: filePath, summary});
@@ -776,7 +777,7 @@ function registerIpc() {
       const {width, height} = parseResolution(clientSettings.resolution);
       logDesktop(
         `starting remote stream host=${device.name} (${device.address}:${device.port}) route=${device.route} ` +
-        `${width}x${height}@${clientSettings.fps}fps bitrate=${clientSettings.bitrateKbps}kbps codec=${clientSettings.codec}`
+        `${width}x${height}@${clientSettings.fps}fps bitrate=${clientSettings.bitrateKbps}kbps codec=${clientSettings.codec} hdr=${Boolean(clientSettings.hdr)}`
       );
       const endpoint = await resolveEndpointForDevice(device);
 
@@ -806,6 +807,7 @@ function registerIpc() {
           fps: clientSettings.fps,
           bitrateKbps: clientSettings.bitrateKbps,
           hostAudio: clientSettings.hostAudio,
+          hdr: clientSettings.hdr,
           displayMode,
           useSideLanternMode: modes.supported,
           manualVideo: modes.manualVideoVersion > 0
@@ -858,6 +860,7 @@ function registerIpc() {
           fps: clientSettings.fps,
           bitrateKbps: clientSettings.bitrateKbps,
           codec: clientSettings.codec,
+          hdr: clientSettings.hdr,
           riKeyHex: session.riKeyHex,
           riKeyId: session.riKeyId,
           captureSystemKeys: clientSettings.captureSystemKeys,

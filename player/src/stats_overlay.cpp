@@ -1,6 +1,6 @@
 /**
  * @file player/src/stats_overlay.cpp
- * @brief Lightweight zero-dependency SDL2 bitmap-font performance overlay implementation.
+ * @brief Lightweight zero-dependency SDL3 bitmap-font performance overlay implementation.
  */
 
 #include "stats_overlay.h"
@@ -132,7 +132,12 @@ namespace sidelantern::player {
             const uint8_t bits = rows[row];
             for (int col = 0; col < GLYPH_W; ++col) {
               if ((bits & (1u << (GLYPH_W - 1 - col))) != 0) {
-                const SDL_Rect px {cursor_x + col * scale, y + row * scale, scale, scale};
+                const SDL_FRect px {
+                  static_cast<float>(cursor_x + col * scale),
+                  static_cast<float>(y + row * scale),
+                  static_cast<float>(scale),
+                  static_cast<float>(scale),
+                };
                 SDL_RenderFillRect(renderer, &px);
               }
             }
@@ -169,12 +174,20 @@ namespace sidelantern::player {
       metrics.dec_fps
     );
 
+    std::string codec_desc = metrics.codec_label.empty() ? "VIDEO" : metrics.codec_label;
+    if (metrics.is_10bit) {
+      codec_desc += " 10B";
+    }
+    if (metrics.hdr_active) {
+      codec_desc += " HDR";
+    }
+
     char line2[96];
     std::snprintf(
       line2,
       sizeof(line2),
       "CODEC  %s (%s)",
-      metrics.codec_label.empty() ? "VIDEO" : metrics.codec_label.c_str(),
+      codec_desc.c_str(),
       metrics.hardware_decode ? "HW" : "SW"
     );
 
@@ -216,15 +229,17 @@ namespace sidelantern::player {
     const int margin = 12 * scale;
     const int content_w = static_cast<int>(max_chars) * GLYPH_ADV * scale;
     const int content_h = (static_cast<int>(lines.size()) - 1) * LINE_ADV * scale + GLYPH_H * scale;
-    const SDL_Rect panel {
-      margin,
-      margin,
-      std::min(content_w + pad_x * 2, std::max(0, output_w - margin * 2)),
-      std::min(content_h + pad_y * 2, std::max(0, output_h - margin * 2)),
-    };
-    if (panel.w <= 0 || panel.h <= 0) {
+    const int panel_w = std::min(content_w + pad_x * 2, std::max(0, output_w - margin * 2));
+    const int panel_h = std::min(content_h + pad_y * 2, std::max(0, output_h - margin * 2));
+    if (panel_w <= 0 || panel_h <= 0) {
       return;
     }
+    const SDL_FRect panel {
+      static_cast<float>(margin),
+      static_cast<float>(margin),
+      static_cast<float>(panel_w),
+      static_cast<float>(panel_h),
+    };
 
     SDL_BlendMode prev_blend = SDL_BLENDMODE_NONE;
     SDL_GetRenderDrawBlendMode(renderer, &prev_blend);
@@ -234,16 +249,16 @@ namespace sidelantern::player {
     SDL_RenderFillRect(renderer, &panel);
 
     SDL_SetRenderDrawColor(renderer, 255, 255, 255, 52);
-    SDL_RenderDrawRect(renderer, &panel);
+    SDL_RenderRect(renderer, &panel);
 
-    int y = panel.y + pad_y;
+    int y = margin + pad_y;
     for (size_t i = 0; i < lines.size(); ++i) {
       if (i + 1 == lines.size()) {
         SDL_SetRenderDrawColor(renderer, 176, 194, 206, 215);
       } else {
         SDL_SetRenderDrawColor(renderer, 236, 245, 240, 245);
       }
-      draw_text(renderer, panel.x + pad_x, y, scale, lines[i]);
+      draw_text(renderer, margin + pad_x, y, scale, lines[i]);
       y += LINE_ADV * scale;
     }
 

@@ -1,6 +1,6 @@
 /**
  * @file player/src/audio_player.h
- * @brief Opus multistream audio decoder and bounded-latency SDL2 audio queue player.
+ * @brief Opus multistream audio decoder and bounded-latency SDL3 audio stream player.
  */
 #pragma once
 
@@ -8,13 +8,13 @@
 #include <Limelight.h>
 #include <mutex>
 #include <opus/opus_multistream.h>
-#include <SDL.h>
+#include <SDL3/SDL.h>
 #include <vector>
 
 namespace sidelantern::player {
 
   /**
-   * @brief Decodes Opus audio packets from `moonlight-common-c` and plays S16 PCM via `SDL_QueueAudio`.
+   * @brief Decodes Opus audio packets from `moonlight-common-c` and plays S16 PCM via `SDL_AudioStream`.
    */
   class AudioPlayer {
   public:
@@ -32,7 +32,7 @@ namespace sidelantern::player {
     AudioPlayer &operator=(const AudioPlayer &) = delete;
 
     /**
-     * @brief Initialize Opus multistream decoder and open the SDL playback device.
+     * @brief Initialize Opus multistream decoder and open the SDL3 playback stream.
      *
      * @param audio_configuration Negotiated `AUDIO_CONFIGURATION_*` value.
      * @param opus_config Opus multistream parameters from RTSP negotiation.
@@ -49,19 +49,19 @@ namespace sidelantern::player {
     void decode_and_play(const char *sample_data, int sample_length);
 
     /**
-     * @brief Stop playback, close the SDL audio device, and destroy the Opus decoder.
+     * @brief Stop playback, destroy the SDL3 audio stream, and destroy the Opus decoder.
      */
     void cleanup();
 
   private:
     /**
-     * @brief Release SDL audio device and Opus decoder while `mutex_` is held.
+     * @brief Release SDL3 audio stream and Opus decoder while `mutex_` is held.
      */
     void cleanup_locked();
 
     std::mutex mutex_;  ///< Serializes init/decode/cleanup calls.
     OpusMSDecoder *decoder_ = nullptr;  ///< Opus multistream decoder instance.
-    SDL_AudioDeviceID device_id_ = 0;  ///< Opened SDL playback device ID.
+    SDL_AudioStream *stream_ = nullptr;  ///< Opened SDL3 playback audio stream.
     int channels_ = 2;  ///< Output channel count.
     int samples_per_frame_ = 240;  ///< Expected decoded samples per channel per packet.
     uint32_t max_queued_bytes_ = 0;  ///< Upper latency bound (~80 ms of PCM) before queue reset.

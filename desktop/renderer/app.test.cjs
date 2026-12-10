@@ -40,6 +40,7 @@ function mount(initialState, approvePairing, setPreferences, applicationBridge, 
     fps: element('client-fps'),
     bitrateMbps: element('client-bitrate'),
     codec: element('client-codec'),
+    hdr: element('client-hdr'),
     displayMode: element('client-display-mode'),
     captureSystemKeys: element('client-capture-keys'),
     showStatsOverlay: element('client-stats-overlay'),
@@ -129,6 +130,7 @@ const getState = (overrides = {}) => ({
     fps: 60,
     bitrateKbps: 20000,
     codec: 'auto',
+    hdr: false,
     displayMode: 'primary',
     captureSystemKeys: false,
     mouseMode: 'relative',
@@ -641,6 +643,7 @@ test('dual-role remote devices dashboard supports filtering, adding custom-port 
   cf.fps.value = '120';
   cf.bitrateMbps.value = '40';
   cf.codec.value = 'hevc';
+  cf.hdr.checked = true;
   cf.displayMode.value = 'extend';
   cf.captureSystemKeys.checked = true;
   cf.showStatsOverlay.checked = true;
@@ -652,6 +655,7 @@ test('dual-role remote devices dashboard supports filtering, adding custom-port 
   assert.equal(lastCall[0], 'setClientStreamSettings');
   assert.equal(lastCall[1].resolution, '3840x2160');
   assert.equal(lastCall[1].bitrateKbps, 40000);
+  assert.equal(lastCall[1].hdr, true);
   assert.equal(lastCall[1].captureSystemKeys, true);
   assert.equal(lastCall[1].showStatsOverlay, true);
 });

@@ -10,7 +10,7 @@
 
 namespace sidelantern::player {
 
-  int select_supported_video_formats(const std::string &codec, int server_codec_mode_support) {
+  int select_supported_video_formats(const std::string &codec, int server_codec_mode_support, bool hdr) {
     std::string normalized = codec;
     std::transform(
       normalized.begin(),
@@ -25,13 +25,27 @@ namespace sidelantern::player {
       return VIDEO_FORMAT_H264;
     }
     if (normalized == "hevc" || normalized == "h265") {
+      if (hdr) {
+        return VIDEO_FORMAT_H265_MAIN10 | VIDEO_FORMAT_H265 | VIDEO_FORMAT_H264;
+      }
       return VIDEO_FORMAT_H265;
     }
     if (normalized == "av1") {
+      if (hdr) {
+        return VIDEO_FORMAT_AV1_MAIN10 | VIDEO_FORMAT_AV1_MAIN8 | VIDEO_FORMAT_H265_MAIN10 | VIDEO_FORMAT_H265 | VIDEO_FORMAT_H264;
+      }
       return VIDEO_FORMAT_AV1_MAIN8;
     }
 
-    // "auto": prefer HEVC when advertised by host, with H.264 fallback.
+    if (hdr) {
+      int formats = VIDEO_FORMAT_H265_MAIN10 | VIDEO_FORMAT_H265 | VIDEO_FORMAT_H264;
+      if ((server_codec_mode_support & SCM_AV1_MAIN10) != 0) {
+        formats |= VIDEO_FORMAT_AV1_MAIN10;
+      }
+      return formats;
+    }
+
+    // "auto" SDR: prefer HEVC when advertised by host, with H.264 fallback.
     if ((server_codec_mode_support & SCM_MASK_HEVC) != 0) {
       return VIDEO_FORMAT_H265 | VIDEO_FORMAT_H264;
     }
@@ -47,9 +61,10 @@ namespace sidelantern::player {
     config.packetSize = cmd.packet_size > 0 ? cmd.packet_size : 1024;
     config.streamingRemotely = STREAM_CFG_AUTO;
     config.audioConfiguration = AUDIO_CONFIGURATION_STEREO;
-    config.supportedVideoFormats = select_supported_video_formats(cmd.codec, cmd.server_codec_mode_support);
+    config.supportedVideoFormats = select_supported_video_formats(cmd.codec, cmd.server_codec_mode_support, cmd.hdr);
     config.clientRefreshRateX100 = cmd.fps * 100;
-    config.colorSpace = COLORSPACE_REC_709;
+    const bool use_rec2020 = cmd.hdr && ((config.supportedVideoFormats & VIDEO_FORMAT_MASK_10BIT) != 0);
+    config.colorSpace = use_rec2020 ? COLORSPACE_REC_2020 : COLORSPACE_REC_709;
     config.colorRange = COLOR_RANGE_LIMITED;
     config.encryptionFlags = ENCFLG_ALL;
 

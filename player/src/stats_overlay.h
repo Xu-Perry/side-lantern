@@ -1,11 +1,11 @@
 /**
  * @file player/src/stats_overlay.h
- * @brief Lightweight zero-dependency SDL2 bitmap-font performance overlay for sidelantern-player.
+ * @brief Lightweight zero-dependency SDL3 bitmap-font performance overlay for sidelantern-player.
  */
 #pragma once
 
 #include <cstdint>
-#include <SDL.h>
+#include <SDL3/SDL.h>
 #include <string>
 #include <vector>
 
@@ -23,6 +23,8 @@ namespace sidelantern::player {
     double bitrate_mbps = 0.0;  ///< Measured incoming video bitrate in Mbps (or target fallback).
     std::string codec_label = "H.264";  ///< Active codec display label (`H.264`, `HEVC`, `AV1`).
     bool hardware_decode = false;  ///< `true` when hardware decoding is active.
+    bool hdr_active = false;  ///< `true` when host HDR10 output mode is active.
+    bool is_10bit = false;  ///< `true` when decoding a 10-bit (P010) video stream.
   };
 
   /**
@@ -42,11 +44,11 @@ namespace sidelantern::player {
   std::vector<std::string> format_stats_overlay_lines(const OverlayMetrics &metrics);
 
   /**
-   * @brief Render the semi-transparent performance overlay onto the active SDL2 renderer.
+   * @brief Render the semi-transparent performance overlay onto the active SDL3 renderer.
    *
    * Must be invoked on the main thread before `SDL_RenderPresent`.
    *
-   * @param renderer Active SDL2 renderer.
+   * @param renderer Active SDL3 renderer.
    * @param output_w Current renderer output width in pixels.
    * @param output_h Current renderer output height in pixels.
    * @param metrics Current performance metrics snapshot.

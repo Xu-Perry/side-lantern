@@ -29,6 +29,7 @@ test('fresh install defaults allowRemoteControl to false and persists stream set
     fps: 120,
     bitrateKbps: 50000,
     codec: 'hevc',
+    hdr: true,
     displayMode: 'extend',
     captureSystemKeys: true,
     mouseMode: 'absolute',
@@ -59,6 +60,7 @@ test('fresh install defaults allowRemoteControl to false and persists stream set
   assert.equal(state.recentHostId, host.id);
   assert.equal(state.streamSettings.resolution, '3840x2160');
   assert.equal(state.streamSettings.fps, 120);
+  assert.equal(state.streamSettings.hdr, true);
   assert.equal(state.streamSettings.captureSystemKeys, true);
   assert.equal(state.hosts.length, 1);
   assert.equal(state.hosts[0].paired, true);

@@ -104,6 +104,8 @@
     clientCodec: ['Preferred codec', '解码格式'],
     clientCodecHelp: ['Automatic chooses the best hardware-accelerated codec supported by both sides.', '自动模式会优先选择双方均支持的硬件编解码格式。'],
     clientCodecAuto: ['Automatic', '自动'],
+    clientHdr: ['Enable HDR (HDR10)', '启用 HDR (HDR10)'],
+    clientHdrHelp: ['Stream in 10-bit HDR10. Requires HDR support on both the remote host and this display, with Automatic, HEVC, or AV1 codec.', '请求 10-bit HDR10 串流。需要远端主机与本机显示器支持 HDR，并使用 HEVC 或 AV1（或自动）解码格式。'],
     clientDisplayMode: ['Default display mode', '默认显示模式'],
     clientDisplayModeHelp: ['Display target requested when connecting to SideLantern hosts.', '连接 SideLantern 主机时默认请求的屏幕模式。'],
     clientCaptureKeys: ['Capture system shortcuts', '捕获系统快捷键'],

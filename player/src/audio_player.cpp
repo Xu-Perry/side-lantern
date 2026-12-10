@@ -1,10 +1,10 @@
 /**
  * @file player/src/audio_player.cpp
- * @brief libopus multistream decoding and bounded-latency SDL2 audio playback.
+ * @brief libopus multistream decoding and bounded-latency SDL3 audio playback.
  */
 #include "audio_player.h"
 
-#include <algorithm>
+#include <cstdio>
 
 namespace sidelantern::player {
 
@@ -21,7 +21,7 @@ namespace sidelantern::player {
     cleanup();
   }
 
-  int AudioPlayer::init(int audio_configuration, const OPUS_MULTISTREAM_CONFIGURATION *opus_config) {
+  int AudioPlayer::init(int /*audio_configuration*/, const OPUS_MULTISTREAM_CONFIGURATION *opus_config) {
     std::lock_guard<std::mutex> lock(mutex_);
     cleanup_locked();
 
@@ -47,16 +47,11 @@ namespace sidelantern::player {
     samples_per_frame_ = opus_config->samplesPerFrame > 0 ? opus_config->samplesPerFrame : 240;
     pcm_buffer_.resize(static_cast<size_t>(kMaxOpusFrameSamples) * static_cast<size_t>(channels_));
 
-    SDL_AudioSpec desired {};
-    desired.freq = opus_config->sampleRate;
-    desired.format = AUDIO_S16SYS;
-    desired.channels = static_cast<Uint8>(channels_);
-    desired.samples = static_cast<Uint16>(std::clamp(samples_per_frame_ * 2, 256, 1024));
-    desired.callback = nullptr;  // Push mode via SDL_QueueAudio
-
-    SDL_AudioSpec obtained {};
-    device_id_ = SDL_OpenAudioDevice(nullptr, 0, &desired, &obtained, 0);
-    if (device_id_ == 0) {
+    SDL_AudioSpec spec {SDL_AUDIO_S16, channels_, opus_config->sampleRate};
+    stream_ = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr);
+    if (stream_ == nullptr) {
+      std::fprintf(stderr, "[audio] SDL_OpenAudioDeviceStream failed (%s); continuing without audio\n", SDL_GetError());
+      std::fflush(stderr);
       // Allow streaming video to continue cleanly even if no audio output device is present.
       opus_multistream_decoder_destroy(decoder_);
       decoder_ = nullptr;
@@ -71,13 +66,13 @@ namespace sidelantern::player {
       max_queued_bytes_ = 16384;
     }
 
-    SDL_PauseAudioDevice(device_id_, 0);
+    SDL_ResumeAudioStreamDevice(stream_);
     return 0;
   }
 
   void AudioPlayer::decode_and_play(const char *sample_data, int sample_length) {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (decoder_ == nullptr || device_id_ == 0) {
+    if (decoder_ == nullptr || stream_ == nullptr) {
       return;
     }
 
@@ -93,15 +88,13 @@ namespace sidelantern::player {
       return;
     }
 
-    const uint32_t queued = SDL_GetQueuedAudioSize(device_id_);
-    if (queued > max_queued_bytes_) {
-      SDL_ClearQueuedAudio(device_id_);
+    const int queued = SDL_GetAudioStreamQueued(stream_);
+    if (queued > 0 && static_cast<uint32_t>(queued) > max_queued_bytes_) {
+      SDL_ClearAudioStream(stream_);
     }
 
-    const uint32_t byte_count = static_cast<uint32_t>(decoded_samples) *
-                                static_cast<uint32_t>(channels_) *
-                                static_cast<uint32_t>(sizeof(int16_t));
-    SDL_QueueAudio(device_id_, pcm_buffer_.data(), byte_count);
+    const int byte_count = decoded_samples * channels_ * static_cast<int>(sizeof(int16_t));
+    SDL_PutAudioStreamData(stream_, pcm_buffer_.data(), byte_count);
   }
 
   void AudioPlayer::cleanup() {
@@ -110,11 +103,10 @@ namespace sidelantern::player {
   }
 
   void AudioPlayer::cleanup_locked() {
-    if (device_id_ != 0) {
-      SDL_PauseAudioDevice(device_id_, 1);
-      SDL_ClearQueuedAudio(device_id_);
-      SDL_CloseAudioDevice(device_id_);
-      device_id_ = 0;
+    if (stream_ != nullptr) {
+      SDL_ClearAudioStream(stream_);
+      SDL_DestroyAudioStream(stream_);
+      stream_ = nullptr;
     }
     if (decoder_ != nullptr) {
       opus_multistream_decoder_destroy(decoder_);

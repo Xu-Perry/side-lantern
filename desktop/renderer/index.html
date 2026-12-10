@@ -421,6 +421,10 @@
                 </select>
               </div>
               <div class="setting-row">
+                <div><label for="client-hdr" data-i18n="clientHdr">启用 HDR (HDR10)</label><p data-i18n="clientHdrHelp">请求 10-bit HDR10 串流。需要远端主机与本机显示器支持 HDR，并使用 HEVC 或 AV1（或自动）解码格式。</p></div>
+                <label class="switch-label"><input type="checkbox" id="client-hdr" name="hdr"><span data-i18n="enabled">启用</span></label>
+              </div>
+              <div class="setting-row">
                 <div><label for="client-display-mode" data-i18n="clientDisplayMode">默认显示模式</label><p data-i18n="clientDisplayModeHelp">连接 SideLantern 主机时默认请求的屏幕模式。</p></div>
                 <select id="client-display-mode" name="displayMode">
                   <option value="primary" data-i18n="displayModePrimary">主显示器</option>

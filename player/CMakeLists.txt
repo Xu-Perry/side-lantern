@@ -16,7 +16,7 @@ if(APPLE)
             list(APPEND CMAKE_PREFIX_PATH
                 "${_brew_prefix}"
                 "${_brew_prefix}/opt/openssl@3"
-                "${_brew_prefix}/opt/sdl2"
+                "${_brew_prefix}/opt/sdl3"
                 "${_brew_prefix}/opt/opus"
                 "${_brew_prefix}/opt/nlohmann-json"
             )
@@ -44,13 +44,15 @@ else()
     unset(BUILD_SHARED_LIBS)
 endif()
 
-# SDL2
-find_package(SDL2 CONFIG QUIET)
-if(TARGET SDL2::SDL2)
-    set(PLAYER_SDL2_TARGET SDL2::SDL2)
+# SDL3
+find_package(SDL3 CONFIG QUIET)
+if(TARGET SDL3::SDL3)
+    set(PLAYER_SDL3_TARGET SDL3::SDL3)
+elseif(TARGET SDL3::SDL3-shared)
+    set(PLAYER_SDL3_TARGET SDL3::SDL3-shared)
 else()
-    pkg_check_modules(SDL2_PKG REQUIRED IMPORTED_TARGET sdl2)
-    set(PLAYER_SDL2_TARGET PkgConfig::SDL2_PKG)
+    pkg_check_modules(SDL3_PKG REQUIRED IMPORTED_TARGET sdl3)
+    set(PLAYER_SDL3_TARGET PkgConfig::SDL3_PKG)
 endif()
 
 # Auto-detect Sunshine prebuilt FFmpeg if SUNSHINE_FFMPEG_DIR was not provided explicitly.
@@ -182,15 +184,10 @@ target_include_directories(sidelantern_player_core
         "${CMAKE_CURRENT_SOURCE_DIR}/src"
 )
 
-target_compile_definitions(sidelantern_player_core
-    PUBLIC
-        SDL_MAIN_HANDLED
-)
-
 target_link_libraries(sidelantern_player_core
     PUBLIC
         moonlight-common-c
-        ${PLAYER_SDL2_TARGET}
+        ${PLAYER_SDL3_TARGET}
         ${PLAYER_FFMPEG_TARGET}
         ${PLAYER_OPUS_TARGET}
         ${PLAYER_JSON_TARGET}

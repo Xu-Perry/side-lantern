@@ -29,6 +29,7 @@ namespace sidelantern::player {
     int fps = 60;  ///< Requested frame rate in frames per second.
     int bitrate_kbps = 20000;  ///< Requested stream bitrate in kbps.
     std::string codec = "auto";  ///< Preferred codec (`"auto"`, `"h264"`, `"hevc"`, or `"av1"`).
+    bool hdr = false;  ///< Whether to request 10-bit HDR10 streaming and HDR renderer output.
     std::array<uint8_t, 16> ri_key {};  ///< Decoded 16-byte AES remote input key.
     uint32_t ri_key_id = 0;  ///< Remote input AES IV identifier.
     int packet_size = 1024;  ///< Maximum RTP video packet payload size in bytes.

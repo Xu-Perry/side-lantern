@@ -1,6 +1,6 @@
 /**
  * @file player/src/player_app.h
- * @brief Main-thread SDL2 window/renderer/input loop and moonlight-common-c session manager.
+ * @brief Main-thread SDL3 window/renderer/input loop and moonlight-common-c session manager.
  */
 #pragma once
 
@@ -18,7 +18,7 @@
 #include <memory>
 #include <mutex>
 #include <queue>
-#include <SDL.h>
+#include <SDL3/SDL.h>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -37,7 +37,7 @@ namespace sidelantern::player {
   SDL_Rect compute_video_dst_rect(int output_w, int output_h, int video_w, int video_h);
 
   /**
-   * @brief Coordinates stdin NDJSON IPC, moonlight-common-c streaming, and main-thread SDL2 UI.
+   * @brief Coordinates stdin NDJSON IPC, moonlight-common-c streaming, and main-thread SDL3 UI.
    */
   class PlayerApp {
   public:
@@ -81,11 +81,11 @@ namespace sidelantern::player {
     };
 
     /**
-     * @brief Tracked state for one connected `SDL_GameController`.
+     * @brief Tracked state for one connected `SDL_Gamepad`.
      */
     struct GamepadSlot {
-      SDL_GameController *controller = nullptr;  ///< Opened SDL controller handle.
-      SDL_JoystickID instance_id = -1;  ///< SDL joystick instance ID.
+      SDL_Gamepad *controller = nullptr;  ///< Opened SDL3 gamepad handle.
+      SDL_JoystickID instance_id = 0;  ///< SDL joystick instance ID.
       int buttons = 0;  ///< Current Moonlight button bitmask.
       uint8_t left_trigger = 0;  ///< Normalized left trigger `[0, 255]`.
       uint8_t right_trigger = 0;  ///< Normalized right trigger `[0, 255]`.
@@ -111,16 +111,16 @@ namespace sidelantern::player {
     static void stdin_reader_loop(std::istream *input, std::shared_ptr<SharedIpcState> shared);
 
     /**
-     * @brief Initialize SDL2 window, renderer, texture state, and attached gamepads on the main thread.
+     * @brief Initialize SDL3 window, renderer, texture state, and attached gamepads on the main thread.
      *
-     * @param cmd Start parameters controlling title, dimensions, fullscreen, and key grab.
+     * @param cmd Start parameters controlling title, dimensions, fullscreen, HDR, and key grab.
      * @param error_out Human-readable error message on failure.
      * @return `true` on success, `false` otherwise.
      */
     bool init_sdl_session(const StartCommand &cmd, std::string &error_out);
 
     /**
-     * @brief Tear down SDL2 window, renderer, texture, gamepads, and SDL subsystems on the main thread.
+     * @brief Tear down SDL3 window, renderer, texture, gamepads, and SDL subsystems on the main thread.
      */
     void shutdown_sdl_session();
 
@@ -179,14 +179,14 @@ namespace sidelantern::player {
     void announce_connected_gamepads();
 
     /**
-     * @brief Open a newly attached game controller and notify the host via Moonlight.
+     * @brief Open a newly attached gamepad and notify the host via Moonlight.
      *
-     * @param device_index SDL joystick device index.
+     * @param instance_id SDL joystick instance ID.
      */
-    void add_gamepad(int device_index);
+    void add_gamepad(SDL_JoystickID instance_id);
 
     /**
-     * @brief Close a detached game controller and notify the host of removal.
+     * @brief Close a detached gamepad and notify the host of removal.
      *
      * @param instance_id SDL joystick instance ID.
      */
@@ -221,6 +221,7 @@ namespace sidelantern::player {
     static void cb_connection_started();
     static void cb_connection_terminated(int error_code);
     static void cb_log_message(const char *format, ...);
+    static void cb_set_hdr_mode(bool hdr_enabled);
     static void cb_rumble(unsigned short controller_number, unsigned short low_freq, unsigned short high_freq);
     static void cb_rumble_triggers(uint16_t controller_number, uint16_t left_trigger, uint16_t right_trigger);
 
@@ -243,14 +244,15 @@ namespace sidelantern::player {
 
     StartCommand active_start_;  ///< Active session parameters (kept alive for `SERVER_INFORMATION`).
     VideoDecoder video_decoder_;  ///< FFmpeg video decoder.
-    AudioPlayer audio_player_;  ///< Opus + SDL2 audio player.
+    AudioPlayer audio_player_;  ///< Opus + SDL3 audio player.
 
-    SDL_Window *window_ = nullptr;  ///< Main SDL2 presentation window.
-    SDL_Renderer *renderer_ = nullptr;  ///< Accelerated/vsync SDL2 renderer.
-    SDL_Texture *texture_ = nullptr;  ///< Streaming NV12/IYUV video texture.
+    SDL_Window *window_ = nullptr;  ///< Main SDL3 presentation window.
+    SDL_Renderer *renderer_ = nullptr;  ///< Accelerated/vsync SDL3 renderer.
+    SDL_Texture *texture_ = nullptr;  ///< Streaming P010/NV12/IYUV video texture.
     int texture_width_ = 0;  ///< Current texture width in pixels.
     int texture_height_ = 0;  ///< Current texture height in pixels.
     FramePixelFormat texture_format_ = FramePixelFormat::None;  ///< Current texture pixel format.
+    bool texture_hdr_ = false;  ///< Whether `texture_` was created with HDR10 (BT.2020 PQ) colorspace.
     DecodedFrame render_frame_;  ///< Main-thread reusable frame buffer.
     bool sdl_initialized_ = false;  ///< `true` when `SDL_Init` succeeded.
     uint32_t sdl_wake_event_ = 0;  ///< Main-thread cached SDL wake event ID.
@@ -259,9 +261,11 @@ namespace sidelantern::player {
     bool show_stats_overlay_ = false;  ///< Current `showStatsOverlay` HUD visibility flag.
     bool absolute_mouse_mode_ = false;  ///< `true` when configured for absolute mouse mode.
     bool mouse_captured_ = false;  ///< Current relative mouse capture toggle.
+    float rel_mouse_x_acc_ = 0.0f;  ///< Sub-pixel fractional X delta accumulator for relative mouse motion.
+    float rel_mouse_y_acc_ = 0.0f;  ///< Sub-pixel fractional Y delta accumulator for relative mouse motion.
     bool initial_grab_applied_ = false;  ///< Ensures auto-capture runs only once on stream start.
     bool initial_gamepads_announced_ = false;  ///< Ensures pre-connected gamepads are announced once on stream start.
-    bool fullscreen_ = false;  ///< Current fullscreen desktop mode state.
+    bool fullscreen_ = false;  ///< Current fullscreen mode state.
     bool running_ = false;  ///< Main-thread SDL event loop active flag.
     bool exited_by_stdin_ = false;  ///< `true` when exit originated from stdin `stop` or EOF.
     std::unordered_map<int, KeyMapping> pressed_keys_;  ///< Scancodes currently pressed on the remote host.
@@ -269,6 +273,7 @@ namespace sidelantern::player {
     std::atomic<bool> connecting_ {false};  ///< `true` while `LiStartConnection` is in progress.
     std::atomic<bool> streaming_ {false};  ///< `true` while connected and streaming media.
     std::atomic<bool> connection_started_ {false};  ///< `true` if `LiStartConnection` succeeded.
+    std::atomic<bool> hdr_active_ {false};  ///< `true` when host reports active HDR10 output.
     std::atomic<bool> terminal_event_emitted_ {false};  ///< Prevents duplicate `stopped`/`error` events.
     std::atomic<int> exit_code_ {0};  ///< Process return code.
 

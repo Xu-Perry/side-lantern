@@ -12,6 +12,7 @@
 
 extern "C" {
 #include <libavutil/error.h>
+#include <libavutil/pixdesc.h>
 }
 
 namespace sidelantern::player {
@@ -76,6 +77,20 @@ namespace sidelantern::player {
     }
 
     /**
+     * @brief Return whether an FFmpeg pixel format carries >8-bit luma samples.
+     *
+     * @param pix_fmt FFmpeg pixel format enum.
+     * @return `true` if the primary component depth exceeds 8 bits.
+     */
+    bool is_high_bitdepth_pix_fmt(AVPixelFormat pix_fmt) {
+      if (pix_fmt == AV_PIX_FMT_P010LE || pix_fmt == AV_PIX_FMT_YUV420P10LE) {
+        return true;
+      }
+      const AVPixFmtDescriptor *desc = av_pix_fmt_desc_get(pix_fmt);
+      return desc != nullptr && desc->nb_components > 0 && desc->comp[0].depth > 8;
+    }
+
+    /**
      * @brief Copy a 2D pixel plane line-by-line into a tightly packed vector.
      *
      * @param src Source plane pointer.
@@ -121,9 +136,9 @@ namespace sidelantern::player {
         return *p;
       }
     }
-    // Fall back to the first software format offered by FFmpeg.
+    // Fall back to the first preferred software format offered by FFmpeg.
     for (const AVPixelFormat *p = pix_fmts; p != nullptr && *p != AV_PIX_FMT_NONE; ++p) {
-      if (*p == AV_PIX_FMT_NV12 || *p == AV_PIX_FMT_YUV420P) {
+      if (*p == AV_PIX_FMT_P010LE || *p == AV_PIX_FMT_YUV420P10LE || *p == AV_PIX_FMT_NV12 || *p == AV_PIX_FMT_YUV420P) {
         return *p;
       }
     }
@@ -246,19 +261,22 @@ namespace sidelantern::player {
       return -1;
     }
 
+    const bool negotiated_10bit = (video_format & VIDEO_FORMAT_MASK_10BIT) != 0;
     active_width_.store(width);
     active_height_.store(height);
     received_frames_.store(0);
     decoded_frames_.store(0);
+    is_10bit_.store(negotiated_10bit, std::memory_order_release);
 
     if (!open_decoder(codec_id, true)) {
       std::fprintf(
         stderr,
-        "[decoder] setup failed codec=%s %dx%d@%dfps\n",
+        "[decoder] setup failed codec=%s %dx%d@%dfps bitdepth=%d\n",
         avcodec_get_name(codec_id),
         width,
         height,
-        fps
+        fps,
+        negotiated_10bit ? 10 : 8
       );
       std::fflush(stderr);
       return -2;
@@ -267,11 +285,12 @@ namespace sidelantern::player {
     const bool hw = hw_active_.load(std::memory_order_acquire);
     std::fprintf(
       stderr,
-      "[decoder] setup ok codec=%s %dx%d@%dfps mode=%s\n",
+      "[decoder] setup ok codec=%s %dx%d@%dfps bitdepth=%d mode=%s\n",
       avcodec_get_name(codec_id),
       width,
       height,
       fps,
+      negotiated_10bit ? 10 : 8,
       hw ? hw_device_type_name(preferred_hw_device_type()) : "sw"
     );
     std::fflush(stderr);
@@ -283,16 +302,18 @@ namespace sidelantern::player {
       return false;
     }
 
+    const auto src_fmt = static_cast<AVPixelFormat>(src_frame->format);
     const AVFrame *ready = src_frame;
-    if (src_frame->format != AV_PIX_FMT_NV12 && src_frame->format != AV_PIX_FMT_YUV420P) {
+    if (src_fmt != AV_PIX_FMT_P010LE && src_fmt != AV_PIX_FMT_NV12 && src_fmt != AV_PIX_FMT_YUV420P) {
+      const AVPixelFormat target_fmt = is_high_bitdepth_pix_fmt(src_fmt) ? AV_PIX_FMT_P010LE : AV_PIX_FMT_NV12;
       sws_ctx_ = sws_getCachedContext(
         sws_ctx_,
         src_frame->width,
         src_frame->height,
-        static_cast<AVPixelFormat>(src_frame->format),
+        src_fmt,
         src_frame->width,
         src_frame->height,
-        AV_PIX_FMT_NV12,
+        target_fmt,
         SWS_BILINEAR,
         nullptr,
         nullptr,
@@ -302,9 +323,9 @@ namespace sidelantern::player {
         return false;
       }
 
-      if (converted_frame_->width != src_frame->width || converted_frame_->height != src_frame->height || converted_frame_->format != AV_PIX_FMT_NV12) {
+      if (converted_frame_->width != src_frame->width || converted_frame_->height != src_frame->height || converted_frame_->format != target_fmt) {
         av_frame_unref(converted_frame_);
-        converted_frame_->format = AV_PIX_FMT_NV12;
+        converted_frame_->format = target_fmt;
         converted_frame_->width = src_frame->width;
         converted_frame_->height = src_frame->height;
         if (av_frame_get_buffer(converted_frame_, 32) < 0) {
@@ -327,16 +348,26 @@ namespace sidelantern::player {
     const int width = ready->width;
     const int height = ready->height;
     const int chroma_height = (height + 1) / 2;
+    const bool frame_is_10bit = (ready->format == AV_PIX_FMT_P010LE);
 
     std::function<void()> callback;
     {
       std::lock_guard<std::mutex> lock(frame_mutex_);
       latest_frame_.width = width;
       latest_frame_.height = height;
-      latest_frame_.y_pitch = width;
 
-      if (ready->format == AV_PIX_FMT_NV12) {
+      if (ready->format == AV_PIX_FMT_P010LE) {
+        const int y_row_bytes = width * 2;
+        const int uv_row_bytes = ((width + 1) / 2) * 4;
+        latest_frame_.format = FramePixelFormat::P010;
+        latest_frame_.y_pitch = y_row_bytes;
+        latest_frame_.uv_pitch = uv_row_bytes;
+        copy_plane_packed(ready->data[0], ready->linesize[0], y_row_bytes, height, latest_frame_.y_plane);
+        copy_plane_packed(ready->data[1], ready->linesize[1], uv_row_bytes, chroma_height, latest_frame_.u_or_uv_plane);
+        latest_frame_.v_plane.clear();
+      } else if (ready->format == AV_PIX_FMT_NV12) {
         latest_frame_.format = FramePixelFormat::NV12;
+        latest_frame_.y_pitch = width;
         latest_frame_.uv_pitch = width;
         copy_plane_packed(ready->data[0], ready->linesize[0], width, height, latest_frame_.y_plane);
         copy_plane_packed(ready->data[1], ready->linesize[1], width, chroma_height, latest_frame_.u_or_uv_plane);
@@ -344,6 +375,7 @@ namespace sidelantern::player {
       } else {
         const int chroma_width = (width + 1) / 2;
         latest_frame_.format = FramePixelFormat::YUV420P;
+        latest_frame_.y_pitch = width;
         latest_frame_.uv_pitch = chroma_width;
         copy_plane_packed(ready->data[0], ready->linesize[0], width, height, latest_frame_.y_plane);
         copy_plane_packed(ready->data[1], ready->linesize[1], chroma_width, chroma_height, latest_frame_.u_or_uv_plane);
@@ -355,6 +387,7 @@ namespace sidelantern::player {
       callback = on_frame_ready_;
     }
 
+    is_10bit_.store(frame_is_10bit, std::memory_order_release);
     active_width_.store(width);
     active_height_.store(height);
     decoded_frames_.fetch_add(1);
@@ -427,24 +460,32 @@ namespace sidelantern::player {
       const AVFrame *software_frame = frame_;
       if (hw_active_.load(std::memory_order_acquire) && frame_->format == hw_pix_fmt_) {
         av_frame_unref(sw_frame_);
-        sw_frame_->format = AV_PIX_FMT_NV12;
-        if (av_hwframe_transfer_data(sw_frame_, frame_, 0) < 0) {
+        AVPixelFormat preferred_sw_fmt = AV_PIX_FMT_NONE;
+        if (frame_->hw_frames_ctx != nullptr && frame_->hw_frames_ctx->data != nullptr) {
+          const auto *hw_frames = reinterpret_cast<const AVHWFramesContext *>(frame_->hw_frames_ctx->data);
+          if (hw_frames->sw_format == AV_PIX_FMT_P010LE || hw_frames->sw_format == AV_PIX_FMT_NV12) {
+            preferred_sw_fmt = hw_frames->sw_format;
+          }
+        }
+        sw_frame_->format = preferred_sw_fmt;
+        int transfer_err = av_hwframe_transfer_data(sw_frame_, frame_, 0);
+        if (transfer_err < 0 && preferred_sw_fmt != AV_PIX_FMT_NONE) {
           av_frame_unref(sw_frame_);
           sw_frame_->format = AV_PIX_FMT_NONE;
-          const int transfer_err = av_hwframe_transfer_data(sw_frame_, frame_, 0);
-          if (transfer_err < 0) {
-            if (!has_decoded_hw_frame_) {
-              const std::string err_str = ffmpeg_error_string(transfer_err);
-              std::fprintf(
-                stderr,
-                "[decoder] hw av_hwframe_transfer_data failed (%s); falling back to sw\n",
-                err_str.c_str()
-              );
-              std::fflush(stderr);
-              open_decoder(codec_id_, false);
-            }
-            return DR_NEED_IDR;
+          transfer_err = av_hwframe_transfer_data(sw_frame_, frame_, 0);
+        }
+        if (transfer_err < 0) {
+          if (!has_decoded_hw_frame_) {
+            const std::string err_str = ffmpeg_error_string(transfer_err);
+            std::fprintf(
+              stderr,
+              "[decoder] hw av_hwframe_transfer_data failed (%s); falling back to sw\n",
+              err_str.c_str()
+            );
+            std::fflush(stderr);
+            open_decoder(codec_id_, false);
           }
+          return DR_NEED_IDR;
         }
         has_decoded_hw_frame_ = true;
         software_frame = sw_frame_;
@@ -487,6 +528,7 @@ namespace sidelantern::player {
   void VideoDecoder::cleanup() {
     std::lock_guard<std::mutex> lock(decode_mutex_);
     release_ffmpeg();
+    is_10bit_.store(false, std::memory_order_release);
     packet_buffer_.clear();
     packet_buffer_.shrink_to_fit();
     {
@@ -525,6 +567,10 @@ namespace sidelantern::player {
 
   bool VideoDecoder::using_hardware() const {
     return hw_active_.load(std::memory_order_acquire);
+  }
+
+  bool VideoDecoder::is_10bit() const {
+    return is_10bit_.load(std::memory_order_acquire);
   }
 
 }  // namespace sidelantern::player

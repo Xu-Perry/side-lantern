@@ -1,12 +1,12 @@
 /**
  * @file player/src/input_map.h
- * @brief SDL2 keyboard, mouse, hotkey, and gamepad mappings for moonlight-common-c.
+ * @brief SDL3 keyboard, mouse, hotkey, and gamepad mappings for moonlight-common-c.
  */
 #pragma once
 
 #include <cstdint>
 #include <Limelight.h>
-#include <SDL.h>
+#include <SDL3/SDL.h>
 
 namespace sidelantern::player {
 
@@ -40,7 +40,7 @@ namespace sidelantern::player {
   /**
    * @brief Convert SDL modifier bitmask and extended flag to `moonlight-common-c` modifier flags.
    *
-   * @param sdl_mod SDL `KMOD_*` bitmask.
+   * @param sdl_mod SDL `SDL_KMOD_*` bitmask.
    * @param extended `true` if the target key is an extended key (`MODIFIER_EXTENDED`).
    * @return Bitmask of `MODIFIER_*` flags.
    */
@@ -49,16 +49,16 @@ namespace sidelantern::player {
   /**
    * @brief Combine SDL event modifiers, live modifier state, and physical Ctrl/Alt/Shift key states.
    *
-   * On Windows with IME or Alt-key interception, `ev.key.keysym.mod` can miss modifier bits even
+   * On Windows with IME or Alt-key interception, `ev.key.mod` can miss modifier bits even
    * while the physical Ctrl/Alt/Shift keys are held. Merging physical key state ensures local
    * escape hotkeys (`Ctrl+Alt+Shift+Q/Z/F/S`) always trigger reliably.
    *
-   * @param event_mod Modifier bitmask from `SDL_KeyboardEvent::keysym.mod`.
+   * @param event_mod Modifier bitmask from `SDL_KeyboardEvent::mod`.
    * @param live_mod Modifier bitmask from `SDL_GetModState()`.
    * @param ctrl_down Whether left or right Ctrl physical scancode is currently pressed.
    * @param alt_down Whether left or right Alt physical scancode is currently pressed.
    * @param shift_down Whether left or right Shift physical scancode is currently pressed.
-   * @return Combined `KMOD_*` bitmask suitable for `detect_local_hotkey()`.
+   * @return Combined `SDL_KMOD_*` bitmask suitable for `detect_local_hotkey()`.
    */
   uint16_t combine_physical_modifier_mask(
     uint16_t event_mod,
@@ -72,7 +72,7 @@ namespace sidelantern::player {
    * @brief Detect built-in `Ctrl+Alt+Shift+<key>` local player hotkeys.
    *
    * @param scancode Pressed key scancode.
-   * @param sdl_mod Active SDL `KMOD_*` modifier bitmask.
+   * @param sdl_mod Active SDL `SDL_KMOD_*` modifier bitmask.
    * @return Detected `LocalHotkey`, or `LocalHotkey::None`.
    */
   LocalHotkey detect_local_hotkey(SDL_Scancode scancode, uint16_t sdl_mod);
@@ -86,11 +86,11 @@ namespace sidelantern::player {
   int sdl_mouse_button_to_li(uint8_t sdl_button);
 
   /**
-   * @brief Map an `SDL_GameControllerButton` to its Moonlight controller button bitflag.
+   * @brief Map an `SDL_GamepadButton` to its Moonlight controller button bitflag.
    *
-   * @param button SDL game controller button enum.
+   * @param button SDL gamepad button enum.
    * @return Moonlight `*_FLAG` bitmask, or `0` if unmapped.
    */
-  int sdl_controller_button_to_li_flag(SDL_GameControllerButton button);
+  int sdl_controller_button_to_li_flag(SDL_GamepadButton button);
 
 }  // namespace sidelantern::player

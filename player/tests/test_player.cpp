@@ -101,6 +101,7 @@ namespace {
       "fps": 120,
       "bitrateKbps": 45000,
       "codec": "HEVC",
+      "hdr": true,
       "riKeyHex": "0123456789ABCDEF0123456789ABCDEF",
       "riKeyId": 305419896,
       "packetSize": 1392,
@@ -124,6 +125,7 @@ namespace {
     CHECK(cmd.start.fps == 120);
     CHECK(cmd.start.bitrate_kbps == 45000);
     CHECK(cmd.start.codec == "hevc");
+    CHECK(cmd.start.hdr);
     CHECK(cmd.start.ri_key[0] == 0x01 && cmd.start.ri_key[7] == 0xEF && cmd.start.ri_key[15] == 0xEF);
     CHECK(cmd.start.ri_key_id == 0x12345678U);
     CHECK(cmd.start.packet_size == 1392);
@@ -141,6 +143,7 @@ namespace {
     CHECK(cmd.start.fps == 60);
     CHECK(cmd.start.bitrate_kbps == 20000);
     CHECK(cmd.start.codec == "auto");
+    CHECK(!cmd.start.hdr);
     CHECK(cmd.start.mouse_mode == "relative");
     CHECK(cmd.start.packet_size == 1024);
     CHECK(!cmd.start.capture_system_keys);
@@ -188,6 +191,11 @@ namespace {
     std::string bad_mouse_mode =
       R"({"type":"start","hostAddress":"127.0.0.1","rtspSessionUrl":"rtsp://127.0.0.1:48010","riKeyHex":"00112233445566778899AABBCCDDEEFF","mouseMode":"touchpad"})";
     CHECK(!parse_ipc_command(bad_mouse_mode, cmd, code, msg));
+    CHECK(code == "INVALID_START_PARAMS");
+
+    std::string bad_hdr =
+      R"({"type":"start","hostAddress":"127.0.0.1","rtspSessionUrl":"rtsp://127.0.0.1:48010","riKeyHex":"00112233445566778899AABBCCDDEEFF","hdr":"yes"})";
+    CHECK(!parse_ipc_command(bad_hdr, cmd, code, msg));
     CHECK(code == "INVALID_START_PARAMS");
   }
 
@@ -244,6 +252,29 @@ namespace {
     CHECK(select_supported_video_formats("auto", SCM_H264) == VIDEO_FORMAT_H264);
     CHECK(select_supported_video_formats("auto", 0) == VIDEO_FORMAT_H264);
 
+    // HDR10 10-bit format negotiation
+    CHECK(select_supported_video_formats("h264", SCM_HEVC_MAIN10 | SCM_H264, true) == VIDEO_FORMAT_H264);
+    CHECK(
+      select_supported_video_formats("hevc", SCM_H264, true) ==
+      (VIDEO_FORMAT_H265_MAIN10 | VIDEO_FORMAT_H265 | VIDEO_FORMAT_H264)
+    );
+    CHECK(
+      select_supported_video_formats("h265", 0, true) ==
+      (VIDEO_FORMAT_H265_MAIN10 | VIDEO_FORMAT_H265 | VIDEO_FORMAT_H264)
+    );
+    CHECK(
+      select_supported_video_formats("av1", SCM_AV1_MAIN10, true) ==
+      (VIDEO_FORMAT_AV1_MAIN10 | VIDEO_FORMAT_AV1_MAIN8 | VIDEO_FORMAT_H265_MAIN10 | VIDEO_FORMAT_H265 | VIDEO_FORMAT_H264)
+    );
+    CHECK(
+      select_supported_video_formats("auto", SCM_H264 | SCM_HEVC | SCM_HEVC_MAIN10, true) ==
+      (VIDEO_FORMAT_H265_MAIN10 | VIDEO_FORMAT_H265 | VIDEO_FORMAT_H264)
+    );
+    CHECK(
+      select_supported_video_formats("auto", SCM_H264 | SCM_HEVC_MAIN10 | SCM_AV1_MAIN10, true) ==
+      (VIDEO_FORMAT_AV1_MAIN10 | VIDEO_FORMAT_H265_MAIN10 | VIDEO_FORMAT_H265 | VIDEO_FORMAT_H264)
+    );
+
     StartCommand cmd;
     cmd.host_address = "100.64.0.42";
     cmd.rtsp_session_url = "rtsp://127.0.0.1:52010";
@@ -268,6 +299,8 @@ namespace {
     CHECK(sc.packetSize == 1024);
     CHECK(sc.audioConfiguration == AUDIO_CONFIGURATION_STEREO);
     CHECK(sc.supportedVideoFormats == (VIDEO_FORMAT_H265 | VIDEO_FORMAT_H264));
+    CHECK(sc.colorSpace == COLORSPACE_REC_709);
+    CHECK(sc.colorRange == COLOR_RANGE_LIMITED);
     CHECK(sc.clientRefreshRateX100 == 6000);
     CHECK(sc.encryptionFlags == ENCFLG_ALL);
     CHECK(std::memcmp(sc.remoteInputAesKey, cmd.ri_key.data(), 16) == 0);
@@ -286,6 +319,16 @@ namespace {
     CHECK(std::string(si.serverInfoAppVersion) == "7.1.431.-1");
     CHECK(std::string(si.serverInfoGfeVersion) == "3.23.0.74");
     CHECK(si.serverCodecModeSupport == (SCM_H264 | SCM_HEVC));
+
+    // HDR10 stream configuration populates Rec. 2020 + 10-bit profiles
+    cmd.hdr = true;
+    cmd.server_codec_mode_support = SCM_H264 | SCM_HEVC_MAIN10 | SCM_AV1_MAIN10;
+    STREAM_CONFIGURATION hdr_sc {};
+    populate_stream_configuration(cmd, hdr_sc);
+    CHECK((hdr_sc.supportedVideoFormats & VIDEO_FORMAT_H265_MAIN10) != 0);
+    CHECK((hdr_sc.supportedVideoFormats & VIDEO_FORMAT_AV1_MAIN10) != 0);
+    CHECK(hdr_sc.colorSpace == COLORSPACE_REC_2020);
+    CHECK(hdr_sc.colorRange == COLOR_RANGE_LIMITED);
   }
 
   /**
@@ -317,14 +360,14 @@ namespace {
     auto unk = sdl_scancode_to_vk(SDL_SCANCODE_UNKNOWN);
     CHECK(unk.vk == 0 && !unk.extended);
 
-    const char mods = sdl_keymod_to_li_modifiers(KMOD_LCTRL | KMOD_RSHIFT | KMOD_LALT | KMOD_LGUI, true);
+    const char mods = sdl_keymod_to_li_modifiers(SDL_KMOD_LCTRL | SDL_KMOD_RSHIFT | SDL_KMOD_LALT | SDL_KMOD_LGUI, true);
     CHECK(mods == (MODIFIER_CTRL | MODIFIER_SHIFT | MODIFIER_ALT | MODIFIER_META | MODIFIER_EXTENDED));
 
-    const uint16_t chord = KMOD_LCTRL | KMOD_LALT | KMOD_LSHIFT;
+    const uint16_t chord = SDL_KMOD_LCTRL | SDL_KMOD_LALT | SDL_KMOD_LSHIFT;
     CHECK(detect_local_hotkey(SDL_SCANCODE_Q, chord) == LocalHotkey::Quit);
     CHECK(detect_local_hotkey(SDL_SCANCODE_Z, chord) == LocalHotkey::ToggleGrab);
     CHECK(detect_local_hotkey(SDL_SCANCODE_F, chord) == LocalHotkey::ToggleFullscreen);
-    CHECK(detect_local_hotkey(SDL_SCANCODE_Q, KMOD_LCTRL | KMOD_LSHIFT) == LocalHotkey::None);
+    CHECK(detect_local_hotkey(SDL_SCANCODE_Q, SDL_KMOD_LCTRL | SDL_KMOD_LSHIFT) == LocalHotkey::None);
     CHECK(detect_local_hotkey(SDL_SCANCODE_A, chord) == LocalHotkey::None);
 
     CHECK(sdl_mouse_button_to_li(SDL_BUTTON_LEFT) == BUTTON_LEFT);
@@ -334,10 +377,13 @@ namespace {
     CHECK(sdl_mouse_button_to_li(SDL_BUTTON_X2) == BUTTON_X2);
     CHECK(sdl_mouse_button_to_li(99) == 0);
 
-    CHECK(sdl_controller_button_to_li_flag(SDL_CONTROLLER_BUTTON_A) == A_FLAG);
-    CHECK(sdl_controller_button_to_li_flag(SDL_CONTROLLER_BUTTON_START) == PLAY_FLAG);
-    CHECK(sdl_controller_button_to_li_flag(SDL_CONTROLLER_BUTTON_DPAD_UP) == UP_FLAG);
-    CHECK(sdl_controller_button_to_li_flag(SDL_CONTROLLER_BUTTON_GUIDE) == SPECIAL_FLAG);
+    CHECK(sdl_controller_button_to_li_flag(SDL_GAMEPAD_BUTTON_SOUTH) == A_FLAG);
+    CHECK(sdl_controller_button_to_li_flag(SDL_GAMEPAD_BUTTON_EAST) == B_FLAG);
+    CHECK(sdl_controller_button_to_li_flag(SDL_GAMEPAD_BUTTON_WEST) == X_FLAG);
+    CHECK(sdl_controller_button_to_li_flag(SDL_GAMEPAD_BUTTON_NORTH) == Y_FLAG);
+    CHECK(sdl_controller_button_to_li_flag(SDL_GAMEPAD_BUTTON_START) == PLAY_FLAG);
+    CHECK(sdl_controller_button_to_li_flag(SDL_GAMEPAD_BUTTON_DPAD_UP) == UP_FLAG);
+    CHECK(sdl_controller_button_to_li_flag(SDL_GAMEPAD_BUTTON_GUIDE) == SPECIAL_FLAG);
 
     // Aspect-ratio-preserving dst rect tests
     auto fit = compute_video_dst_rect(1920, 1080, 1920, 1080);
@@ -391,14 +437,28 @@ namespace {
     CHECK(decoder.setup(VIDEO_FORMAT_H264, 1920, 1080, 60) == 0);
     CHECK(decoder.active_width() == 1920);
     CHECK(decoder.active_height() == 1080);
+    CHECK(!decoder.is_10bit());
     decoder.cleanup();
 
     CHECK(decoder.setup(VIDEO_FORMAT_H265, 2560, 1440, 60) == 0);
     CHECK(decoder.active_width() == 2560);
     CHECK(decoder.active_height() == 1440);
+    CHECK(!decoder.is_10bit());
     decoder.cleanup();
 
+    CHECK(decoder.setup(VIDEO_FORMAT_H265_MAIN10, 3840, 2160, 60) == 0);
+    CHECK(decoder.active_width() == 3840);
+    CHECK(decoder.active_height() == 2160);
+    CHECK(decoder.is_10bit());
+    decoder.cleanup();
+    CHECK(!decoder.is_10bit());
+
     CHECK(decoder.setup(VIDEO_FORMAT_AV1_MAIN8, 1920, 1080, 60) == 0);
+    CHECK(!decoder.is_10bit());
+    decoder.cleanup();
+
+    CHECK(decoder.setup(VIDEO_FORMAT_AV1_MAIN10, 2560, 1440, 60) == 0);
+    CHECK(decoder.is_10bit());
     decoder.cleanup();
   }
 
@@ -417,7 +477,7 @@ namespace {
     CHECK(!parse_ipc_command(raw_bad, cmd, code, msg));
 
     CHECK(
-      detect_local_hotkey(SDL_SCANCODE_S, static_cast<uint16_t>(KMOD_LCTRL | KMOD_LALT | KMOD_LSHIFT)) ==
+      detect_local_hotkey(SDL_SCANCODE_S, static_cast<uint16_t>(SDL_KMOD_LCTRL | SDL_KMOD_LALT | SDL_KMOD_LSHIFT)) ==
       LocalHotkey::ToggleStatsOverlay
     );
     const uint16_t physical_only_mod = combine_physical_modifier_mask(0, 0, true, true, true);
@@ -428,7 +488,9 @@ namespace {
 
     CHECK(video_format_label(VIDEO_FORMAT_H264) == "H.264");
     CHECK(video_format_label(VIDEO_FORMAT_H265) == "HEVC");
+    CHECK(video_format_label(VIDEO_FORMAT_H265_MAIN10) == "HEVC");
     CHECK(video_format_label(VIDEO_FORMAT_AV1_MAIN8) == "AV1");
+    CHECK(video_format_label(VIDEO_FORMAT_AV1_MAIN10) == "AV1");
 
     OverlayMetrics metrics;
     metrics.width = 2560;
@@ -444,6 +506,14 @@ namespace {
     CHECK(lines[0] == "VIDEO  2560x1440  60.0 / 59.8 FPS");
     CHECK(lines[1] == "CODEC  HEVC (HW)");
     CHECK(lines[2] == "NET    RTT 3 MS  22.5 MBPS");
+
+    metrics.is_10bit = true;
+    const auto lines_10b = format_stats_overlay_lines(metrics);
+    CHECK(lines_10b[1] == "CODEC  HEVC 10B (HW)");
+
+    metrics.hdr_active = true;
+    const auto lines_hdr = format_stats_overlay_lines(metrics);
+    CHECK(lines_hdr[1] == "CODEC  HEVC 10B HDR (HW)");
   }
 
 }  // namespace
