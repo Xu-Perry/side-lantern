@@ -38,6 +38,9 @@
 
 // platform-specific includes
 #ifdef _WIN32
+  // windows.h must precede cfgmgr32.h and setupapi.h for base Win32 types.
+  #include <windows.h>
+
   #include "platform/windows/utf_utils.h"
 
   #include <cfgmgr32.h>
