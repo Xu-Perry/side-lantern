@@ -198,22 +198,6 @@
     <string name="sl_shortcut_editor_key">Key</string>
     <string name="sl_shortcut_editor_name_too_long">Names can contain up to 64 characters.</string>
 
-    <!-- Remote lock-screen unlock -->
-    <string name="sl_lock_screen_title">Mac is Locked</string>
-    <string name="sl_lock_screen_message">Enter your macOS login password to unlock the screen and start streaming.</string>
-    <string name="sl_lock_screen_password_hint">Password</string>
-    <string name="sl_lock_screen_unlock">Unlock</string>
-    <string name="sl_lock_screen_unlocking">Unlocking…</string>
-    <string name="sl_lock_screen_unsupported_message">Your Mac is locked and remote unlock is not enabled. To enable it on your Mac, open:\n\nSystem Settings → General → Sharing → Screen Sharing</string>
-    <string name="sl_lock_screen_continue_anyway">Continue Anyway</string>
-    <string name="sl_lock_screen_error_empty_password">Please enter your password.</string>
-    <string name="sl_lock_screen_error_invalid_credentials">Incorrect password. Please try again.</string>
-    <string name="sl_lock_screen_error_screen_sharing_disabled">Screen Sharing is disabled on your Mac. Enable it in System Settings → General → Sharing → Screen Sharing.</string>
-    <string name="sl_lock_screen_error_still_locked">The Mac is still locked. Please try again.</string>
-    <string name="sl_lock_screen_error_unsupported_platform">Remote unlock is not supported on this host.</string>
-    <string name="sl_lock_screen_error_invalid_request">Invalid unlock request. Please enter your password and try again.</string>
-    <string name="sl_lock_screen_error_connection">Could not reach the host to unlock. Check your connection and try again.</string>
-
     <!-- Remote Access (Embedded Tailscale) -->
     <string name="sl_ts_title">Remote Access</string>
     <string name="sl_ts_dialog_title">Remote Access (Tailscale)</string>
@@ -249,9 +233,6 @@
     <string name="sl_remove_device">Remove Device</string>
     <string name="sl_display_modes">Virtual Display</string>
     <string name="sl_display_modes_title">Choose Display Mode</string>
-    <string name="sl_lock_screen_unlock_action">Remote Unlock</string>
-    <string name="sl_lock_screen_already_unlocked">This host is already unlocked.</string>
-    <string name="sl_lock_screen_not_supported_toast">Remote unlock is not available on this host.</string>
     <string name="sl_settings_cat_video">Video &amp; Frame Rate</string>
     <string name="sl_settings_cat_audio">Audio</string>
     <string name="sl_settings_cat_input">Input &amp; Touch</string>

@@ -19,7 +19,7 @@ An Android streaming client derived from [Moonlight Android](https://github.com/
 - **Live stream controls**: Hot-switch resolution, frame rate, bitrate, and touch modes (Touchpad, Touchscreen, Native Multi-Touch) without reconnecting; supports portrait and landscape streaming.
 - **Streaming keyboard & shortcuts**: Docked shortcut bar with lockable modifiers, custom shortcuts, and one-shot Show Desktop adapted to Windows and macOS hosts.
 - **Optional embedded Tailscale**: Built-in userspace Tailscale (`<device>-sl-android`) with P2P/DERP path status and automatic background/network recovery; LAN and external Tailscale continue to work normally.
-- **Remote lock-screen unlock & file transfer**: Unlock locked hosts remotely and transfer files with chunked resume over certificate-pinned HTTPS.
+- **File transfer**: Transfer files with chunked resume over certificate-pinned HTTPS.
 - **Localization**: English and Simplified Chinese (`zh-CN`).
 
 ## Building

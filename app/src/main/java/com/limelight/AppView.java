@@ -33,7 +33,6 @@ import com.limelight.ui.SideLanternTheme;
 import com.limelight.utils.CacheHelper;
 import com.limelight.utils.Dialog;
 import com.limelight.utils.HelpLauncher;
-import com.limelight.utils.LockScreenPrompt;
 import com.limelight.utils.ServerHelper;
 import com.limelight.utils.ShortcutHelper;
 import com.limelight.utils.SpinnerDialog;
@@ -860,12 +859,6 @@ public class AppView extends Activity implements FileTransferManager.Listener {
 
         boolean onlinePaired = computer.state == ComputerDetails.State.ONLINE
                 && computer.pairState == PairingManager.PairState.PAIRED;
-
-        if (onlinePaired && computer.serverCert != null && managerBinder != null) {
-            labels.add(getString(R.string.sl_lock_screen_unlock_action));
-            actions.add(() -> LockScreenPrompt.promptManualUnlock(
-                    AppView.this, computer, managerBinder.getUniqueId()));
-        }
 
         if (onlinePaired && managerBinder != null) {
             labels.add(getString(R.string.pcview_menu_unpair_pc));

@@ -487,49 +487,6 @@ public class NvHTTP {
         }
     }
 
-    public LockScreenStatus getLockScreenStatus() {
-        if (serverCert == null) {
-            return LockScreenStatus.unsupported(0);
-        }
-        try {
-            HttpUrl httpsBase = getHttpsUrl(true);
-            Request request = LockScreenStatus.buildStatusRequest(httpsBase);
-            if (request == null) {
-                return LockScreenStatus.unsupported(0);
-            }
-            LockScreenClient.HttpResponse response = LockScreenClient.executeWithClient(
-                    createPairedHttpsClient(LockScreenClient.STATUS_TIMEOUT_SECONDS, false), request);
-            return LockScreenStatus.parse(response.code, response.body);
-        } catch (IOException e) {
-            LimeLog.warning("Failed to query /sidelantern/v1/lock-screen: " + e.getMessage());
-            return LockScreenStatus.unsupported(0);
-        }
-    }
-
-    public LockScreenStatus.UnlockResult unlockLockScreen(String password) {
-        if (password == null || password.isEmpty()) {
-            return new LockScreenStatus.UnlockResult(
-                    400, false, true, LockScreenStatus.REASON_INVALID_REQUEST, false);
-        }
-        if (serverCert == null) {
-            return LockScreenStatus.UnlockResult.networkFailure();
-        }
-        try {
-            HttpUrl httpsBase = getHttpsUrl(true);
-            Request request = LockScreenStatus.buildUnlockRequest(httpsBase, password);
-            if (request == null) {
-                return new LockScreenStatus.UnlockResult(
-                        400, false, true, LockScreenStatus.REASON_INVALID_REQUEST, false);
-            }
-            LockScreenClient.HttpResponse response = LockScreenClient.executeWithClient(
-                    createPairedHttpsClient(LockScreenClient.UNLOCK_TIMEOUT_SECONDS, false), request);
-            return LockScreenStatus.UnlockResult.parse(response.code, response.body);
-        } catch (IOException e) {
-            LimeLog.warning("Lock screen unlock request failed: " + e.getClass().getSimpleName());
-            return LockScreenStatus.UnlockResult.networkFailure();
-        }
-    }
-
     private HttpUrl getCompleteUrl(HttpUrl baseUrl, String path, String query) {
         return baseUrl.newBuilder()
                 .addPathSegment(path)
