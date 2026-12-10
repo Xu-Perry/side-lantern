@@ -100,12 +100,12 @@ namespace sidelantern::player {
   }
 
   void PlayerApp::push_sdl_wake_event(const std::shared_ptr<SharedIpcState> &shared) {
-    const uint32_t event_type = shared->sdl_wake_event.load(std::memory_order_acquire);
-    if (event_type == 0) {
+    std::lock_guard<std::mutex> lock(shared->sdl_mutex);
+    if (!shared->sdl_alive || shared->sdl_wake_event == 0) {
       return;
     }
     SDL_Event ev {};
-    ev.type = event_type;
+    ev.type = shared->sdl_wake_event;
     SDL_PushEvent(&ev);
   }
 
@@ -246,6 +246,7 @@ namespace sidelantern::player {
     }
 
     shared_->stop_requested.store(true, std::memory_order_release);
+    release_pressed_keys();
     stop_connection_worker();
     shutdown_sdl_session();
 
@@ -279,8 +280,11 @@ namespace sidelantern::player {
     sdl_initialized_ = true;
 
     const uint32_t wake_id = SDL_RegisterEvents(1);
-    if (wake_id != static_cast<uint32_t>(-1)) {
-      shared_->sdl_wake_event.store(wake_id, std::memory_order_release);
+    sdl_wake_event_ = (wake_id != static_cast<uint32_t>(-1)) ? wake_id : 0;
+    {
+      std::lock_guard<std::mutex> lock(shared_->sdl_mutex);
+      shared_->sdl_wake_event = sdl_wake_event_;
+      shared_->sdl_alive = true;
     }
 
     int win_w = cmd.width;
@@ -330,8 +334,12 @@ namespace sidelantern::player {
     SDL_RenderPresent(renderer_);
 
     capture_system_keys_ = cmd.capture_system_keys;
+    absolute_mouse_mode_ = (cmd.mouse_mode == "absolute");
     fullscreen_ = cmd.fullscreen;
     mouse_captured_ = false;
+    initial_grab_applied_ = false;
+    initial_gamepads_announced_ = false;
+    pressed_keys_.clear();
     apply_input_grab();
 
     const int num_joysticks = SDL_NumJoysticks();
@@ -350,7 +358,12 @@ namespace sidelantern::player {
   }
 
   void PlayerApp::shutdown_sdl_session() {
-    shared_->sdl_wake_event.store(0, std::memory_order_release);
+    {
+      std::lock_guard<std::mutex> lock(shared_->sdl_mutex);
+      shared_->sdl_alive = false;
+      shared_->sdl_wake_event = 0;
+    }
+    sdl_wake_event_ = 0;
     video_decoder_.set_frame_ready_callback(nullptr);
 
     {
@@ -416,7 +429,7 @@ namespace sidelantern::player {
       dr_callbacks.stop = &PlayerApp::cb_video_stop;
       dr_callbacks.cleanup = &PlayerApp::cb_video_cleanup;
       dr_callbacks.submitDecodeUnit = &PlayerApp::cb_video_submit;
-      dr_callbacks.capabilities = CAPABILITY_DIRECT_SUBMIT;
+      dr_callbacks.capabilities = 0;
 
       AUDIO_RENDERER_CALLBACKS ar_callbacks {};
       LiInitializeAudioCallbacks(&ar_callbacks);
@@ -527,12 +540,61 @@ namespace sidelantern::player {
     SDL_SetWindowFullscreen(window_, fullscreen_ ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
   }
 
+  void PlayerApp::release_pressed_keys() {
+    if (pressed_keys_.empty()) {
+      return;
+    }
+    const bool is_streaming = streaming_.load(std::memory_order_acquire);
+    for (const auto &entry : pressed_keys_) {
+      const KeyMapping &mapping = entry.second;
+      if (is_streaming && mapping.vk != 0) {
+        const char modifiers = mapping.extended ? MODIFIER_EXTENDED : 0;
+        LiSendKeyboardEvent2(static_cast<short>(0x8000 | mapping.vk), KEY_ACTION_UP, modifiers, 0);
+      }
+    }
+    pressed_keys_.clear();
+  }
+
+  void PlayerApp::announce_connected_gamepads() {
+    if (!streaming_.load(std::memory_order_acquire)) {
+      return;
+    }
+    uint16_t mask = 0;
+    std::array<bool, 16> present {};
+    {
+      std::lock_guard<std::mutex> lock(gamepads_mutex_);
+      mask = active_gamepad_mask();
+      for (int i = 0; i < static_cast<int>(gamepads_.size()); ++i) {
+        present[i] = (gamepads_[i].controller != nullptr);
+      }
+    }
+    for (int i = 0; i < static_cast<int>(present.size()); ++i) {
+      if (!present[i]) {
+        continue;
+      }
+      LiSendControllerArrivalEvent(
+        static_cast<uint8_t>(i),
+        mask,
+        LI_CTYPE_XBOX,
+        0xFFFF,
+        LI_CCAP_ANALOG_TRIGGERS | LI_CCAP_RUMBLE
+      );
+      send_gamepad_state(i);
+    }
+  }
+
   void PlayerApp::handle_sdl_event(const SDL_Event &ev) {
-    if (ev.type == shared_->sdl_wake_event.load(std::memory_order_acquire)) {
-      if (streaming_.load(std::memory_order_acquire) && !initial_grab_applied_ && window_ != nullptr && (SDL_GetWindowFlags(window_) & SDL_WINDOW_INPUT_FOCUS) != 0) {
-        initial_grab_applied_ = true;
-        mouse_captured_ = true;
-        apply_input_grab();
+    if (sdl_wake_event_ != 0 && ev.type == sdl_wake_event_) {
+      if (streaming_.load(std::memory_order_acquire)) {
+        if (!initial_gamepads_announced_) {
+          initial_gamepads_announced_ = true;
+          announce_connected_gamepads();
+        }
+        if (!absolute_mouse_mode_ && !initial_grab_applied_ && window_ != nullptr && (SDL_GetWindowFlags(window_) & SDL_WINDOW_INPUT_FOCUS) != 0) {
+          initial_grab_applied_ = true;
+          mouse_captured_ = true;
+          apply_input_grab();
+        }
       }
       return;
     }
@@ -546,6 +608,7 @@ namespace sidelantern::player {
         if (ev.window.event == SDL_WINDOWEVENT_CLOSE) {
           running_ = false;
         } else if (ev.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
+          release_pressed_keys();
           if (mouse_captured_) {
             mouse_captured_ = false;
             apply_input_grab();
@@ -557,29 +620,44 @@ namespace sidelantern::player {
       case SDL_KEYUP:
         {
           const bool is_down = (ev.type == SDL_KEYDOWN);
-          if (is_down && ev.key.repeat == 0) {
+          if (is_down && ev.key.repeat != 0) {
+            return;
+          }
+          if (is_down) {
             const LocalHotkey hotkey = detect_local_hotkey(ev.key.keysym.scancode, ev.key.keysym.mod);
             if (hotkey == LocalHotkey::Quit) {
+              release_pressed_keys();
               running_ = false;
               return;
             }
             if (hotkey == LocalHotkey::ToggleGrab) {
+              release_pressed_keys();
               mouse_captured_ = !mouse_captured_;
               apply_input_grab();
               return;
             }
             if (hotkey == LocalHotkey::ToggleFullscreen) {
+              release_pressed_keys();
               toggle_fullscreen();
               return;
             }
           }
 
           if (!streaming_.load(std::memory_order_acquire)) {
+            if (!is_down) {
+              pressed_keys_.erase(static_cast<int>(ev.key.keysym.scancode));
+            }
             return;
           }
 
           const KeyMapping mapping = sdl_scancode_to_vk(ev.key.keysym.scancode);
           if (mapping.vk == 0) {
+            return;
+          }
+          const int scancode_key = static_cast<int>(ev.key.keysym.scancode);
+          if (is_down) {
+            pressed_keys_[scancode_key] = mapping;
+          } else if (pressed_keys_.erase(scancode_key) == 0) {
             return;
           }
           const char modifiers = sdl_keymod_to_li_modifiers(ev.key.keysym.mod, mapping.extended);
@@ -624,7 +702,7 @@ namespace sidelantern::player {
           if (!streaming_.load(std::memory_order_acquire)) {
             return;
           }
-          if (ev.type == SDL_MOUSEBUTTONDOWN && !mouse_captured_) {
+          if (ev.type == SDL_MOUSEBUTTONDOWN && !mouse_captured_ && !absolute_mouse_mode_) {
             mouse_captured_ = true;
             apply_input_grab();
           }

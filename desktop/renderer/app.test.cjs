@@ -633,3 +633,61 @@ test('dual-role remote devices dashboard supports filtering, adding custom-port 
   assert.equal(lastCall[1].bitrateKbps, 40000);
   assert.equal(lastCall[1].captureSystemKeys, true);
 });
+
+test('remote device unpair, async player.error surfacing, and host unpair error handling', async () => {
+  const calls = [];
+  const base = getState({
+    phase: 'running',
+    allowRemoteControl: true,
+    devices: [{ id: 'client-1', name: 'Moonlight Pad', enabled: true }],
+    remoteDevices: [
+      { id: 'host:1', name: 'STUDIO-PC', address: '192.168.1.28', port: 47989, route: 'lan', platform: 'windows', paired: true, online: true }
+    ]
+  });
+
+  const renderer = mount(base, undefined, undefined, {
+    async unpairRemoteHost(id) {
+      calls.push(['unpairRemoteHost', id]);
+      return {
+        ...base,
+        remoteDevices: base.remoteDevices.map(d => d.id === id ? { ...d, paired: false } : d)
+      };
+    },
+    async unpair(id) {
+      calls.push(['unpair', id]);
+      throw new Error('Failed to unpair client');
+    }
+  });
+  await nextTurn();
+
+  // Paired remote device renders an Unpair button that confirms and invokes api.unpairRemoteHost
+  const remoteRow = renderer.element('remote-device-list').children[0];
+  const remoteActions = remoteRow.children[3];
+  const unpairRemoteBtn = remoteActions.children.find(b => /unpair|解除配对/i.test(b.textContent));
+  assert.ok(unpairRemoteBtn, 'expected Unpair button on paired remote host row');
+  unpairRemoteBtn.handlers.get('click')();
+  assert.equal(renderer.element('confirm-dialog').open, true);
+  renderer.element('confirm-action').handlers.get('click')();
+  await nextTurn();
+  assert.deepEqual(calls[0], ['unpairRemoteHost', 'host:1']);
+
+  // Asynchronous player.phase === 'error' surfaces player.error in the action notice
+  renderer.publish({
+    ...base,
+    player: { available: true, phase: 'error', error: 'RTSP handshake failed (error -1)' }
+  });
+  assert.equal(renderer.element('action-notice').hidden, false);
+  assert.equal(renderer.element('action-message').textContent, 'RTSP handshake failed (error -1)');
+
+  // Host paired client unpair is wrapped in run(...) so errors surface via showError
+  const hostDeviceRow = renderer.element('devices').children[0];
+  const hostUnpairBtn = hostDeviceRow.children.find(c => /unpair|解除配对/i.test(c.textContent));
+  assert.ok(hostUnpairBtn);
+  hostUnpairBtn.handlers.get('click')();
+  assert.equal(renderer.element('confirm-dialog').open, true);
+  renderer.element('confirm-action').handlers.get('click')();
+  await nextTurn();
+  assert.deepEqual(calls[1], ['unpair', 'client-1']);
+  assert.equal(renderer.element('action-notice').hidden, false);
+  assert.match(renderer.element('action-message').textContent, /Failed to unpair client/);
+});

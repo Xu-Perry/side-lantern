@@ -104,6 +104,7 @@ namespace {
       "riKeyId": 305419896,
       "packetSize": 1392,
       "captureSystemKeys": true,
+      "mouseMode": "ABSOLUTE",
       "fullscreen": true,
       "title": "Studio PC · Desktop"
     })";
@@ -126,6 +127,7 @@ namespace {
     CHECK(cmd.start.ri_key_id == 0x12345678U);
     CHECK(cmd.start.packet_size == 1392);
     CHECK(cmd.start.capture_system_keys);
+    CHECK(cmd.start.mouse_mode == "absolute");
     CHECK(cmd.start.fullscreen);
     CHECK(cmd.start.title == "Studio PC · Desktop");
 
@@ -138,6 +140,7 @@ namespace {
     CHECK(cmd.start.fps == 60);
     CHECK(cmd.start.bitrate_kbps == 20000);
     CHECK(cmd.start.codec == "auto");
+    CHECK(cmd.start.mouse_mode == "relative");
     CHECK(cmd.start.packet_size == 1024);
     CHECK(!cmd.start.capture_system_keys);
     CHECK(!cmd.start.fullscreen);
@@ -179,6 +182,11 @@ namespace {
     std::string bad_dims =
       R"({"type":"start","hostAddress":"127.0.0.1","rtspSessionUrl":"rtsp://127.0.0.1:48010","riKeyHex":"00112233445566778899AABBCCDDEEFF","width":0})";
     CHECK(!parse_ipc_command(bad_dims, cmd, code, msg));
+    CHECK(code == "INVALID_START_PARAMS");
+
+    std::string bad_mouse_mode =
+      R"({"type":"start","hostAddress":"127.0.0.1","rtspSessionUrl":"rtsp://127.0.0.1:48010","riKeyHex":"00112233445566778899AABBCCDDEEFF","mouseMode":"touchpad"})";
+    CHECK(!parse_ipc_command(bad_mouse_mode, cmd, code, msg));
     CHECK(code == "INVALID_START_PARAMS");
   }
 

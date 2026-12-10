@@ -3,6 +3,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"encoding/binary"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"net"
@@ -417,5 +421,213 @@ func TestOutboundProxyRewritesRTSPSetupServerPorts(t *testing.T) {
 	}
 	if strings.Contains(got, "server_port=47998") || strings.Contains(got, "server_port=47999") || strings.Contains(got, "server_port=48000") {
 		t.Fatalf("remote server_port leaked into RTSP response: %q", got)
+	}
+}
+
+func sealHostRTSPFrame(t *testing.T, key []byte, seq uint32, plaintext string) []byte {
+	t.Helper()
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		t.Fatalf("aes.NewCipher: %v", err)
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		t.Fatalf("cipher.NewGCM: %v", err)
+	}
+	iv := buildEncryptedRTSPIV(seq, 'H')
+	sealed := gcm.Seal(nil, iv[:], []byte(plaintext), nil)
+	ciphertext := sealed[:len(plaintext)]
+	tag := sealed[len(plaintext):]
+
+	frame := make([]byte, encryptedRTSPHeaderSize+len(ciphertext))
+	binary.BigEndian.PutUint32(frame[0:4], encryptedRTSPBit|uint32(len(ciphertext)))
+	binary.BigEndian.PutUint32(frame[4:8], seq)
+	copy(frame[8:24], tag)
+	copy(frame[24:], ciphertext)
+	return frame
+}
+
+func unsealHostRTSPFrames(t *testing.T, key []byte, raw []byte) []string {
+	t.Helper()
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		t.Fatalf("aes.NewCipher: %v", err)
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		t.Fatalf("cipher.NewGCM: %v", err)
+	}
+
+	var frames []string
+	offset := 0
+	for offset < len(raw) {
+		if len(raw)-offset < encryptedRTSPHeaderSize {
+			t.Fatalf("truncated encrypted RTSP header at offset %d", offset)
+		}
+		typeAndLen := binary.BigEndian.Uint32(raw[offset : offset+4])
+		if typeAndLen&encryptedRTSPBit == 0 {
+			t.Fatalf("expected ENCRYPTED_RTSP_BIT set at offset %d, got 0x%08x", offset, typeAndLen)
+		}
+		payloadLen := int(typeAndLen &^ encryptedRTSPBit)
+		seq := binary.BigEndian.Uint32(raw[offset+4 : offset+8])
+		tag := raw[offset+8 : offset+24]
+		offset += encryptedRTSPHeaderSize
+		if len(raw)-offset < payloadLen {
+			t.Fatalf("truncated encrypted RTSP payload: need %d have %d", payloadLen, len(raw)-offset)
+		}
+		ciphertext := raw[offset : offset+payloadLen]
+		offset += payloadLen
+
+		iv := buildEncryptedRTSPIV(seq, 'H')
+		combined := make([]byte, payloadLen+len(tag))
+		copy(combined, ciphertext)
+		copy(combined[payloadLen:], tag)
+		plaintext, err := gcm.Open(nil, iv[:], combined, nil)
+		if err != nil {
+			t.Fatalf("decrypt frame seq=%d failed: %v", seq, err)
+		}
+		frames = append(frames, string(plaintext))
+	}
+	return frames
+}
+
+func TestCopyWithEncryptedRTSPServerPortRewriteLengthChanges(t *testing.T) {
+	key, err := hex.DecodeString("00112233445566778899AABBCCDDEEFF")
+	if err != nil {
+		t.Fatalf("decode key: %v", err)
+	}
+
+	// Cover 5-digit -> 4-digit (shrink), 4-digit -> 5-digit (grow), same-length, and untouched DESCRIBE frame.
+	portMap := map[int]int{
+		47998: 5101,  // 5 -> 4 digits
+		4799:  51002, // 4 -> 5 digits
+		48000: 51003, // 5 -> 5 digits
+	}
+
+	plainFrames := []string{
+		"RTSP/1.0 200 OK\r\nCSeq: 1\r\n\r\na=x-ss-general.featureFlags:1\n",
+		"RTSP/1.0 200 OK\r\nCSeq: 2\r\nSession: DEADBEEFCAFE;timeout = 90\r\nTransport: server_port=47998\r\nX-SS-Ping-Payload: AAAA\r\n\r\n",
+		"RTSP/1.0 200 OK\r\nCSeq: 3\r\nSession: DEADBEEFCAFE;timeout = 90\r\nTransport: server_port=4799\r\nX-SS-Connect-Data: 1234\r\n\r\n",
+		"RTSP/1.0 200 OK\r\nCSeq: 4\r\nSession: DEADBEEFCAFE;timeout = 90\r\nTransport: server_port=48000\r\nX-SS-Ping-Payload: AAAA\r\n\r\n",
+	}
+	wantFrames := []string{
+		plainFrames[0],
+		"RTSP/1.0 200 OK\r\nCSeq: 2\r\nSession: DEADBEEFCAFE;timeout = 90\r\nTransport: server_port=5101\r\nX-SS-Ping-Payload: AAAA\r\n\r\n",
+		"RTSP/1.0 200 OK\r\nCSeq: 3\r\nSession: DEADBEEFCAFE;timeout = 90\r\nTransport: server_port=51002\r\nX-SS-Connect-Data: 1234\r\n\r\n",
+		"RTSP/1.0 200 OK\r\nCSeq: 4\r\nSession: DEADBEEFCAFE;timeout = 90\r\nTransport: server_port=51003\r\nX-SS-Ping-Payload: AAAA\r\n\r\n",
+	}
+
+	var wire bytes.Buffer
+	for i, pf := range plainFrames {
+		wire.Write(sealHostRTSPFrame(t, key, uint32(i+1), pf))
+	}
+
+	// Test across split TCP read boundaries (including splitting inside 24-byte header).
+	for _, chunkSize := range []int{1, 5, 19, 64, wire.Len()} {
+		raw := wire.Bytes()
+		var chunks [][]byte
+		for i := 0; i < len(raw); i += chunkSize {
+			end := i + chunkSize
+			if end > len(raw) {
+				end = len(raw)
+			}
+			chunks = append(chunks, raw[i:end])
+		}
+		var out bytes.Buffer
+		if _, err := copyWithRTSPServerPortRewriteOrEncrypted(&out, &chunkedReader{chunks: chunks}, portMap, func() []byte { return key }); err != nil {
+			t.Fatalf("chunkSize=%d: unexpected error: %v", chunkSize, err)
+		}
+		gotFrames := unsealHostRTSPFrames(t, key, out.Bytes())
+		if !slices.Equal(gotFrames, wantFrames) {
+			t.Fatalf("chunkSize=%d:\ngot:  %#v\nwant: %#v", chunkSize, gotFrames, wantFrames)
+		}
+	}
+
+	// Verify plaintext rtsp:// stream still falls back cleanly even when an AES key is configured.
+	plaintextInput := "RTSP/1.0 200 OK\r\nCSeq: 2\r\nTransport: server_port=47998\r\n\r\n"
+	var plainOut bytes.Buffer
+	if _, err := copyWithRTSPServerPortRewriteOrEncrypted(&plainOut, strings.NewReader(plaintextInput), portMap, func() []byte { return key }); err != nil {
+		t.Fatalf("plaintext fallback failed: %v", err)
+	}
+	if plainOut.String() != "RTSP/1.0 200 OK\r\nCSeq: 2\r\nTransport: server_port=5101\r\n\r\n" {
+		t.Fatalf("unexpected plaintext fallback output: %q", plainOut.String())
+	}
+}
+
+func TestOutboundProxyRewritesEncryptedRTSPSetupServerPorts(t *testing.T) {
+	keyHex := "FEDCBA98765432100123456789ABCDEF"
+	key, err := hex.DecodeString(keyHex)
+	if err != nil {
+		t.Fatalf("decode key: %v", err)
+	}
+
+	rtspServer, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen mock rtsp: %v", err)
+	}
+	defer rtspServer.Close()
+
+	go func() {
+		conn, err := rtspServer.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+
+		reqBuf := make([]byte, 256)
+		_, _ = conn.Read(reqBuf)
+
+		msgs := []string{
+			"RTSP/1.0 200 OK\r\nCSeq: 1\r\nTransport: server_port=47998\r\n\r\n",
+			"RTSP/1.0 200 OK\r\nCSeq: 2\r\nTransport: server_port=47999\r\n\r\n",
+			"RTSP/1.0 200 OK\r\nCSeq: 3\r\nTransport: server_port=48000\r\n\r\n",
+		}
+		for i, m := range msgs {
+			_, _ = conn.Write(sealHostRTSPFrame(t, key, uint32(i+1), m))
+		}
+	}()
+
+	dialer := &fakeDialer{
+		tcpPorts: map[string]string{
+			"100.64.0.50:48010": rtspServer.Addr().String(),
+		},
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	proxy := &OutboundProxy{}
+	ports, err := proxy.SelectTarget(ctx, dialer, "100.64.0.50", 47989)
+	if err != nil {
+		t.Fatalf("SelectTarget failed: %v", err)
+	}
+	defer proxy.Close()
+
+	if err := proxy.SetRTSPKeyHex(keyHex); err != nil {
+		t.Fatalf("SetRTSPKeyHex failed: %v", err)
+	}
+
+	client, err := net.DialTimeout("tcp4", fmt.Sprintf("127.0.0.1:%d", ports.RTSP), time.Second)
+	if err != nil {
+		t.Fatalf("dial local RTSP proxy: %v", err)
+	}
+	defer client.Close()
+
+	if _, err := client.Write([]byte("SETUP")); err != nil {
+		t.Fatalf("write SETUP: %v", err)
+	}
+	_ = client.SetReadDeadline(time.Now().Add(2 * time.Second))
+	raw, err := io.ReadAll(client)
+	if err != nil {
+		t.Fatalf("read encrypted RTSP responses: %v", err)
+	}
+	gotFrames := unsealHostRTSPFrames(t, key, raw)
+	wantFrames := []string{
+		fmt.Sprintf("RTSP/1.0 200 OK\r\nCSeq: 1\r\nTransport: server_port=%d\r\n\r\n", ports.Video),
+		fmt.Sprintf("RTSP/1.0 200 OK\r\nCSeq: 2\r\nTransport: server_port=%d\r\n\r\n", ports.Control),
+		fmt.Sprintf("RTSP/1.0 200 OK\r\nCSeq: 3\r\nTransport: server_port=%d\r\n\r\n", ports.Audio),
+	}
+	if !slices.Equal(gotFrames, wantFrames) {
+		t.Fatalf("encrypted RTSP rewrite mismatch:\ngot:  %#v\nwant: %#v", gotFrames, wantFrames)
 	}
 }

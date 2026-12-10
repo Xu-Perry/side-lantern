@@ -1,7 +1,13 @@
 package main
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -130,7 +136,155 @@ func relayTCPWithServerCopy(
 	close(stopWatch)
 }
 
-const rtspServerPortPrefix = "server_port="
+const (
+	rtspServerPortPrefix    = "server_port="
+	encryptedRTSPBit uint32 = 0x80000000
+	encryptedRTSPHeaderSize = 24
+	maxEncryptedRTSPSize    = 1024 * 1024
+)
+
+func buildEncryptedRTSPIV(seq uint32, source byte) [12]byte {
+	var iv [12]byte
+	binary.LittleEndian.PutUint32(iv[0:4], seq)
+	iv[10] = source // 'H' for host->client, 'C' for client->host
+	iv[11] = 'R'    // RTSP stream
+	return iv
+}
+
+func rewriteRTSPServerPortsBytes(data []byte, portMap map[int]int) []byte {
+	if len(portMap) == 0 || len(data) == 0 {
+		return data
+	}
+	var out bytes.Buffer
+	out.Grow(len(data))
+	_, _ = copyWithRTSPServerPortRewrite(&out, bytes.NewReader(data), portMap)
+	return out.Bytes()
+}
+
+// copyWithRTSPServerPortRewriteOrEncrypted handles both plaintext rtsp:// and
+// AES-128-GCM encrypted rtspenc:// host->client RTSP streams. When a 16-byte key
+// is active and the stream begins with an encrypted RTSP frame (MSB set on
+// typeAndLength), each frame is decrypted, its server_port= tokens rewritten,
+// and re-encrypted with the original sequence number and updated payload length.
+func copyWithRTSPServerPortRewriteOrEncrypted(
+	dst io.Writer,
+	src io.Reader,
+	portMap map[int]int,
+	getKey func() []byte,
+) (int64, error) {
+	if len(portMap) == 0 {
+		return io.Copy(dst, src)
+	}
+	var key []byte
+	if getKey != nil {
+		key = getKey()
+	}
+	if len(key) != 16 {
+		return copyWithRTSPServerPortRewrite(dst, src, portMap)
+	}
+
+	br := bufio.NewReaderSize(src, 32*1024)
+	peek, err := br.Peek(1)
+	if err != nil {
+		if errors.Is(err, io.EOF) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	// Plaintext RTSP responses begin with ASCII (MSB 0); encrypted frames set 0x80000000 (MSB 1).
+	if peek[0]&0x80 == 0 {
+		return copyWithRTSPServerPortRewrite(dst, br, portMap)
+	}
+
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return 0, err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return 0, err
+	}
+
+	var written int64
+	writeAll := func(b []byte) error {
+		if len(b) == 0 {
+			return nil
+		}
+		n, err := dst.Write(b)
+		written += int64(n)
+		if err != nil {
+			return err
+		}
+		if n != len(b) {
+			return io.ErrShortWrite
+		}
+		return nil
+	}
+
+	for {
+		var hdr [encryptedRTSPHeaderSize]byte
+		if _, err := io.ReadFull(br, hdr[:]); err != nil {
+			if errors.Is(err, io.EOF) {
+				return written, nil
+			}
+			return written, err
+		}
+
+		typeAndLen := binary.BigEndian.Uint32(hdr[0:4])
+		if typeAndLen&encryptedRTSPBit == 0 {
+			return written, errors.New("unexpected unencrypted frame in encrypted RTSP stream")
+		}
+		payloadLen := typeAndLen &^ encryptedRTSPBit
+		if payloadLen > maxEncryptedRTSPSize {
+			return written, fmt.Errorf("encrypted RTSP payload length %d exceeds limit %d", payloadLen, maxEncryptedRTSPSize)
+		}
+		seq := binary.BigEndian.Uint32(hdr[4:8])
+		tag := hdr[8:24]
+
+		ciphertext := make([]byte, payloadLen)
+		if _, err := io.ReadFull(br, ciphertext); err != nil {
+			return written, err
+		}
+
+		iv := buildEncryptedRTSPIV(seq, 'H')
+		combined := make([]byte, int(payloadLen)+len(tag))
+		copy(combined, ciphertext)
+		copy(combined[payloadLen:], tag)
+
+		plaintext, err := gcm.Open(nil, iv[:], combined, nil)
+		if err != nil {
+			return written, fmt.Errorf("decrypt RTSP frame seq=%d: %w", seq, err)
+		}
+
+		rewritten := rewriteRTSPServerPortsBytes(plaintext, portMap)
+		if bytes.Equal(rewritten, plaintext) {
+			if err := writeAll(hdr[:]); err != nil {
+				return written, err
+			}
+			if err := writeAll(ciphertext); err != nil {
+				return written, err
+			}
+			continue
+		}
+
+		sealed := gcm.Seal(nil, iv[:], rewritten, nil)
+		newLen := len(rewritten)
+		newCiphertext := sealed[:newLen]
+		newTag := sealed[newLen:]
+
+		var outHdr [encryptedRTSPHeaderSize]byte
+		binary.BigEndian.PutUint32(outHdr[0:4], encryptedRTSPBit|uint32(newLen))
+		binary.BigEndian.PutUint32(outHdr[4:8], seq)
+		copy(outHdr[8:24], newTag)
+
+		if err := writeAll(outHdr[:]); err != nil {
+			return written, err
+		}
+		if err := writeAll(newCiphertext); err != nil {
+			return written, err
+		}
+	}
+}
 
 func longestPrefixMatchSuffix(data []byte, prefix string) int {
 	maxLen := len(prefix) - 1
@@ -408,6 +562,7 @@ func (f *UDPForwarder) getOrCreateSession(remoteAddr net.Addr) (*udpSession, err
 	}
 	_ = localConn.SetReadBuffer(udpSocketBufferSize)
 	_ = localConn.SetWriteBuffer(udpSocketBufferSize)
+	disableUDPConnReset(localConn)
 
 	sess := &udpSession{
 		key:        key,
@@ -645,13 +800,15 @@ func NewOutboundTCPForwarder(parent context.Context, listener net.Listener, dial
 }
 
 // NewOutboundRTSPForwarder starts an outbound TCP forwarder that rewrites RTSP SETUP
-// server_port=<remotePort> responses to the bound local loopback UDP proxy ports.
+// server_port=<remotePort> responses (plaintext or AES-128-GCM encrypted) to the bound
+// local loopback UDP proxy ports.
 func NewOutboundRTSPForwarder(
 	parent context.Context,
 	listener net.Listener,
 	dialer Dialer,
 	network, targetAddr string,
 	rtspServerPortMap map[int]int,
+	getRTSPKey func() []byte,
 ) *OutboundTCPForwarder {
 	portMapCopy := make(map[int]int, len(rtspServerPortMap))
 	for k, v := range rtspServerPortMap {
@@ -660,7 +817,7 @@ func NewOutboundRTSPForwarder(
 	var copyFn func(dst io.Writer, src io.Reader) (int64, error)
 	if len(portMapCopy) > 0 {
 		copyFn = func(dst io.Writer, src io.Reader) (int64, error) {
-			return copyWithRTSPServerPortRewrite(dst, src, portMapCopy)
+			return copyWithRTSPServerPortRewriteOrEncrypted(dst, src, portMapCopy, getRTSPKey)
 		}
 	}
 	return newOutboundTCPForwarder(parent, listener, dialer, network, targetAddr, copyFn)
@@ -806,6 +963,7 @@ func NewOutboundUDPForwarder(
 	}
 	_ = localConn.SetReadBuffer(udpSocketBufferSize)
 	_ = localConn.SetWriteBuffer(udpSocketBufferSize)
+	disableUDPConnReset(localConn)
 
 	ctx, cancel := context.WithCancel(parent)
 	f := &OutboundUDPForwarder{
@@ -852,8 +1010,12 @@ func (f *OutboundUDPForwarder) readLoop() {
 		n, clientAddr, err := f.localConn.ReadFromUDP(*bufPtr)
 		if err != nil {
 			f.bufPool.Put(bufPtr)
-			f.alive.Store(false)
-			return
+			if f.ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
+				f.alive.Store(false)
+				return
+			}
+			// Ignore transient per-packet socket errors (e.g. Windows WSAECONNRESET) while active.
+			continue
 		}
 		sess, err := f.getOrCreateSession(clientAddr)
 		if err == nil && n > 0 {
@@ -1001,6 +1163,53 @@ type OutboundProxy struct {
 	dialer         Dialer
 	tcps           []*OutboundTCPForwarder
 	udps           []*OutboundUDPForwarder
+
+	rtspKeyMu sync.RWMutex
+	rtspKey   []byte
+}
+
+func zeroBytes(b []byte) {
+	for i := range b {
+		b[i] = 0
+	}
+}
+
+// SetRTSPKeyHex configures (or clears when empty) the 16-byte AES-128-GCM key used to
+// decrypt, rewrite server_port=, and re-encrypt rtspenc:// host->client frames.
+func (p *OutboundProxy) SetRTSPKeyHex(rawHex string) error {
+	trimmed := strings.TrimSpace(rawHex)
+	var decoded []byte
+	if trimmed != "" {
+		var err error
+		decoded, err = hex.DecodeString(trimmed)
+		if err != nil || len(decoded) != 16 {
+			zeroBytes(decoded)
+			return errors.New("riKeyHex must be exactly 32 hexadecimal characters")
+		}
+	}
+	p.rtspKeyMu.Lock()
+	zeroBytes(p.rtspKey)
+	p.rtspKey = decoded
+	p.rtspKeyMu.Unlock()
+	return nil
+}
+
+func (p *OutboundProxy) clearRTSPKey() {
+	p.rtspKeyMu.Lock()
+	zeroBytes(p.rtspKey)
+	p.rtspKey = nil
+	p.rtspKeyMu.Unlock()
+}
+
+func (p *OutboundProxy) rtspKeyCopy() []byte {
+	p.rtspKeyMu.RLock()
+	defer p.rtspKeyMu.RUnlock()
+	if len(p.rtspKey) != 16 {
+		return nil
+	}
+	cp := make([]byte, 16)
+	copy(cp, p.rtspKey)
+	return cp
 }
 
 func validateTargetIP(raw string) (netip.Addr, error) {
@@ -1042,9 +1251,6 @@ func (p *OutboundProxy) SelectTarget(ctx context.Context, dialer Dialer, targetI
 		p.targetBasePort == basePort &&
 		sameDialer(p.dialer, dialer) &&
 		p.allAliveLocked(len(spec.TCP), len(spec.UDP)) {
-		for _, f := range p.udps {
-			f.ResetSessions()
-		}
 		return p.localPorts, nil
 	}
 
@@ -1081,7 +1287,7 @@ func (p *OutboundProxy) SelectTarget(ctx context.Context, dialer Dialer, targetI
 		targetAddr := net.JoinHostPort(canonicalIP, strconv.Itoa(remotePort))
 		var fwd *OutboundTCPForwarder
 		if remotePort == basePort+21 {
-			fwd = NewOutboundRTSPForwarder(ctx, ln, dialer, tcpNet, targetAddr, rtspPortMap)
+			fwd = NewOutboundRTSPForwarder(ctx, ln, dialer, tcpNet, targetAddr, rtspPortMap, p.rtspKeyCopy)
 		} else {
 			fwd = NewOutboundTCPForwarder(ctx, ln, dialer, tcpNet, targetAddr)
 		}
@@ -1158,6 +1364,7 @@ func (p *OutboundProxy) closeLocked() {
 	p.targetBasePort = 0
 	p.localPorts = LocalPorts{}
 	p.dialer = nil
+	p.clearRTSPKey()
 }
 
 // Close closes all active outbound loopback TCP and UDP forwarders.
@@ -1172,6 +1379,7 @@ func (p *OutboundProxy) Close() error {
 	p.localPorts = LocalPorts{}
 	p.dialer = nil
 	p.mu.Unlock()
+	p.clearRTSPKey()
 
 	var errs []error
 	for _, f := range tcps {

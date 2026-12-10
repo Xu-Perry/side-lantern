@@ -79,12 +79,20 @@ const playerBinary = isMac
         ? path.join(process.resourcesPath, 'player', 'sidelantern-player.exe')
         : (process.env.SIDELANTERN_PLAYER_BIN || path.join(__dirname, '..', 'cmake-build-player', 'sidelantern-player.exe')))
     : '';
+function isPlayerActive() {
+  const phase = player.getState().phase;
+  return phase === 'connecting' || phase === 'streaming';
+}
+
 const player = createPlayerController({
   binaryPath: playerBinary,
   onChange: () => {
-    if (player.getState().phase === 'idle' && activeRemoteSession?.isTailscale) {
+    if (!isPlayerActive() && activeRemoteSession) {
+      const wasTailscale = activeRemoteSession.isTailscale;
       activeRemoteSession = null;
-      void tailscale.clearTarget().catch(() => {});
+      if (wasTailscale) {
+        void tailscale.clearTarget().catch(() => {});
+      }
     }
     publish();
   }
@@ -123,6 +131,7 @@ const tailscale = (isMac || isWin) && existsSync(tsnetBinary)
       refreshPeers: async () => [],
       probeHost: async () => ({ok: false, error: '当前环境不支持内置 Tailscale。'}),
       selectTarget: async () => { throw new Error('当前环境不支持内置 Tailscale。'); },
+      setTargetRtspKey: async () => { throw new Error('当前环境不支持内置 Tailscale。'); },
       clearTarget: async () => {},
       login: async () => { throw new Error('当前环境不支持内置 Tailscale 远程访问。'); },
       logout: async () => { throw new Error('当前环境不支持内置 Tailscale 远程访问。'); },
@@ -322,9 +331,30 @@ function findRemoteDevice(hostId) {
   };
 }
 
+function isTailscaleCgnatIpv4(address) {
+  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(String(address || '').trim());
+  if (!match) return false;
+  const octets = match.slice(1).map(Number);
+  if (octets.some(o => o < 0 || o > 255)) return false;
+  return octets[0] === 100 && octets[1] >= 64 && octets[1] <= 127;
+}
+
 async function resolveEndpointForDevice(device) {
   const isTailscale = device.route === 'tailscale';
   if (isTailscale) {
+    if (isPlayerActive() && activeRemoteSession?.isTailscale) {
+      if (
+        activeRemoteSession.targetIp === device.address &&
+        activeRemoteSession.basePort === device.port &&
+        activeRemoteSession.endpoint
+      ) {
+        return {
+          ...activeRemoteSession.endpoint,
+          serverCertPem: device.serverCertPem || activeRemoteSession.endpoint.serverCertPem || ''
+        };
+      }
+      throw new Error('当前正在通过 Tailscale 串流其他设备，请先断开当前串流后再切换目标主机。');
+    }
     const target = await tailscale.selectTarget({targetIp: device.address, basePort: device.port});
     if (!target?.localPorts) throw new Error('无法建立 Tailscale 本地代理端口。');
     return {
@@ -495,12 +525,15 @@ function registerIpc() {
       await host.start();
       await syncRemoteAccessToEngine();
       await refreshDisplay(true);
+      updateTrayMenu();
       return state();
     },
     stop: async () => {
+      await clientStore.setAllowRemoteControl(false);
       await host.stop();
       await tailscale.setHosting(false, port).catch(() => {});
       await refreshDisplay(true);
+      updateTrayMenu();
       return state();
     },
     setAllowRemoteControl,
@@ -536,19 +569,41 @@ function registerIpc() {
     addRemoteHost: async value => {
       const address = String(value?.address || '').trim();
       const customPort = value?.port ? Number(value.port) : 47989;
+      const isTsIp = isTailscaleCgnatIpv4(address);
+      const tsRunning = tailscale.getState().phase === 'running';
+      const route = isTsIp && tsRunning ? 'tailscale' : 'manual';
       let info = null;
+      let usedTailscaleTarget = false;
       try {
         const identity = await ensureClientIdentity();
-        info = await gamestream.fetchServerInfo({host: address, httpPort: customPort}, identity, {timeoutMs: 3000});
+        if (isTsIp && tsRunning) {
+          if (!isPlayerActive()) {
+            const endpoint = await resolveEndpointForDevice({
+              address,
+              port: customPort,
+              httpsPort: customPort - 5,
+              route: 'tailscale',
+              serverCertPem: ''
+            });
+            usedTailscaleTarget = endpoint.isTailscale;
+            info = await gamestream.fetchServerInfo(endpoint, identity, {timeoutMs: 3000});
+          }
+        } else {
+          info = await gamestream.fetchServerInfo({host: address, httpPort: customPort}, identity, {timeoutMs: 3000});
+        }
       } catch {
         // Offline or unreachable host can still be added manually.
+      } finally {
+        if (usedTailscaleTarget && !isPlayerActive()) {
+          await tailscale.clearTarget().catch(() => {});
+        }
       }
       await clientStore.upsertHost({
         name: String(value?.name || '').trim() || info?.hostname || address,
         address,
         port: customPort,
         httpsPort: info?.httpsPort || customPort - 5,
-        route: address.startsWith('100.') && tailscale.getState().phase === 'running' ? 'tailscale' : 'manual',
+        route,
         uniqueId: info?.uniqueId || '',
         platform: info?.hostPlatform || '',
         paired: Boolean(info?.pairStatus),
@@ -596,7 +651,7 @@ function registerIpc() {
         return state();
       } finally {
         if (activePairAbort === controller) activePairAbort = null;
-        if (endpoint.isTailscale && player.getState().phase === 'idle') {
+        if (endpoint.isTailscale && !isPlayerActive()) {
           await tailscale.clearTarget().catch(() => {});
         }
       }
@@ -612,7 +667,7 @@ function registerIpc() {
       try {
         const endpoint = await resolveEndpointForDevice(device);
         await gamestream.unpairHost(endpoint, identity).catch(() => {});
-        if (endpoint.isTailscale && player.getState().phase === 'idle') {
+        if (endpoint.isTailscale && !isPlayerActive()) {
           await tailscale.clearTarget().catch(() => {});
         }
       } catch {
@@ -636,7 +691,7 @@ function registerIpc() {
         ]);
         return {device, serverInfo, apps, streamModes};
       } finally {
-        if (endpoint.isTailscale && player.getState().phase === 'idle') {
+        if (endpoint.isTailscale && !isPlayerActive()) {
           await tailscale.clearTarget().catch(() => {});
         }
       }
@@ -683,6 +738,10 @@ function registerIpc() {
           ? rewriteRtspForLoopback(session.sessionUrl, endpoint.localPorts.rtsp)
           : session.sessionUrl;
 
+        if (endpoint.isTailscale && session.riKeyHex) {
+          await tailscale.setTargetRtspKey(session.riKeyHex);
+        }
+
         await clientStore.upsertHost({
           id: device.id,
           name: device.name,
@@ -700,6 +759,8 @@ function registerIpc() {
 
         activeRemoteSession = {
           hostId: device.id,
+          targetIp: device.address,
+          basePort: device.port,
           endpoint: activeEndpoint,
           isTailscale: endpoint.isTailscale
         };
@@ -723,14 +784,17 @@ function registerIpc() {
           riKeyHex: session.riKeyHex,
           riKeyId: session.riKeyId,
           captureSystemKeys: clientSettings.captureSystemKeys,
+          mouseMode: clientSettings.mouseMode,
           fullscreen: clientSettings.windowMode === 'fullscreen',
           title: appTitle ? `${device.name} · ${appTitle}` : device.name
         });
 
         return state();
       } catch (error) {
-        if (endpoint.isTailscale && player.getState().phase === 'idle') {
-          activeRemoteSession = null;
+        if (endpoint.isTailscale && !isPlayerActive()) {
+          if (activeRemoteSession?.hostId === device.id) {
+            activeRemoteSession = null;
+          }
           await tailscale.clearTarget().catch(() => {});
         }
         throw error;

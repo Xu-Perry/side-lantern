@@ -311,3 +311,34 @@ test('fetchStreamModes gracefully falls back to primary-only on upstream Sunshin
   assert.equal(modes.supported, false);
   assert.deepEqual(modes.modes, [{ id: 'primary', available: true, reason: '' }]);
 });
+
+test('TLS certificate pinning aborts during handshake before sending HTTP bytes or rikey', async (t) => {
+  const rogueServerId = generateSelfSignedIdentity({ commonName: 'Rogue Host' });
+  const expectedServerId = generateSelfSignedIdentity({ commonName: 'Paired Host' });
+  const clientId = generateSelfSignedIdentity();
+
+  let receivedHttpRequests = 0;
+  const rogueHttps = https.createServer({
+    cert: rogueServerId.certPem,
+    key: rogueServerId.keyPem,
+    requestCert: true,
+    rejectUnauthorized: false
+  }, (_req, res) => {
+    receivedHttpRequests++;
+    res.writeHead(200);
+    res.end('<root status_code="200"><sessionUrl0>rtsp://127.0.0.1:48010</sessionUrl0></root>');
+  });
+  await new Promise((r) => rogueHttps.listen(0, '127.0.0.1', r));
+  t.after(() => new Promise((r) => rogueHttps.close(r)));
+
+  const httpsPort = rogueHttps.address().port;
+  await assert.rejects(
+    () => launchApp(
+      { host: '127.0.0.1', httpPort: httpsPort + 5, httpsPort, serverCertPem: expectedServerId.certPem },
+      clientId,
+      { appId: 100, width: 1920, height: 1080, fps: 60 }
+    ),
+    /certificate|self-signed|unable to verify|SIDELANTERN_CERT_MISMATCH|paired identity/i
+  );
+  assert.equal(receivedHttpRequests, 0, 'rogue server must never receive HTTP request or rikey');
+});

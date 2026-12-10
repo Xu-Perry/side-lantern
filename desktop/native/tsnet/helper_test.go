@@ -123,28 +123,49 @@ func TestOutboundProxyForwardsTCPAndUDPWithoutManagementPort(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dial local UDP proxy: %v", err)
 	}
+	defer uc.Close()
 	_, _ = uc.Write([]byte("frame0"))
 	_ = uc.SetReadDeadline(time.Now().Add(time.Second))
 	buf := make([]byte, 64)
 	n, err := uc.Read(buf)
-	_ = uc.Close()
 	if err != nil || string(buf[:n]) != "udp:frame0" {
 		t.Fatalf("UDP proxy reply = %q, err=%v", string(buf[:n]), err)
 	}
 
 	// Verify management port 47990 was never dialed or exposed.
 	dialer.mu.Lock()
+	udpDialsBefore := 0
 	for _, dialed := range dialer.dialed {
 		if strings.HasSuffix(dialed, ":47990") {
 			t.Fatalf("management port must never be dialed: %v", dialer.dialed)
 		}
+		if strings.HasPrefix(dialed, "udp") {
+			udpDialsBefore++
+		}
 	}
 	dialer.mu.Unlock()
 
-	// Idempotent re-select returns the same bound ports.
+	// Idempotent re-select returns the same bound ports WITHOUT resetting active UDP sessions.
 	ports2, err := proxy.SelectTarget(ctx, dialer, "100.64.0.50", 47989)
 	if err != nil || ports2 != ports {
 		t.Fatalf("expected idempotent SelectTarget to reuse ports: got %+v vs %+v, err=%v", ports2, ports, err)
+	}
+	_, _ = uc.Write([]byte("frame1"))
+	_ = uc.SetReadDeadline(time.Now().Add(time.Second))
+	n, err = uc.Read(buf)
+	if err != nil || string(buf[:n]) != "udp:frame1" {
+		t.Fatalf("UDP proxy reply after idempotent SelectTarget = %q, err=%v", string(buf[:n]), err)
+	}
+	dialer.mu.Lock()
+	udpDialsAfter := 0
+	for _, dialed := range dialer.dialed {
+		if strings.HasPrefix(dialed, "udp") {
+			udpDialsAfter++
+		}
+	}
+	dialer.mu.Unlock()
+	if udpDialsAfter != udpDialsBefore {
+		t.Fatalf("idempotent SelectTarget reset active UDP session: dials before=%d after=%d", udpDialsBefore, udpDialsAfter)
 	}
 
 	// Invalid IP or out-of-range basePort is rejected.
@@ -388,4 +409,102 @@ func TestHelperBidirectionalCommands(t *testing.T) {
 	if !node.closed {
 		t.Fatalf("expected node closed on stop")
 	}
+}
+
+type blockingStatusClient struct {
+	entered chan struct{}
+	release chan struct{}
+	status  *ipnstate.Status
+}
+
+func (c *blockingStatusClient) Status(context.Context) (*ipnstate.Status, error) {
+	select {
+	case c.entered <- struct{}{}:
+	default:
+	}
+	<-c.release
+	return c.status, nil
+}
+func (c *blockingStatusClient) StartLoginInteractive(context.Context) error { return nil }
+func (c *blockingStatusClient) Logout(context.Context) error                { return nil }
+func (c *blockingStatusClient) WatchIPNBus(context.Context, ipn.NotifyWatchOpt) (*local.IPNBusWatcher, error) {
+	return nil, errors.New("not implemented")
+}
+
+func TestRefreshStatusDoesNotReopenHostingAfterDisableRace(t *testing.T) {
+	var outBuf bytes.Buffer
+	h := newHelper(newEmitterWithWriter(&outBuf))
+	node := &mockBidirectionalNode{}
+	lc := &blockingStatusClient{
+		entered: make(chan struct{}, 1),
+		release: make(chan struct{}),
+		status: &ipnstate.Status{
+			BackendState: "Running",
+			TailscaleIPs: []netip.Addr{netip.MustParseAddr("100.64.0.10")},
+			Self: &ipnstate.PeerStatus{
+				HostName:     "macbook-sl-server",
+				TailscaleIPs: []netip.Addr{netip.MustParseAddr("100.64.0.10")},
+			},
+		},
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h.ctx = ctx
+	h.cancel = cancel
+	h.server = node
+	h.lc = lc
+	h.basePort = 47989
+	h.hostname = "macbook-sl-server"
+	h.hostingEnabled = true
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		h.refreshStatus()
+	}()
+
+	<-lc.entered
+	// Disable hosting while refreshStatus() is blocked inside lc.Status().
+	h.mu.Lock()
+	h.hostingEnabled = false
+	h.mu.Unlock()
+	close(lc.release)
+	wg.Wait()
+
+	if h.proxy.Active() {
+		t.Fatalf("refreshStatus() re-opened inbound hosting after hostingEnabled became false")
+	}
+	h.stop()
+}
+
+func TestProbeHostAndStopDoNotRaceOnWaitGroup(t *testing.T) {
+	var outBuf bytes.Buffer
+	h := newHelper(newEmitterWithWriter(&outBuf))
+	node := &mockBidirectionalNode{}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	h.ctx = ctx
+	h.cancel = cancel
+	h.server = node
+	h.basePort = 47989
+
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			h.probeHost(Command{
+				Type:      "probe_host",
+				RequestID: "r-" + strconv.Itoa(id),
+				TargetIP:  "100.64.0.99",
+				BasePort:  47989,
+				TimeoutMs: 200,
+			})
+		}(i)
+	}
+	h.stop()
+	wg.Wait()
 }

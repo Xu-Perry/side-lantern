@@ -20,6 +20,7 @@ type Command struct {
 	RequestID      string `json:"requestId,omitempty"`
 	TargetIP       string `json:"targetIp,omitempty"`
 	TimeoutMs      int    `json:"timeoutMs,omitempty"`
+	RIKeyHex       string `json:"riKeyHex,omitempty"`
 }
 
 // PeerInfo describes one peer visible in the current Tailnet.

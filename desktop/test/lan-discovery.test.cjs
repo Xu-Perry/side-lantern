@@ -133,3 +133,52 @@ test('createLanDiscovery discovers hosts, sends queries, and expires stale entri
   discovery.stop();
   assert.equal(socket.closed, true);
 });
+
+test('createLanDiscovery falls back to fresh ephemeral socket on async UDP 5353 EADDRINUSE error', async () => {
+  const sockets = [];
+  const discovery = createLanDiscovery({
+    createSocket: () => {
+      const sock = new FakeUdpSocket();
+      const idx = sockets.length;
+      sockets.push(sock);
+      sock.boundPort = null;
+      sock.bind = (port, cb) => {
+        sock.boundPort = port;
+        if (idx === 0 && port === MDNS_PORT) {
+          const err = new Error('bind EADDRINUSE 0.0.0.0:5353');
+          err.code = 'EADDRINUSE';
+          queueMicrotask(() => sock.emit('error', err));
+          return;
+        }
+        queueMicrotask(() => cb?.());
+      };
+      return sock;
+    },
+    queryIntervalMs: 60000
+  });
+
+  discovery.start();
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+
+  assert.equal(sockets.length, 2);
+  assert.equal(sockets[0].boundPort, MDNS_PORT);
+  assert.equal(sockets[0].closed, true);
+  assert.equal(sockets[1].boundPort, 0);
+  assert.equal(sockets[1].closed, false);
+  assert.deepEqual(sockets[1].memberships, [MDNS_ADDRESS]);
+  assert.equal(sockets[1].sent.length, 1);
+
+  const packet = buildMockMdnsResponse({
+    instanceName: 'StudioMac._nvstream._tcp.local',
+    targetHost: 'studiomac.local',
+    ip: '192.168.1.99',
+    port: 47989
+  });
+  sockets[1].emit('message', packet, { address: '192.168.1.99' });
+  assert.equal(discovery.getHosts().length, 1);
+  assert.equal(discovery.getHosts()[0].name, 'StudioMac');
+
+  discovery.stop();
+  assert.equal(sockets[1].closed, true);
+});

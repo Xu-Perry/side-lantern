@@ -119,6 +119,7 @@ let applicationsError = '';
 let editingApplication;
 let activeClientPair = null;
 let activeLaunchDevice = null;
+let lastShownPlayerError = '';
 
 function t(key, values) {
   return translate(language, key, values);
@@ -277,8 +278,16 @@ function renderDevicesDashboard(snapshot) {
   const summaryTray = byId('summary-tray-note');
   if (summaryTray) summaryTray.hidden = !allowRemote;
 
-  // Player session banner
+  // Player session banner & async error surfacing
   const playerState = snapshot.player;
+  if (playerState?.phase === 'error' && playerState.error) {
+    if (playerState.error !== lastShownPlayerError) {
+      lastShownPlayerError = playerState.error;
+      showError(playerState.error);
+    }
+  } else if (lastShownPlayerError) {
+    lastShownPlayerError = '';
+  }
   const playerBanner = byId('player-banner');
   if (playerBanner) {
     const streaming = playerState && (playerState.phase === 'connecting' || playerState.phase === 'streaming');
@@ -391,6 +400,15 @@ function renderDevicesDashboard(snapshot) {
             actions.append(
               itemButton(t('actionUnavailable'), () => {}, { small: true, disabled: true })
             );
+          }
+          if (device.paired) {
+            actions.append(itemButton(t('unpair'), () => ask({
+              title: 'unpairRemoteTitle',
+              detail: 'unpairRemoteDetail',
+              values: { device: device.name },
+              label: 'unpair',
+              command: () => run(() => api.unpairRemoteHost(device.id))
+            }), { danger: true, small: true, disabled: busy }));
           }
           if (device.manual) {
             actions.append(itemButton(t('actionRemove'), () => ask({
@@ -537,7 +555,7 @@ function renderHost(snapshot) {
       detail: 'unpairDetail',
       values: { device: device.name },
       label: 'unpair',
-      command: () => api.unpair(device.id)
+      command: () => run(() => api.unpair(device.id))
     }), { danger: true, disabled: !device.running }));
     return item;
   });

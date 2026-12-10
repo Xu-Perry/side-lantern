@@ -273,6 +273,32 @@ if [[ "$INCLUDE_PLAYER" -eq 1 ]]; then
   relocate_target "$PLAYER_BIN_DEST" "@loader_path/Frameworks" "$PLAYER_FRAMEWORKS_DIR"
 fi
 
+strip_homebrew_rpaths() {
+  local target="$1"
+  [[ -e "$target" ]] || return 0
+  local -a rpaths=()
+  local rpath
+  while IFS= read -r rpath; do
+    [[ -n "$rpath" ]] && rpaths+=("$rpath")
+  done < <(otool -l "$target" | awk '
+    $1 == "cmd" && $2 == "LC_RPATH" { in_rpath = 1; next }
+    in_rpath && $1 == "path" {
+      sub(/^[[:space:]]*path[[:space:]]+/, "")
+      sub(/[[:space:]]+\(offset [0-9]+\)$/, "")
+      print
+      in_rpath = 0
+    }
+  ')
+  for rpath in "${rpaths[@]}"; do
+    case "$rpath" in
+      /opt/homebrew/*|/usr/local/opt/*|/usr/local/Cellar/*|/usr/local/lib|/usr/local/lib/*)
+        chmod u+w "$target"
+        install_name_tool -delete_rpath "$rpath" "$target"
+        ;;
+    esac
+  done
+}
+
 verify_relocated_list=("$SUNSHINE_BIN" "$ENGINE_DEST/MacOS/side-lantern-tsnet" "$FRAMEWORKS_DIR"/*.dylib)
 if [[ "$INCLUDE_PLAYER" -eq 1 ]]; then
   verify_relocated_list+=("$PLAYER_BIN_DEST" "$PLAYER_FRAMEWORKS_DIR"/*.dylib)
@@ -280,6 +306,7 @@ fi
 
 for binary in "${verify_relocated_list[@]}"; do
   [[ -e "$binary" ]] || continue
+  strip_homebrew_rpaths "$binary"
   while IFS= read -r dep; do
     [[ -z "$dep" ]] && continue
     case "$dep" in
@@ -291,6 +318,23 @@ for binary in "${verify_relocated_list[@]}"; do
         ;;
     esac
   done < <(otool -L "$binary" | tail -n +2 | awk '{print $1}')
+  while IFS= read -r rpath; do
+    [[ -z "$rpath" ]] && continue
+    case "$rpath" in
+      /opt/homebrew/*|/usr/local/opt/*|/usr/local/Cellar/*|/usr/local/lib|/usr/local/lib/*)
+        echo "Error: $binary still carries Homebrew LC_RPATH: $rpath" >&2
+        exit 1
+        ;;
+    esac
+  done < <(otool -l "$binary" | awk '
+    $1 == "cmd" && $2 == "LC_RPATH" { in_rpath = 1; next }
+    in_rpath && $1 == "path" {
+      sub(/^[[:space:]]*path[[:space:]]+/, "")
+      sub(/[[:space:]]+\(offset [0-9]+\)$/, "")
+      print
+      in_rpath = 0
+    }
+  ')
 done
 
 echo "Updating Info.plist metadata..."

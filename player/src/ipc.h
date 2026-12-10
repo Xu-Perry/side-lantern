@@ -33,6 +33,7 @@ namespace sidelantern::player {
     uint32_t ri_key_id = 0;  ///< Remote input AES IV identifier.
     int packet_size = 1024;  ///< Maximum RTP video packet payload size in bytes.
     bool capture_system_keys = false;  ///< Whether to grab OS system shortcuts on the SDL window.
+    std::string mouse_mode = "relative";  ///< Mouse capture mode (`"relative"` or `"absolute"`).
     bool fullscreen = false;  ///< Whether to open the SDL window in fullscreen desktop mode.
     std::string title = "SideLantern";  ///< SDL window title.
 

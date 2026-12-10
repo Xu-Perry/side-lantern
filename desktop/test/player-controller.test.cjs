@@ -67,6 +67,7 @@ test('player controller sends secrets via stdin NDJSON only, never argv, and han
     riKeyHex: secretKey,
     riKeyId: 12345,
     captureSystemKeys: false,
+    mouseMode: 'absolute',
     fullscreen: false,
     title: 'STUDIO-PC · Desktop'
   });
@@ -79,6 +80,7 @@ test('player controller sends secrets via stdin NDJSON only, never argv, and han
   assert.equal(spawnedProc.commands[0].type, 'start');
   assert.equal(spawnedProc.commands[0].riKeyHex, secretKey);
   assert.equal(spawnedProc.commands[0].width, 2560);
+  assert.equal(spawnedProc.commands[0].mouseMode, 'absolute');
   assert.equal(controller.getState().phase, 'connecting');
 
   spawnedProc.emitEvent({ type: 'state', phase: 'streaming' });

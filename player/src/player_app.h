@@ -21,6 +21,7 @@
 #include <SDL.h>
 #include <string>
 #include <thread>
+#include <unordered_map>
 
 namespace sidelantern::player {
 
@@ -73,7 +74,9 @@ namespace sidelantern::player {
       std::queue<IpcCommand> commands;  ///< Pending parsed IPC commands.
       bool stdin_eof = false;  ///< `true` once stdin reaches EOF or error.
       std::atomic<bool> stop_requested {false};  ///< Set when stop/quit has been requested.
-      std::atomic<uint32_t> sdl_wake_event {0};  ///< Registered SDL user event ID for waking main loop.
+      std::mutex sdl_mutex;  ///< Serializes `SDL_PushEvent` calls against `SDL_Quit` teardown.
+      bool sdl_alive = false;  ///< `true` while SDL is initialized and safe for `SDL_PushEvent`.
+      uint32_t sdl_wake_event = 0;  ///< Registered SDL user event ID for waking main loop.
       std::shared_ptr<IpcEmitter> emitter;  ///< Thread-safe stdout NDJSON emitter.
     };
 
@@ -166,6 +169,16 @@ namespace sidelantern::player {
     void maybe_emit_stats();
 
     /**
+     * @brief Release all keys currently held down on the remote host.
+     */
+    void release_pressed_keys();
+
+    /**
+     * @brief Announce all pre-connected game controllers to the host once streaming begins.
+     */
+    void announce_connected_gamepads();
+
+    /**
      * @brief Open a newly attached game controller and notify the host via Moonlight.
      *
      * @param device_index SDL joystick device index.
@@ -240,13 +253,17 @@ namespace sidelantern::player {
     FramePixelFormat texture_format_ = FramePixelFormat::None;  ///< Current texture pixel format.
     DecodedFrame render_frame_;  ///< Main-thread reusable frame buffer.
     bool sdl_initialized_ = false;  ///< `true` when `SDL_Init` succeeded.
+    uint32_t sdl_wake_event_ = 0;  ///< Main-thread cached SDL wake event ID.
 
     bool capture_system_keys_ = false;  ///< Current `captureSystemKeys` setting.
+    bool absolute_mouse_mode_ = false;  ///< `true` when configured for absolute mouse mode.
     bool mouse_captured_ = false;  ///< Current relative mouse capture toggle.
     bool initial_grab_applied_ = false;  ///< Ensures auto-capture runs only once on stream start.
+    bool initial_gamepads_announced_ = false;  ///< Ensures pre-connected gamepads are announced once on stream start.
     bool fullscreen_ = false;  ///< Current fullscreen desktop mode state.
     bool running_ = false;  ///< Main-thread SDL event loop active flag.
     bool exited_by_stdin_ = false;  ///< `true` when exit originated from stdin `stop` or EOF.
+    std::unordered_map<int, KeyMapping> pressed_keys_;  ///< Scancodes currently pressed on the remote host.
 
     std::atomic<bool> connecting_ {false};  ///< `true` while `LiStartConnection` is in progress.
     std::atomic<bool> streaming_ {false};  ///< `true` while connected and streaming media.

@@ -74,6 +74,7 @@ function createTailscaleController({
   let authWaiters = [];
   let peerWaiters = [];
   let targetReadyWaiters = [];
+  let targetKeyWaiters = [];
   let targetClearedWaiters = [];
   const probeWaiters = new Map();
   let queue = Promise.resolve();
@@ -94,6 +95,9 @@ function createTailscaleController({
     resolveWaiters(authWaiters, '');
     resolveWaiters(peerWaiters, state.peers);
     for (const waiter of targetReadyWaiters.splice(0, targetReadyWaiters.length)) {
+      waiter.reject(new Error(reason));
+    }
+    for (const waiter of targetKeyWaiters.splice(0, targetKeyWaiters.length)) {
       waiter.reject(new Error(reason));
     }
     resolveWaiters(targetClearedWaiters, true);
@@ -153,6 +157,9 @@ function createTailscaleController({
       for (const waiter of targetReadyWaiters.splice(0, targetReadyWaiters.length)) {
         waiter.reject(new Error(message));
       }
+      for (const waiter of targetKeyWaiters.splice(0, targetKeyWaiters.length)) {
+        waiter.reject(new Error(message));
+      }
       return;
     }
     if (event.type === 'peers') {
@@ -182,6 +189,12 @@ function createTailscaleController({
       update({ activeTarget, error: null });
       for (const waiter of targetReadyWaiters.splice(0, targetReadyWaiters.length)) {
         waiter.resolve(activeTarget);
+      }
+      return;
+    }
+    if (event.type === 'target_key_ready') {
+      for (const waiter of targetKeyWaiters.splice(0, targetKeyWaiters.length)) {
+        waiter.resolve(true);
       }
       return;
     }
@@ -440,7 +453,7 @@ function createTailscaleController({
       return resultPromise;
     },
 
-    selectTarget: ({ targetIp, basePort = 47989 }) => schedule(async () => {
+    selectTarget: ({ targetIp, basePort = 47989, riKeyHex }) => schedule(async () => {
       if (!child || state.phase !== 'running') {
         throw new Error('Tailscale 未连接，无法建立跨网代理通道。');
       }
@@ -451,8 +464,27 @@ function createTailscaleController({
           reject: (err) => { clearTimeout(timer); reject(err); }
         });
       });
-      sendCommand({ type: 'select_target', targetIp, basePort });
+      const payload = { type: 'select_target', targetIp, basePort };
+      if (typeof riKeyHex === 'string' && riKeyHex) {
+        payload.riKeyHex = riKeyHex;
+      }
+      sendCommand(payload);
       return targetPromise;
+    }),
+
+    setTargetRtspKey: (riKeyHex) => schedule(async () => {
+      if (!child || state.phase !== 'running') {
+        throw new Error('Tailscale 未连接，无法设置 RTSP 加密密钥。');
+      }
+      const keyPromise = new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('设置 Tailscale RTSP 加密密钥超时。')), RPC_TIMEOUT_MS);
+        targetKeyWaiters.push({
+          resolve: (value) => { clearTimeout(timer); resolve(value); },
+          reject: (err) => { clearTimeout(timer); reject(err); }
+        });
+      });
+      sendCommand({ type: 'set_target_rtsp_key', riKeyHex: typeof riKeyHex === 'string' ? riKeyHex : '' });
+      return keyPromise;
     }),
 
     clearTarget: () => schedule(async () => {

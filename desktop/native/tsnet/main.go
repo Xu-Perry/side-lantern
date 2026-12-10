@@ -60,6 +60,8 @@ type statusClient interface {
 type helper struct {
 	out *emitter
 
+	proxyMu sync.Mutex // Serializes inbound proxy.Start/Close with hosting state transitions; always lock before mu.
+
 	mu             sync.Mutex
 	ctx            context.Context
 	cancel         context.CancelFunc
@@ -169,9 +171,9 @@ func (h *helper) start(cmd Command) {
 		return
 	}
 	h.lc = lc
+	h.watchWG.Add(2)
 	h.mu.Unlock()
 
-	h.watchWG.Add(2)
 	go h.watchLoop(ctx, lc)
 	go h.pollLoop(ctx, lc)
 	h.refreshStatus()
@@ -264,6 +266,7 @@ func (h *helper) login() {
 }
 
 func (h *helper) logout() {
+	h.proxyMu.Lock()
 	h.mu.Lock()
 	ctx := h.ctx
 	lc := h.lc
@@ -277,6 +280,8 @@ func (h *helper) logout() {
 	if proxy != nil {
 		_ = proxy.Close()
 	}
+	h.proxyMu.Unlock()
+
 	if outbound != nil {
 		wasActive := outbound.Active()
 		_ = outbound.Close()
@@ -316,6 +321,7 @@ func (h *helper) setHosting(cmd Command) {
 		}
 	}
 
+	h.proxyMu.Lock()
 	h.mu.Lock()
 	h.hostingEnabled = *enabledPtr
 	if cmd.BasePort != 0 {
@@ -330,6 +336,7 @@ func (h *helper) setHosting(cmd Command) {
 	if !hostingEnabled && proxy != nil {
 		_ = proxy.Close()
 	}
+	h.proxyMu.Unlock()
 
 	if hasClient {
 		h.refreshStatus()
@@ -392,9 +399,8 @@ func (h *helper) probeHost(cmd Command) {
 	h.mu.Lock()
 	ctx := h.ctx
 	srv := h.server
-	h.mu.Unlock()
-
 	if ctx == nil || srv == nil {
+		h.mu.Unlock()
 		h.out.emit(Event{
 			Type:      "probe_result",
 			RequestID: requestID,
@@ -403,6 +409,8 @@ func (h *helper) probeHost(cmd Command) {
 		})
 		return
 	}
+	h.watchWG.Add(1)
+	h.mu.Unlock()
 
 	basePort := cmd.BasePort
 	if basePort == 0 {
@@ -410,7 +418,6 @@ func (h *helper) probeHost(cmd Command) {
 	}
 	timeout := time.Duration(cmd.TimeoutMs) * time.Millisecond
 
-	h.watchWG.Add(1)
 	go func() {
 		defer h.watchWG.Done()
 		err := ProbeTCP(ctx, srv, cmd.TargetIP, basePort, timeout)
@@ -451,6 +458,12 @@ func (h *helper) selectTarget(cmd Command) {
 		h.emitError(err)
 		return
 	}
+	if strings.TrimSpace(cmd.RIKeyHex) != "" {
+		if err := outbound.SetRTSPKeyHex(cmd.RIKeyHex); err != nil {
+			h.emitError(err)
+			return
+		}
+	}
 	targetIP := strings.TrimSpace(cmd.TargetIP)
 	h.out.emit(Event{
 		Type:       "target_ready",
@@ -458,6 +471,24 @@ func (h *helper) selectTarget(cmd Command) {
 		BasePort:   basePort,
 		LocalPorts: &localPorts,
 	})
+}
+
+func (h *helper) setTargetRTSPKey(cmd Command) {
+	h.mu.Lock()
+	ctx := h.ctx
+	srv := h.server
+	outbound := h.outbound
+	h.mu.Unlock()
+
+	if ctx == nil || srv == nil || outbound == nil {
+		h.emitError(errors.New("remote access service is not running"))
+		return
+	}
+	if err := outbound.SetRTSPKeyHex(cmd.RIKeyHex); err != nil {
+		h.emitError(err)
+		return
+	}
+	h.out.emit(Event{Type: "target_key_ready"})
 }
 
 func (h *helper) clearTarget() {
@@ -476,9 +507,6 @@ func (h *helper) refreshStatus() {
 	ctx := h.ctx
 	srv := h.server
 	lc := h.lc
-	proxy := h.proxy
-	basePort := h.basePort
-	hostname := h.hostname
 	hostingEnabled := h.hostingEnabled
 	h.mu.Unlock()
 
@@ -497,6 +525,19 @@ func (h *helper) refreshStatus() {
 		return
 	}
 
+	h.proxyMu.Lock()
+	h.mu.Lock()
+	if h.ctx != ctx || h.server != srv || h.lc != lc {
+		h.mu.Unlock()
+		h.proxyMu.Unlock()
+		return
+	}
+	proxy := h.proxy
+	basePort := h.basePort
+	hostname := h.hostname
+	hostingEnabled = h.hostingEnabled
+	h.mu.Unlock()
+
 	ev := statusToEvent(st, hostname, hostingEnabled)
 	if ev.Phase == "running" && ev.IP != "" && hostingEnabled {
 		if err := proxy.Start(ctx, srv, basePort, tailscaleBindIPs(st, ev.IP)); err != nil {
@@ -507,6 +548,7 @@ func (h *helper) refreshStatus() {
 	} else if proxy != nil {
 		_ = proxy.Close()
 	}
+	h.proxyMu.Unlock()
 
 	if st.AuthURL != "" && (ev.Phase == "needs_login" || ev.Phase == "needs_machine_auth") {
 		h.emitAuthURL(st.AuthURL, false)
@@ -671,6 +713,7 @@ func statusToEvent(st *ipnstate.Status, fallbackHostname string, hostingEnabled 
 }
 
 func (h *helper) stop() {
+	h.proxyMu.Lock()
 	h.mu.Lock()
 	cancel := h.cancel
 	srv := h.server
@@ -691,6 +734,8 @@ func (h *helper) stop() {
 	if proxy != nil {
 		_ = proxy.Close()
 	}
+	h.proxyMu.Unlock()
+
 	if outbound != nil {
 		_ = outbound.Close()
 	}
@@ -713,6 +758,8 @@ func (h *helper) handleCommand(cmd Command) bool {
 		h.probeHost(cmd)
 	case "select_target":
 		h.selectTarget(cmd)
+	case "set_target_rtsp_key":
+		h.setTargetRTSPKey(cmd)
 	case "clear_target":
 		h.clearTarget()
 	case "login":

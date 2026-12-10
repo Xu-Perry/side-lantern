@@ -108,6 +108,16 @@ function requestGameStream({
     const headers = { Connection: 'close' };
     if (hostHeader) headers.Host = hostHeader;
 
+    let expectedCert = null;
+    if (isHttps && serverCertPem) {
+      try {
+        expectedCert = new crypto.X509Certificate(serverCertPem);
+      } catch (error) {
+        reject(new Error('Invalid paired host TLS certificate.', { cause: error }));
+        return;
+      }
+    }
+
     const options = {
       hostname: host,
       port,
@@ -119,26 +129,26 @@ function requestGameStream({
         ? {
             cert: identity?.certPem,
             key: identity?.keyPem,
-            rejectUnauthorized: false,
+            ...(expectedCert
+              ? {
+                  ca: serverCertPem,
+                  rejectUnauthorized: true,
+                  checkServerIdentity(_host, peer) {
+                    if (!peer?.raw || !peer.raw.equals(expectedCert.raw)) {
+                      const error = new Error('Remote host TLS certificate does not match paired identity.');
+                      error.code = 'SIDELANTERN_CERT_MISMATCH';
+                      return error;
+                    }
+                    return undefined;
+                  }
+                }
+              : { rejectUnauthorized: false }),
             agent: false
           }
         : { agent: false })
     };
 
     const req = transport.request(options, (res) => {
-      if (isHttps && serverCertPem) {
-        try {
-          const peer = res.socket.getPeerCertificate(false);
-          if (!peer?.raw || normalizeCertPem(rawCertToPem(peer.raw)) !== normalizeCertPem(serverCertPem)) {
-            req.destroy(new Error('Remote host TLS certificate does not match paired identity.'));
-            return;
-          }
-        } catch (error) {
-          req.destroy(error);
-          return;
-        }
-      }
-
       const chunks = [];
       let total = 0;
       res.on('data', (chunk) => {

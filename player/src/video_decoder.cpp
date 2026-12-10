@@ -119,7 +119,7 @@ namespace sidelantern::player {
     codec_ctx_->flags2 |= AV_CODEC_FLAG2_FAST;
     codec_ctx_->opaque = this;
 
-    hw_active_ = false;
+    hw_active_.store(false, std::memory_order_release);
     hw_pix_fmt_ = AV_PIX_FMT_NONE;
     has_decoded_hw_frame_ = false;
 
@@ -135,14 +135,14 @@ namespace sidelantern::player {
             hw_pix_fmt_ = config->pix_fmt;
             codec_ctx_->hw_device_ctx = av_buffer_ref(hw_device_ctx_);
             codec_ctx_->get_format = &VideoDecoder::select_hw_pixel_format;
-            hw_active_ = true;
+            hw_active_.store(true, std::memory_order_release);
           }
           break;
         }
       }
     }
 
-    if (!hw_active_) {
+    if (!hw_active_.load(std::memory_order_acquire)) {
       const unsigned int cores = std::thread::hardware_concurrency();
       codec_ctx_->thread_type = FF_THREAD_SLICE;
       codec_ctx_->thread_count = static_cast<int>(std::clamp(cores == 0 ? 4U : cores, 1U, 4U));
@@ -309,7 +309,7 @@ namespace sidelantern::player {
 
     const int send_err = avcodec_send_packet(codec_ctx_, packet_);
     if (send_err < 0) {
-      if (hw_active_ && !has_decoded_hw_frame_) {
+      if (hw_active_.load(std::memory_order_acquire) && !has_decoded_hw_frame_) {
         open_decoder(codec_id_, false);
       }
       return DR_NEED_IDR;
@@ -322,14 +322,14 @@ namespace sidelantern::player {
         break;
       }
       if (recv_err < 0) {
-        if (hw_active_ && !has_decoded_hw_frame_) {
+        if (hw_active_.load(std::memory_order_acquire) && !has_decoded_hw_frame_) {
           open_decoder(codec_id_, false);
         }
         return DR_NEED_IDR;
       }
 
       const AVFrame *software_frame = frame_;
-      if (hw_active_ && frame_->format == hw_pix_fmt_) {
+      if (hw_active_.load(std::memory_order_acquire) && frame_->format == hw_pix_fmt_) {
         av_frame_unref(sw_frame_);
         sw_frame_->format = AV_PIX_FMT_NV12;
         if (av_hwframe_transfer_data(sw_frame_, frame_, 0) < 0) {
@@ -375,7 +375,7 @@ namespace sidelantern::player {
     if (hw_device_ctx_ != nullptr) {
       av_buffer_unref(&hw_device_ctx_);
     }
-    hw_active_ = false;
+    hw_active_.store(false, std::memory_order_release);
     hw_pix_fmt_ = AV_PIX_FMT_NONE;
     has_decoded_hw_frame_ = false;
   }
@@ -416,7 +416,7 @@ namespace sidelantern::player {
   }
 
   bool VideoDecoder::using_hardware() const {
-    return hw_active_;
+    return hw_active_.load(std::memory_order_acquire);
   }
 
 }  // namespace sidelantern::player

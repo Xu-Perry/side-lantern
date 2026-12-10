@@ -237,6 +237,13 @@ test('createTailscaleController supports bidirectional setHosting, refreshPeers,
   assert.equal(target.localPorts.http, 50002);
   assert.equal(controller.getState().activeTarget.targetIp, '100.64.0.27');
 
+  const keyHex = '0123456789ABCDEF0123456789ABCDEF';
+  const keyPromise = controller.setTargetRtspKey(keyHex);
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(proc.commands.at(-1), { type: 'set_target_rtsp_key', riKeyHex: keyHex });
+  proc.emitEvent({ type: 'target_key_ready' });
+  await keyPromise;
+
   const clearPromise = controller.clearTarget();
   await new Promise((r) => setImmediate(r));
   assert.equal(proc.commands.at(-1).type, 'clear_target');

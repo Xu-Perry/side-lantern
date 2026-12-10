@@ -232,6 +232,7 @@ function createPlayerController({
         riKeyId: Number(options.riKeyId || 0),
         packetSize: Number(options.packetSize || 1024),
         captureSystemKeys,
+        mouseMode: options.mouseMode === 'absolute' ? 'absolute' : 'relative',
         fullscreen: Boolean(options.fullscreen),
         title: options.title || options.hostName || 'SideLantern'
       };

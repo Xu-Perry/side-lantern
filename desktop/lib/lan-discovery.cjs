@@ -270,19 +270,32 @@ function createLanDiscovery({
     }
   }
 
-  function start() {
-    if (running) return;
-    running = true;
+  function bindSocket(bindPort, allowFallback) {
+    if (!running) return;
     const sock = createSocket();
     socket = sock;
+    let bound = false;
+
+    const fallbackToEphemeral = () => {
+      if (socket !== sock || !running) return;
+      socket = null;
+      try { sock.close(); } catch {}
+      bindSocket(0, false);
+    };
 
     sock.on('message', handleMessage);
-    sock.on('error', () => {
+    sock.on('error', (err) => {
+      if (socket !== sock || !running) return;
+      if (!bound && allowFallback && (err?.code === 'EADDRINUSE' || err?.code === 'EACCES' || err?.code === 'EPERM')) {
+        fallbackToEphemeral();
+        return;
+      }
       // Keep running quietly on transient UDP errors.
     });
 
     const onBound = () => {
       if (socket !== sock || !running) return;
+      bound = true;
       try {
         sock.addMembership(MDNS_ADDRESS);
       } catch {
@@ -292,14 +305,18 @@ function createLanDiscovery({
     };
 
     try {
-      sock.bind(MDNS_PORT, onBound);
+      sock.bind(bindPort, onBound);
     } catch {
-      try {
-        sock.bind(0, onBound);
-      } catch {
-        // Ignore if UDP socket cannot bind in restricted environments.
+      if (allowFallback) {
+        fallbackToEphemeral();
       }
     }
+  }
+
+  function start() {
+    if (running) return;
+    running = true;
+    bindSocket(MDNS_PORT, true);
 
     timer = setInterval(() => {
       rebuildHosts();

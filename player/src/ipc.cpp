@@ -244,7 +244,7 @@ namespace sidelantern::player {
       return false;
     }
 
-    if (!read_optional_int(parsed, "httpPort", 47989, cmd.start.http_port) || !read_optional_int(parsed, "httpsPort", 47984, cmd.start.https_port) || !read_optional_int(parsed, "serverCodecModeSupport", 0, cmd.start.server_codec_mode_support) || !read_optional_int(parsed, "width", 1920, cmd.start.width) || !read_optional_int(parsed, "height", 1080, cmd.start.height) || !read_optional_int(parsed, "fps", 60, cmd.start.fps) || !read_optional_int(parsed, "bitrateKbps", 20000, cmd.start.bitrate_kbps) || !read_optional_int(parsed, "packetSize", 1024, cmd.start.packet_size) || !read_optional_string(parsed, "appVersion", "7.1.431.-1", cmd.start.app_version) || !read_optional_string(parsed, "gfeVersion", "3.23.0.74", cmd.start.gfe_version) || !read_optional_string(parsed, "codec", "auto", cmd.start.codec) || !read_optional_string(parsed, "title", "SideLantern", cmd.start.title) || !read_optional_bool(parsed, "captureSystemKeys", false, cmd.start.capture_system_keys) || !read_optional_bool(parsed, "fullscreen", false, cmd.start.fullscreen)) {
+    if (!read_optional_int(parsed, "httpPort", 47989, cmd.start.http_port) || !read_optional_int(parsed, "httpsPort", 47984, cmd.start.https_port) || !read_optional_int(parsed, "serverCodecModeSupport", 0, cmd.start.server_codec_mode_support) || !read_optional_int(parsed, "width", 1920, cmd.start.width) || !read_optional_int(parsed, "height", 1080, cmd.start.height) || !read_optional_int(parsed, "fps", 60, cmd.start.fps) || !read_optional_int(parsed, "bitrateKbps", 20000, cmd.start.bitrate_kbps) || !read_optional_int(parsed, "packetSize", 1024, cmd.start.packet_size) || !read_optional_string(parsed, "appVersion", "7.1.431.-1", cmd.start.app_version) || !read_optional_string(parsed, "gfeVersion", "3.23.0.74", cmd.start.gfe_version) || !read_optional_string(parsed, "codec", "auto", cmd.start.codec) || !read_optional_string(parsed, "mouseMode", "relative", cmd.start.mouse_mode) || !read_optional_string(parsed, "title", "SideLantern", cmd.start.title) || !read_optional_bool(parsed, "captureSystemKeys", false, cmd.start.capture_system_keys) || !read_optional_bool(parsed, "fullscreen", false, cmd.start.fullscreen)) {
       error_code = "INVALID_START_PARAMS";
       error_message = "One or more start command fields have an invalid type.";
       return false;
@@ -282,6 +282,23 @@ namespace sidelantern::player {
     if (cmd.start.codec != "auto" && cmd.start.codec != "h264" && cmd.start.codec != "hevc" && cmd.start.codec != "h265" && cmd.start.codec != "av1") {
       error_code = "INVALID_CODEC";
       error_message = "Unsupported codec: " + cmd.start.codec;
+      return false;
+    }
+
+    std::transform(
+      cmd.start.mouse_mode.begin(),
+      cmd.start.mouse_mode.end(),
+      cmd.start.mouse_mode.begin(),
+      [](unsigned char ch) {
+        return static_cast<char>(std::tolower(ch));
+      }
+    );
+    if (cmd.start.mouse_mode.empty()) {
+      cmd.start.mouse_mode = "relative";
+    }
+    if (cmd.start.mouse_mode != "relative" && cmd.start.mouse_mode != "absolute") {
+      error_code = "INVALID_START_PARAMS";
+      error_message = "Unsupported mouseMode: " + cmd.start.mouse_mode;
       return false;
     }
 

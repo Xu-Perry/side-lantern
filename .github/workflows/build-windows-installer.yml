@@ -160,10 +160,16 @@ jobs:
 
           linkage="$(ldd "${STAGE_DIR}/sidelantern-player.exe")"
           echo "${linkage}"
-          missing="$(awk '$0 ~ /=>[[:space:]]+not found/ { print }' <<< "${linkage}")"
-          if [[ -n "${missing}" ]]; then
-            echo "Missing runtime dependencies for sidelantern-player.exe:"
-            echo "${missing}"
+          unexpected="$(awk '
+            BEGIN { IGNORECASE = 1 }
+            $1 ~ /^api-ms-win-/ { next }
+            $1 ~ /^ext-ms-win-/ { next }
+            $0 ~ /=>[[:space:]]+not found/ { print }
+            $0 ~ /=>[[:space:]]+\/(clangarm64|clang64|mingw32|mingw64|ucrt64)\/bin\// { print }
+          ' <<< "${linkage}")"
+          if [[ -n "${unexpected}" ]]; then
+            echo "Unexpected non-packaged runtime dependencies for sidelantern-player.exe:"
+            echo "${unexpected}"
             exit 1
           fi
 

@@ -176,7 +176,7 @@ namespace sidelantern::player {
     AVFrame *converted_frame_ = nullptr;  ///< Reusable NV12 conversion target frame.
     SwsContext *sws_ctx_ = nullptr;  ///< Cached color/pixel-format conversion context.
     std::vector<uint8_t> packet_buffer_;  ///< Contiguous Annex B assembly buffer.
-    bool hw_active_ = false;  ///< `true` when hardware decode is active.
+    std::atomic<bool> hw_active_ {false};  ///< `true` when hardware decode is active.
     bool has_decoded_hw_frame_ = false;  ///< Tracks whether HW decode has produced at least one frame.
 
     std::mutex frame_mutex_;  ///< Protects `latest_frame_` handoff to the main thread.
