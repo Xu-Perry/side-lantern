@@ -7,9 +7,11 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -32,6 +34,7 @@ type LoopbackTCPForwarder struct {
 	targetAddr string
 	ctx        context.Context
 	cancel     context.CancelFunc
+	alive      atomic.Bool
 	wg         sync.WaitGroup
 }
 
@@ -45,16 +48,24 @@ func NewLoopbackTCPForwarder(parent context.Context, listener net.Listener, dial
 		ctx:        ctx,
 		cancel:     cancel,
 	}
+	f.alive.Store(true)
 	f.wg.Add(1)
 	go f.acceptLoop()
 	return f
 }
 
+// IsAlive reports whether the TCP listener accept loop is still running.
+func (f *LoopbackTCPForwarder) IsAlive() bool {
+	return f.alive.Load()
+}
+
 func (f *LoopbackTCPForwarder) acceptLoop() {
 	defer f.wg.Done()
+	defer f.alive.Store(false)
 	for {
 		src, err := f.listener.Accept()
 		if err != nil {
+			f.alive.Store(false)
 			return
 		}
 		f.wg.Add(1)
@@ -118,6 +129,7 @@ func (f *LoopbackTCPForwarder) Addr() net.Addr {
 
 // Close stops accepting connections and waits for active relays to exit.
 func (f *LoopbackTCPForwarder) Close() error {
+	f.alive.Store(false)
 	f.cancel()
 	err := f.listener.Close()
 	f.wg.Wait()
@@ -153,6 +165,7 @@ type LoopbackUDPForwarder struct {
 	idleTimeout time.Duration
 	ctx         context.Context
 	cancel      context.CancelFunc
+	alive       atomic.Bool
 
 	mu       sync.Mutex
 	sessions map[string]*udpClientSession
@@ -190,6 +203,7 @@ func NewLoopbackUDPForwarder(
 			},
 		},
 	}
+	f.alive.Store(true)
 	f.wg.Add(2)
 	go f.readLoop()
 	go f.reapLoop()
@@ -201,13 +215,20 @@ func (f *LoopbackUDPForwarder) Addr() net.Addr {
 	return f.localConn.LocalAddr()
 }
 
+// IsAlive reports whether the UDP listener read loop is still running.
+func (f *LoopbackUDPForwarder) IsAlive() bool {
+	return f.alive.Load()
+}
+
 func (f *LoopbackUDPForwarder) readLoop() {
 	defer f.wg.Done()
+	defer f.alive.Store(false)
 	for {
 		bufPtr := f.bufPool.Get().(*[]byte)
 		n, clientAddr, err := f.localConn.ReadFromUDP(*bufPtr)
 		if err != nil {
 			f.bufPool.Put(bufPtr)
+			f.alive.Store(false)
 			return
 		}
 		sess, err := f.getOrCreateSession(clientAddr)
@@ -336,6 +357,7 @@ func (f *LoopbackUDPForwarder) ResetSessions() {
 
 // Close stops the local UDP listener and closes all active sessions.
 func (f *LoopbackUDPForwarder) Close() error {
+	f.alive.Store(false)
 	f.cancel()
 	err := f.localConn.Close()
 	f.mu.Lock()
@@ -352,13 +374,52 @@ type LoopbackProxy struct {
 	mu             sync.Mutex
 	targetIP       string
 	targetBasePort int
+	dialer         Dialer
+	forceRebuild   bool
 	tcps           []*LoopbackTCPForwarder
 	udps           []*LoopbackUDPForwarder
 }
 
+// MarkStale forces the next SetTarget call to close and recreate all loopback listeners.
+func (p *LoopbackProxy) MarkStale() {
+	p.mu.Lock()
+	p.forceRebuild = true
+	p.mu.Unlock()
+}
+
+// IsAlive reports whether the proxy has an active target and all TCP/UDP listeners are alive.
+func (p *LoopbackProxy) IsAlive() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.targetIP == "" || p.targetBasePort == 0 {
+		return false
+	}
+	spec, err := AllowedPorts(p.targetBasePort)
+	if err != nil {
+		return false
+	}
+	return p.allAliveLocked(len(spec.TCP), len(spec.UDP))
+}
+
 // SetTarget starts or retargets the 127.0.0.1 forwarders for the 6 GameStream ports.
 // Passing an empty targetIP stops forwarding without error.
+// If any existing listener has died or MarkStale was called, all 6 listeners are rebuilt.
 func (p *LoopbackProxy) SetTarget(ctx context.Context, dialer Dialer, targetIP string, basePort int) error {
+	return p.setTarget(ctx, dialer, targetIP, basePort, false)
+}
+
+// RebuildTarget unconditionally closes any existing listeners and rebinds all 6 GameStream ports.
+func (p *LoopbackProxy) RebuildTarget(ctx context.Context, dialer Dialer, targetIP string, basePort int) error {
+	return p.setTarget(ctx, dialer, targetIP, basePort, true)
+}
+
+func (p *LoopbackProxy) setTarget(
+	ctx context.Context,
+	dialer Dialer,
+	targetIP string,
+	basePort int,
+	forceRebuild bool,
+) error {
 	cleanIP := strings.TrimSpace(targetIP)
 	if cleanIP == "" {
 		return p.Close()
@@ -382,7 +443,11 @@ func (p *LoopbackProxy) SetTarget(ctx context.Context, dialer Dialer, targetIP s
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	if p.targetIP == canonicalIP && p.targetBasePort == basePort && (len(p.tcps) > 0 || len(p.udps) > 0) {
+	if !forceRebuild && !p.forceRebuild &&
+		p.targetIP == canonicalIP &&
+		p.targetBasePort == basePort &&
+		sameDialer(p.dialer, dialer) &&
+		p.allAliveLocked(len(spec.TCP), len(spec.UDP)) {
 		for _, f := range p.udps {
 			f.ResetSessions()
 		}
@@ -417,7 +482,37 @@ func (p *LoopbackProxy) SetTarget(ctx context.Context, dialer Dialer, targetIP s
 
 	p.targetIP = canonicalIP
 	p.targetBasePort = basePort
+	p.dialer = dialer
+	p.forceRebuild = false
 	return nil
+}
+
+func (p *LoopbackProxy) allAliveLocked(wantTCP, wantUDP int) bool {
+	if len(p.tcps) != wantTCP || len(p.udps) != wantUDP {
+		return false
+	}
+	for _, f := range p.tcps {
+		if f == nil || !f.IsAlive() {
+			return false
+		}
+	}
+	for _, f := range p.udps {
+		if f == nil || !f.IsAlive() {
+			return false
+		}
+	}
+	return true
+}
+
+func sameDialer(a, b Dialer) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	ta, tb := reflect.TypeOf(a), reflect.TypeOf(b)
+	if ta != tb || !ta.Comparable() {
+		return false
+	}
+	return a == b
 }
 
 func (p *LoopbackProxy) closeLocked() {
@@ -431,6 +526,8 @@ func (p *LoopbackProxy) closeLocked() {
 	p.udps = nil
 	p.targetIP = ""
 	p.targetBasePort = 0
+	p.dialer = nil
+	p.forceRebuild = false
 }
 
 // Close closes all active TCP and UDP loopback forwarders.
@@ -442,6 +539,8 @@ func (p *LoopbackProxy) Close() error {
 	p.udps = nil
 	p.targetIP = ""
 	p.targetBasePort = 0
+	p.dialer = nil
+	p.forceRebuild = false
 	p.mu.Unlock()
 
 	var errs []error
