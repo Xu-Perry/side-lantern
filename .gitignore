@@ -1,6 +1,7 @@
 **/xcuserdata/
 **/Moonlight.xcscmblueprint
 **/xcschemes/*.xcscheme
+!Moonlight.xcodeproj/xcshareddata/xcschemes/Moonlight.xcscheme
 .DS_Store
 Build
 DerivedData
