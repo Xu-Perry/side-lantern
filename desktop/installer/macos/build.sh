@@ -361,7 +361,7 @@ codesign_item "$SUNSHINE_BIN" "$SCRIPT_DIR/entitlements-engine.plist"
 if [[ -d "$APP_BUNDLE/Contents/Frameworks" ]]; then
   while IFS= read -r item; do
     codesign_item "$item"
-  done < <(find "$APP_BUNDLE/Contents/Frameworks" -type f \( -name "*.dylib" -o -name "chrome_crashpad_handler" -o -name "ShipIt" \) | sort)
+  done < <(find "$APP_BUNDLE/Contents/Frameworks" -type f \( -name "*.dylib" -o -name "chrome_crashpad_handler" -o -name "app_shim_loader" -o -name "ShipIt" \) | sort)
 
   while IFS= read -r helper_app; do
     codesign_item "$helper_app" "$SCRIPT_DIR/entitlements.plist"
