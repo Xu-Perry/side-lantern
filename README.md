@@ -19,7 +19,7 @@ An iOS and iPadOS streaming client derived from [Moonlight iOS](https://github.c
 - **Live stream controls**: Hot-switch resolution, frame rate, bitrate, and touch modes (Touchpad, Touchscreen, Native Multi-Touch) without reconnecting; supports portrait and landscape layouts.
 - **Platform-aware shortcuts**: Streaming toolbar with lockable modifiers, custom shortcuts, and one-shot Show Desktop adapted to Windows and macOS hosts.
 - **Optional embedded Tailscale**: Built-in userspace Tailscale (`<device>-sl-ios`) with P2P/DERP path status and automatic background/network recovery; LAN and external Tailscale continue to work normally.
-- **Remote lock-screen unlock & file transfer**: Unlock locked hosts remotely and transfer files over certificate-pinned HTTPS.
+- **File transfer**: Transfer files over certificate-pinned HTTPS.
 - **Localization**: English and Simplified Chinese (`zh-Hans`).
 
 ## Building

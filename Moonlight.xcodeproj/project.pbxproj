@@ -69,10 +69,6 @@
 		AABB00132026112100000003 /* KeyboardShortcutBar.m in Sources */ = {isa = PBXBuildFile; fileRef = AABB00132026112100000002 /* KeyboardShortcutBar.m */; };
 		AABB00142026112100000003 /* KeyboardShortcutsViewController.m in Sources */ = {isa = PBXBuildFile; fileRef = AABB00142026112100000002 /* KeyboardShortcutsViewController.m */; };
 		AABB0015202611210000000A /* KeyboardShortcuts.strings in Resources */ = {isa = PBXBuildFile; fileRef = AABB00152026112100000009 /* KeyboardShortcuts.strings */; };
-		AABB00162026120800000003 /* LockScreenProtocol.m in Sources */ = {isa = PBXBuildFile; fileRef = AABB00162026120800000002 /* LockScreenProtocol.m */; };
-		AABB00162026120800000004 /* LockScreenProtocol.m in Sources */ = {isa = PBXBuildFile; fileRef = AABB00162026120800000002 /* LockScreenProtocol.m */; };
-		AABB00162026120800000007 /* LockScreenClient.m in Sources */ = {isa = PBXBuildFile; fileRef = AABB00162026120800000006 /* LockScreenClient.m */; };
-		AABB00162026120800000008 /* LockScreenClient.m in Sources */ = {isa = PBXBuildFile; fileRef = AABB00162026120800000006 /* LockScreenClient.m */; };
 		AABB00172026120800000003 /* TailscaleState.m in Sources */ = {isa = PBXBuildFile; fileRef = AABB00172026120800000002 /* TailscaleState.m */; };
 		AABB00172026120800000006 /* TailscaleManager.m in Sources */ = {isa = PBXBuildFile; fileRef = AABB00172026120800000005 /* TailscaleManager.m */; };
 		AABB00172026120800000009 /* TailscaleViewController.m in Sources */ = {isa = PBXBuildFile; fileRef = AABB00172026120800000008 /* TailscaleViewController.m */; };
@@ -300,10 +296,6 @@
 		AABB00142026112100000002 /* KeyboardShortcutsViewController.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = KeyboardShortcutsViewController.m; sourceTree = "<group>"; };
 		AABB00152026112100000007 /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/KeyboardShortcuts.strings; sourceTree = "<group>"; };
 		AABB00152026112100000008 /* zh-Hans */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "zh-Hans.lproj/KeyboardShortcuts.strings"; sourceTree = "<group>"; };
-		AABB00162026120800000001 /* LockScreenProtocol.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = LockScreenProtocol.h; sourceTree = "<group>"; };
-		AABB00162026120800000002 /* LockScreenProtocol.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = LockScreenProtocol.m; sourceTree = "<group>"; };
-		AABB00162026120800000005 /* LockScreenClient.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = LockScreenClient.h; sourceTree = "<group>"; };
-		AABB00162026120800000006 /* LockScreenClient.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = LockScreenClient.m; sourceTree = "<group>"; };
 		AABB00172026120800000001 /* TailscaleState.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = TailscaleState.h; sourceTree = "<group>"; };
 		AABB00172026120800000002 /* TailscaleState.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = TailscaleState.m; sourceTree = "<group>"; };
 		AABB00172026120800000004 /* TailscaleManager.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = TailscaleManager.h; sourceTree = "<group>"; };
@@ -794,10 +786,6 @@
 				AABB0001202611200000000C /* StreamModesResponse.m */,
 				AABB00082026112000000001 /* ManualVideoSettings.h */,
 				AABB00082026112000000002 /* ManualVideoSettings.m */,
-				AABB00162026120800000001 /* LockScreenProtocol.h */,
-				AABB00162026120800000002 /* LockScreenProtocol.m */,
-				AABB00162026120800000005 /* LockScreenClient.h */,
-				AABB00162026120800000006 /* LockScreenClient.m */,
 				AABB00172026120800000001 /* TailscaleState.h */,
 				AABB00172026120800000002 /* TailscaleState.m */,
 				AABB00172026120800000004 /* TailscaleManager.h */,
@@ -1037,8 +1025,6 @@
 			files = (
 				AABB0001202611200000000E /* StreamModesResponse.m in Sources */,
 				AABB00082026112000000004 /* ManualVideoSettings.m in Sources */,
-				AABB00162026120800000004 /* LockScreenProtocol.m in Sources */,
-				AABB00162026120800000008 /* LockScreenClient.m in Sources */,
 				AABB0001202611200000000F /* StreamTargetPreferences.m in Sources */,
 				9827E7A42514366900F25707 /* HapticContext.m in Sources */,
 				9897B6A62212732C00966419 /* Controller.m in Sources */,
@@ -1109,8 +1095,6 @@
 				AABB00062026112000000003 /* StreamSettingsContainerViewController.m in Sources */,
 				AABB00072026112000000003 /* StreamWorkspaceViewController.m in Sources */,
 				AABB00082026112000000003 /* ManualVideoSettings.m in Sources */,
-				AABB00162026120800000003 /* LockScreenProtocol.m in Sources */,
-				AABB00162026120800000007 /* LockScreenClient.m in Sources */,
 				AABB00172026120800000003 /* TailscaleState.m in Sources */,
 				AABB00172026120800000006 /* TailscaleManager.m in Sources */,
 				AABB00172026120800000009 /* TailscaleViewController.m in Sources */,

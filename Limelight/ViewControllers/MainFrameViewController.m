@@ -26,7 +26,6 @@
 #import "TemporaryApp.h"
 #import "IdManager.h"
 #import "ConnectionHelper.h"
-#import "LockScreenClient.h"
 
 #if !TARGET_OS_TV
 #import "StreamModesResponse.h"
@@ -54,8 +53,6 @@
     DiscoveryManager* _discMan;
     AppAssetManager* _appManager;
     StreamConfiguration* _streamConfig;
-    LockScreenClient* _lockScreenClient;
-    BOOL _lockScreenCheckInFlight;
     UIAlertController* _pairAlert;
     __weak UIAlertController *_appActionMenu;
     LoadingFrameViewController* _loadingFrame;
@@ -845,14 +842,6 @@ static NSMutableSet* hostList;
                                                          handler:^(UIAlertAction *action) {
             [self->_discMan refreshDiscovery];
         }]];
-    } else if (host.pairState == PairStatePaired) {
-#if !TARGET_OS_TV
-        [longClickAlert addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"lock_screen.remote_unlock", @"StreamTarget", nil)
-                                                           style:UIAlertActionStyleDefault
-                                                         handler:^(UIAlertAction *action) {
-            [self triggerRemoteUnlockForHost:host];
-        }]];
-#endif
     }
 
     [longClickAlert addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"devices.remove_host", @"Devices", nil) style:UIAlertActionStyleDestructive handler:^(UIAlertAction* action) {
@@ -880,91 +869,6 @@ static NSMutableSet* hostList;
     longClickAlert.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(anchor.bounds), CGRectGetMidY(anchor.bounds), 1.0, 1.0);
     [[self activeViewController] presentViewController:longClickAlert animated:YES completion:nil];
 }
-
-#if !TARGET_OS_TV
-- (void)triggerRemoteUnlockForHost:(TemporaryHost *)host {
-    if (host == nil || host.activeAddress.length == 0 || host.serverCert.length == 0) return;
-    LockScreenClient *client = [[LockScreenClient alloc] initWithHost:host];
-    __weak typeof(self) weakSelf = self;
-    [self showLoadingFrame:^{
-        [client fetchStatusWithCompletion:^(LockScreenStatus *status) {
-            MainFrameViewController *strongSelf = weakSelf;
-            if (!strongSelf) return;
-            if (host.hostPlatform.length == 0 && status.platform.length > 0) {
-                host.hostPlatform = status.platform.lowercaseString;
-            }
-            [strongSelf hideLoadingFrame:^{
-                if (!status.available) {
-                    UIAlertController *info = [UIAlertController alertControllerWithTitle:NSLocalizedStringFromTable(@"lock_screen.remote_unlock", @"StreamTarget", nil)
-                                                                                  message:NSLocalizedStringFromTable(@"lock_screen.error.unsupported_platform", @"StreamTarget", nil)
-                                                                           preferredStyle:UIAlertControllerStyleAlert];
-                    [info addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"done", @"Devices", nil) style:UIAlertActionStyleDefault handler:nil]];
-                    [[strongSelf activeViewController] presentViewController:info animated:YES completion:nil];
-                } else if (!status.locked) {
-                    UIAlertController *info = [UIAlertController alertControllerWithTitle:NSLocalizedStringFromTable(@"lock_screen.remote_unlock", @"StreamTarget", nil)
-                                                                                  message:NSLocalizedStringFromTable(@"lock_screen.already_unlocked", @"StreamTarget", nil)
-                                                                           preferredStyle:UIAlertControllerStyleAlert];
-                    [info addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"done", @"Devices", nil) style:UIAlertActionStyleDefault handler:nil]];
-                    [[strongSelf activeViewController] presentViewController:info animated:YES completion:nil];
-                } else if (!status.unlockSupported) {
-                    UIAlertController *info = [UIAlertController alertControllerWithTitle:NSLocalizedStringFromTable(@"lock_screen.title", @"StreamTarget", nil)
-                                                                                  message:NSLocalizedStringFromTable(@"lock_screen.unsupported", @"StreamTarget", nil)
-                                                                           preferredStyle:UIAlertControllerStyleAlert];
-                    [info addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"done", @"Devices", nil) style:UIAlertActionStyleDefault handler:nil]];
-                    [[strongSelf activeViewController] presentViewController:info animated:YES completion:nil];
-                } else {
-                    [strongSelf presentStandaloneUnlockPromptWithClient:client errorMessage:nil];
-                }
-            }];
-        }];
-    }];
-}
-
-- (void)presentStandaloneUnlockPromptWithClient:(LockScreenClient *)client errorMessage:(NSString *)errorMessage {
-    NSString *title = NSLocalizedStringFromTable(@"lock_screen.title", @"StreamTarget", nil);
-    NSString *message = errorMessage.length > 0 ? errorMessage : NSLocalizedStringFromTable(@"lock_screen.prompt", @"StreamTarget", nil);
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title message:message preferredStyle:UIAlertControllerStyleAlert];
-    [alert addTextFieldWithConfigurationHandler:^(UITextField *textField) {
-        textField.secureTextEntry = YES;
-        textField.autocorrectionType = UITextAutocorrectionTypeNo;
-        textField.autocapitalizationType = UITextAutocapitalizationTypeNone;
-        textField.spellCheckingType = UITextSpellCheckingTypeNo;
-        textField.placeholder = NSLocalizedStringFromTable(@"lock_screen.password_placeholder", @"StreamTarget", nil);
-    }];
-    [alert addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"lock_screen.cancel", @"StreamTarget", nil) style:UIAlertActionStyleCancel handler:nil]];
-    __weak typeof(self) weakSelf = self;
-    __weak UIAlertController *weakAlert = alert;
-    UIAlertAction *unlockAction = [UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"lock_screen.unlock", @"StreamTarget", nil) style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
-        MainFrameViewController *strongSelf = weakSelf;
-        if (!strongSelf) return;
-        NSString *password = weakAlert.textFields.firstObject.text ?: @"";
-        if (password.length == 0) {
-            [strongSelf presentStandaloneUnlockPromptWithClient:client errorMessage:NSLocalizedStringFromTable(@"lock_screen.error.empty_password", @"StreamTarget", nil)];
-            return;
-        }
-        [strongSelf showLoadingFrame:^{
-            [client unlockWithPassword:password completion:^(LockScreenUnlockResult *result) {
-                MainFrameViewController *innerSelf = weakSelf;
-                if (!innerSelf) return;
-                [innerSelf hideLoadingFrame:^{
-                    if (result.unlocked) {
-                        UIAlertController *ok = [UIAlertController alertControllerWithTitle:NSLocalizedStringFromTable(@"lock_screen.remote_unlock", @"StreamTarget", nil)
-                                                                                    message:NSLocalizedStringFromTable(@"lock_screen.unlocked_success", @"StreamTarget", nil)
-                                                                             preferredStyle:UIAlertControllerStyleAlert];
-                        [ok addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"done", @"Devices", nil) style:UIAlertActionStyleDefault handler:nil]];
-                        [[innerSelf activeViewController] presentViewController:ok animated:YES completion:nil];
-                    } else {
-                        [innerSelf presentStandaloneUnlockPromptWithClient:client errorMessage:LockScreenUnlockErrorMessage(result)];
-                    }
-                }];
-            }];
-        }];
-    }];
-    [alert addAction:unlockAction];
-    alert.preferredAction = unlockAction;
-    [[self activeViewController] presentViewController:alert animated:YES completion:nil];
-}
-#endif
 
 - (void) addHostClicked {
     Log(LOG_D, @"Clicked add host");
@@ -1284,167 +1188,7 @@ static NSMutableSet* hostList;
 }
 
 - (void)launchPreparedStream {
-    TemporaryHost *host = _streamConfig.settingsHost;
-    if (host == nil || host.activeAddress.length == 0 || host.serverCert.length == 0) {
-        [self performSegueWithIdentifier:@"createStreamFrame" sender:nil];
-        return;
-    }
-    if (_lockScreenCheckInFlight) {
-        return;
-    }
-    _lockScreenCheckInFlight = YES;
-    [_lockScreenClient cancel];
-    _lockScreenClient = [[LockScreenClient alloc] initWithHost:host];
-
-    __weak typeof(self) weakSelf = self;
-    [_lockScreenClient fetchStatusWithCompletion:^(LockScreenStatus *status) {
-        MainFrameViewController *strongSelf = weakSelf;
-        if (strongSelf == nil) {
-            return;
-        }
-        if (host.hostPlatform.length == 0 && status.platform.length > 0) {
-            host.hostPlatform = status.platform.lowercaseString;
-        }
-        if (!status.available || !status.locked) {
-            strongSelf->_lockScreenCheckInFlight = NO;
-            strongSelf->_lockScreenClient = nil;
-            [strongSelf performSegueWithIdentifier:@"createStreamFrame" sender:nil];
-            return;
-        }
-        if (status.unlockSupported) {
-            [strongSelf presentLockScreenPasswordPromptWithMessage:nil];
-        } else {
-            [strongSelf presentLockScreenUnsupportedAlertWithMessage:nil];
-        }
-    }];
-}
-
-- (void)presentLockScreenPasswordPromptWithMessage:(NSString *)errorMessage {
-    NSString *title = NSLocalizedStringFromTable(@"lock_screen.title", @"StreamTarget", nil);
-    NSString *message = errorMessage.length > 0
-        ? errorMessage
-        : NSLocalizedStringFromTable(@"lock_screen.prompt", @"StreamTarget", nil);
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
-                                                                   message:message
-                                                            preferredStyle:UIAlertControllerStyleAlert];
-    [alert addTextFieldWithConfigurationHandler:^(UITextField *textField) {
-        textField.secureTextEntry = YES;
-        textField.autocorrectionType = UITextAutocorrectionTypeNo;
-        textField.autocapitalizationType = UITextAutocapitalizationTypeNone;
-        textField.spellCheckingType = UITextSpellCheckingTypeNo;
-        textField.placeholder = NSLocalizedStringFromTable(@"lock_screen.password_placeholder", @"StreamTarget", nil);
-    }];
-
-    __weak typeof(self) weakSelf = self;
-    [alert addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"lock_screen.cancel", @"StreamTarget", nil)
-                                              style:UIAlertActionStyleCancel
-                                            handler:^(UIAlertAction *action) {
-        MainFrameViewController *strongSelf = weakSelf;
-        if (strongSelf == nil) {
-            return;
-        }
-        [strongSelf->_lockScreenClient cancel];
-        strongSelf->_lockScreenClient = nil;
-        strongSelf->_lockScreenCheckInFlight = NO;
-    }]];
-
-    __weak UIAlertController *weakAlert = alert;
-    UIAlertAction *unlockAction = [UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"lock_screen.unlock", @"StreamTarget", nil)
-                                                           style:UIAlertActionStyleDefault
-                                                         handler:^(UIAlertAction *action) {
-        MainFrameViewController *strongSelf = weakSelf;
-        if (strongSelf == nil) {
-            return;
-        }
-        NSString *password = weakAlert.textFields.firstObject.text ?: @"";
-        if (password.length == 0) {
-            [strongSelf presentLockScreenPasswordPromptWithMessage:NSLocalizedStringFromTable(@"lock_screen.error.empty_password", @"StreamTarget", nil)];
-            return;
-        }
-        [strongSelf submitLockScreenPassword:password];
-    }];
-    [alert addAction:unlockAction];
-    alert.preferredAction = unlockAction;
-
-    UIViewController *presenter = [self activeViewController];
-    if (presenter == nil) {
-        [_lockScreenClient cancel];
-        _lockScreenClient = nil;
-        _lockScreenCheckInFlight = NO;
-        return;
-    }
-    [presenter presentViewController:alert animated:YES completion:nil];
-}
-
-- (void)submitLockScreenPassword:(NSString *)password {
-    LockScreenClient *client = _lockScreenClient;
-    if (client == nil) {
-        _lockScreenCheckInFlight = NO;
-        return;
-    }
-    __weak typeof(self) weakSelf = self;
-    [self showLoadingFrame:^{
-        [client unlockWithPassword:password completion:^(LockScreenUnlockResult *result) {
-            MainFrameViewController *strongSelf = weakSelf;
-            if (strongSelf == nil) {
-                return;
-            }
-            [strongSelf hideLoadingFrame:^{
-                if (result.unlocked) {
-                    strongSelf->_lockScreenCheckInFlight = NO;
-                    strongSelf->_lockScreenClient = nil;
-                    [strongSelf performSegueWithIdentifier:@"createStreamFrame" sender:nil];
-                } else if (result.httpStatusCode == 503 || [result.reason isEqualToString:@"screen_sharing_disabled"]) {
-                    [strongSelf presentLockScreenUnsupportedAlertWithMessage:LockScreenUnlockErrorMessage(result)];
-                } else {
-                    [strongSelf presentLockScreenPasswordPromptWithMessage:LockScreenUnlockErrorMessage(result)];
-                }
-            }];
-        }];
-    }];
-}
-
-- (void)presentLockScreenUnsupportedAlertWithMessage:(NSString *)customMessage {
-    NSString *title = NSLocalizedStringFromTable(@"lock_screen.title", @"StreamTarget", nil);
-    NSString *message = customMessage.length > 0
-        ? customMessage
-        : NSLocalizedStringFromTable(@"lock_screen.unsupported", @"StreamTarget", nil);
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
-                                                                   message:message
-                                                            preferredStyle:UIAlertControllerStyleAlert];
-    __weak typeof(self) weakSelf = self;
-    [alert addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"lock_screen.cancel", @"StreamTarget", nil)
-                                              style:UIAlertActionStyleCancel
-                                            handler:^(UIAlertAction *action) {
-        MainFrameViewController *strongSelf = weakSelf;
-        if (strongSelf == nil) {
-            return;
-        }
-        [strongSelf->_lockScreenClient cancel];
-        strongSelf->_lockScreenClient = nil;
-        strongSelf->_lockScreenCheckInFlight = NO;
-    }]];
-    [alert addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"lock_screen.continue_anyway", @"StreamTarget", nil)
-                                              style:UIAlertActionStyleDefault
-                                            handler:^(UIAlertAction *action) {
-        MainFrameViewController *strongSelf = weakSelf;
-        if (strongSelf == nil) {
-            return;
-        }
-        [strongSelf->_lockScreenClient cancel];
-        strongSelf->_lockScreenClient = nil;
-        strongSelf->_lockScreenCheckInFlight = NO;
-        [strongSelf performSegueWithIdentifier:@"createStreamFrame" sender:nil];
-    }]];
-
-    UIViewController *presenter = [self activeViewController];
-    if (presenter == nil) {
-        [_lockScreenClient cancel];
-        _lockScreenClient = nil;
-        _lockScreenCheckInFlight = NO;
-        return;
-    }
-    [presenter presentViewController:alert animated:YES completion:nil];
+    [self performSegueWithIdentifier:@"createStreamFrame" sender:nil];
 }
 
 - (TemporaryApp*) findRunningApp:(TemporaryHost*)host {

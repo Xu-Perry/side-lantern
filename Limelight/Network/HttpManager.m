@@ -274,24 +274,11 @@
     return [NSURLSession sessionWithConfiguration:configuration delegate:self delegateQueue:nil];
 }
 
-- (NSURL *)lockScreenBaseURL {
-    if (!_serverCert || ![self ensureHttpsUrlPopulated:YES]) return nil;
-    return [NSURL URLWithString:_baseHTTPSURL];
-}
-
-- (NSURLSession *)newLockScreenSession {
-    NSURLSessionConfiguration *configuration = NSURLSessionConfiguration.ephemeralSessionConfiguration;
-    configuration.URLCache = nil;
-    configuration.requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
-    configuration.timeoutIntervalForRequest = 15;
-    return [NSURLSession sessionWithConfiguration:configuration delegate:self delegateQueue:nil];
-}
-
 - (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task willPerformHTTPRedirection:(NSHTTPURLResponse *)response
     newRequest:(NSURLRequest *)request completionHandler:(void (^)(NSURLRequest *))completionHandler {
-    // Keep paired SideLantern API payloads (files, lock-screen credentials) on the paired HTTPS endpoint.
+    // Keep paired SideLantern file transfer payloads on the paired HTTPS endpoint.
     NSString *path = task.originalRequest.URL.path;
-    BOOL blockRedirect = [path hasPrefix:@"/sidelantern/v1/files"] || [path hasPrefix:@"/sidelantern/v1/lock-screen"];
+    BOOL blockRedirect = [path hasPrefix:@"/sidelantern/v1/files"];
     completionHandler(blockRedirect ? nil : request);
 }
 
