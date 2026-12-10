@@ -5,6 +5,7 @@ param(
     [Parameter(Mandatory)][string] $ResourceEditor,
     [Parameter(Mandatory)][string] $OutputDirectory,
     [string] $ServiceExecutable,
+    [string] $TsnetExecutable,
     [string] $ViGEmBusInstaller,
     [switch] $WithoutViGEmBus,
     [string] $VirtualDisplayArchive,
@@ -151,6 +152,11 @@ try {
     }
     foreach ($item in Get-ChildItem -LiteralPath $EngineDirectory -File) {
         if ($item.Name -eq 'sunshine.exe' -or $item.Extension -eq '.dll') { Copy-BundleItem $item $engineStage }
+    }
+    if ($TsnetExecutable) {
+        $TsnetExecutable = (Resolve-Path -LiteralPath $TsnetExecutable).Path
+        Assert-X64Executable $TsnetExecutable
+        Copy-Item -LiteralPath $TsnetExecutable -Destination (Join-Path $engineStage 'side-lantern-tsnet.exe')
     }
     Copy-Item -LiteralPath (Join-Path $repository 'LICENSE') -Destination (Join-Path $engineStage 'LICENSE-Sunshine.txt')
     if ($ServiceExecutable) {

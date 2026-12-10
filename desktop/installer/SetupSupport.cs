@@ -229,6 +229,7 @@ internal static class SetupSupport
         }
         StopProcessesUnder(full, "SideLantern");
         StopProcessesUnder(full, "sunshine");
+        StopProcessesUnder(full, "side-lantern-tsnet");
     }
 
     private static void Install()

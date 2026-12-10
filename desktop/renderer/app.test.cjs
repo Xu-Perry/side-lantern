@@ -486,3 +486,25 @@ test('renders macOS remote access card, address, and Tailscale actions', async (
   await nextTurn();
   assert.deepEqual(calls, [['login'], ['enable', false], ['copy', '100.64.0.9:48989']]);
 });
+
+test('renders Windows remote access card when built-in Tailscale is available', async () => {
+  const winState = getState({
+    platform: 'win32',
+    remoteAccess: {
+      available: true,
+      enabled: true,
+      phase: 'running',
+      ip: '100.64.0.12',
+      dnsName: 'win-host.tailnet.ts.net',
+      displayAddress: '100.64.0.12',
+      connectionMode: 'direct',
+      error: null
+    }
+  });
+  const renderer = mount(winState);
+  await nextTurn();
+  assert.equal(renderer.element('remote-access-card').hidden, false);
+  assert.equal(renderer.element('host-remote-address').hidden, false);
+  assert.equal(renderer.element('remote-address-value').textContent, '100.64.0.12');
+  assert.equal(renderer.element('remote-access-copy').hidden, false);
+});

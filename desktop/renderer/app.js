@@ -234,7 +234,7 @@ function renderRemoteAccess(snapshot) {
   const card = byId('remote-access-card');
   if (!card) return;
   const ts = snapshot.remoteAccess;
-  const visible = snapshot.platform === 'darwin' && ts?.available === true;
+  const visible = (snapshot.platform === 'darwin' || snapshot.platform === 'win32') && ts?.available === true;
   card.hidden = !visible;
   if (!visible) return;
 

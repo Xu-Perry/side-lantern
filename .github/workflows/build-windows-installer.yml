@@ -43,6 +43,11 @@ jobs:
         with:
           node-version: '24'
 
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: desktop/native/tsnet/go.mod
+
       - name: Export Node.js PATH
         shell: pwsh
         run: |
@@ -53,6 +58,18 @@ jobs:
         shell: pwsh
         working-directory: desktop
         run: npm test
+
+      - name: Test and Build Embedded Tailscale (side-lantern-tsnet.exe)
+        shell: pwsh
+        working-directory: desktop/native/tsnet
+        run: |
+          $ErrorActionPreference = 'Stop'
+          go test ./...
+          New-Item -ItemType Directory -Path 'bin' -Force | Out-Null
+          $env:CGO_ENABLED = '0'
+          $env:GOOS = 'windows'
+          $env:GOARCH = 'amd64'
+          go build -mod=readonly -trimpath -ldflags='-s -w' -o 'bin/side-lantern-tsnet.exe' .
 
       - name: Build and Stage Sunshine Engine (x64)
         shell: msys2 {0}
@@ -139,6 +156,7 @@ jobs:
           & .\desktop\installer\build.ps1 `
             -ElectronDirectory (Join-Path $toolsDir 'electron-win32-x64') `
             -EngineDirectory (Join-Path $PWD 'build\sunshine-stage') `
+            -TsnetExecutable (Join-Path $PWD 'desktop\native\tsnet\bin\side-lantern-tsnet.exe') `
             -Makensis $makensis `
             -ResourceEditor (Join-Path $toolsDir 'rcedit-x64.exe') `
             -OutputDirectory $outputDir `

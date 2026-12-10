@@ -22,6 +22,7 @@ const { openPermissionSettings } = require('./lib/mac-permission-settings.cjs');
 const { translate } = require('./renderer/i18n.js');
 
 const isMac = process.platform === 'darwin';
+const isWin = process.platform === 'win32';
 const installed = app.isPackaged;
 const port = installed ? 47989 : Number(process.env.SIDELANTERN_TEST_PORT ?? 48989);
 const rendererFile = path.join(__dirname, 'renderer', 'index.html');
@@ -61,8 +62,12 @@ const tsnetBinary = isMac
   ? (installed
       ? path.join(process.resourcesPath, 'engine', 'MacOS', 'side-lantern-tsnet')
       : (process.env.SIDELANTERN_TSNET_BIN || path.join(__dirname, 'native', 'tsnet', 'bin', 'side-lantern-tsnet')))
-  : '';
-const tailscale = isMac && existsSync(tsnetBinary)
+  : isWin
+    ? (installed
+        ? path.join(process.resourcesPath, 'engine', 'side-lantern-tsnet.exe')
+        : (process.env.SIDELANTERN_TSNET_BIN || path.join(__dirname, 'native', 'tsnet', 'bin', 'side-lantern-tsnet.exe')))
+    : '';
+const tailscale = (isMac || isWin) && existsSync(tsnetBinary)
   ? createTailscaleController({
       binaryPath: tsnetBinary,
       stateDirectory: path.join(dataDir, 'tailscale'),
