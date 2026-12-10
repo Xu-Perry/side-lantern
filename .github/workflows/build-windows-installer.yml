@@ -1,0 +1,168 @@
+---
+name: Build SideLantern Windows Installer
+permissions: {}
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build_windows_installer:
+    name: Windows x64 Installer
+    runs-on: windows-2022
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          submodules: recursive
+
+      - name: Setup MSYS2 (UCRT64)
+        uses: msys2/setup-msys2@ec48f7c5447b3140e2b088413ae3a55687bccb6e  # v2.33.0
+        with:
+          msystem: ucrt64
+          update: true
+          install: >-
+            git
+            mingw-w64-ucrt-x86_64-boost
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-cppwinrt
+            mingw-w64-ucrt-x86_64-curl-winssl
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-miniupnpc
+            mingw-w64-ucrt-x86_64-MinHook
+            mingw-w64-ucrt-x86_64-nlohmann-json
+            mingw-w64-ucrt-x86_64-nsis
+            mingw-w64-ucrt-x86_64-onevpl
+            mingw-w64-ucrt-x86_64-openssl
+            mingw-w64-ucrt-x86_64-opus
+            mingw-w64-ucrt-x86_64-toolchain
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version: '24'
+
+      - name: Export Node.js PATH
+        shell: pwsh
+        run: |
+          $nodejsPath = Split-Path -Path (Get-Command node).Source -Parent
+          "NODEJS_PATH=$nodejsPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Run Desktop Unit Tests
+        shell: pwsh
+        working-directory: desktop
+        run: npm test
+
+      - name: Build and Stage Sunshine Engine (x64)
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          NODEJS_PATH=$(cygpath "$NODEJS_PATH")
+          export PATH="$PATH:$NODEJS_PATH"
+          export BUILD_VERSION="$(node -p "require('./desktop/package.json').version")"
+          export BRANCH="${GITHUB_REF_NAME}"
+          export COMMIT="${GITHUB_SHA}"
+
+          cmake \
+            -B build \
+            -G Ninja \
+            -S . \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_DOCS=OFF \
+            -DBUILD_TESTS=OFF \
+            -DSUNSHINE_ENABLE_TRAY=OFF \
+            -DSUNSHINE_BUILD_WIX_PACKAGE=OFF \
+            -DSUNSHINE_ASSETS_DIR=assets \
+            -DSUNSHINE_PUBLISHER_NAME="SideLantern" \
+            -DSUNSHINE_PUBLISHER_WEBSITE="https://github.com/Xu-Perry/side-lantern" \
+            -DSUNSHINE_PUBLISHER_ISSUE_URL="https://github.com/Xu-Perry/side-lantern/issues"
+
+          ninja -C build
+          cmake --install build --prefix build/sunshine-stage
+
+      - name: Check Sunshine Engine Linkage
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          linkage="$(ldd build/sunshine-stage/sunshine.exe)"
+          echo "${linkage}"
+          unexpected="$(awk '
+            BEGIN { IGNORECASE = 1 }
+            $1 == "zlib1.dll" { next }
+            $1 ~ /^minhook-detours\..*\.dll$/ { next }
+            $1 ~ /^api-ms-win-/ { next }
+            $1 ~ /^ext-ms-win-/ { next }
+            $0 ~ /=>[[:space:]]+not found/ { print }
+            $0 ~ /=>[[:space:]]+\/(clangarm64|clang64|mingw32|mingw64|ucrt64)\/bin\// { print }
+          ' <<< "${linkage}")"
+          if [[ -n "${unexpected}" ]]; then
+            echo "Unexpected non-packaged runtime dependencies:"
+            echo "${unexpected}"
+            exit 1
+          fi
+
+      - name: Download Electron and Installer Payloads
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $package = Get-Content -LiteralPath 'desktop/package.json' -Raw | ConvertFrom-Json
+          $electronVersion = $package.devDependencies.electron
+          $toolsDir = Join-Path $env:RUNNER_TEMP 'sidelantern-tools'
+          $electronDir = Join-Path $toolsDir 'electron-win32-x64'
+          New-Item -ItemType Directory -Path $toolsDir, $electronDir -Force | Out-Null
+
+          $electronZip = Join-Path $toolsDir "electron-v$electronVersion-win32-x64.zip"
+          Invoke-WebRequest -Uri "https://github.com/electron/electron/releases/download/v$electronVersion/electron-v$electronVersion-win32-x64.zip" -OutFile $electronZip
+          Expand-Archive -LiteralPath $electronZip -DestinationPath $electronDir -Force
+
+          Invoke-WebRequest -Uri 'https://github.com/electron/rcedit/releases/download/v2.0.0/rcedit-x64.exe' -OutFile (Join-Path $toolsDir 'rcedit-x64.exe')
+          Invoke-WebRequest -Uri 'https://github.com/nefarius/ViGEmBus/releases/download/v1.22.0/ViGEmBus_1.22.0_x64_x86_arm64.exe' -OutFile (Join-Path $toolsDir 'ViGEmBus_1.22.0_x64_x86_arm64.exe')
+          Invoke-WebRequest -Uri 'https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/download/25.7.23/VirtualDisplayDriver-x86.Driver.Only.zip' -OutFile (Join-Path $toolsDir 'VirtualDisplayDriver-x86.Driver.Only.zip')
+          Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/VirtualDrivers/Virtual-Display-Driver/25.7.23/LICENSE' -OutFile (Join-Path $toolsDir 'MttVDD-25.7.23-LICENSE')
+
+      - name: Build SideLantern Windows Setup Installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $toolsDir = Join-Path $env:RUNNER_TEMP 'sidelantern-tools'
+          $makensisCandidates = @(
+            'C:\Program Files (x86)\NSIS\makensis.exe',
+            'C:\msys64\ucrt64\bin\makensis.exe'
+          )
+          $makensis = $makensisCandidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+          if (-not $makensis) {
+            throw 'makensis.exe not found.'
+          }
+
+          $outputDir = Join-Path $PWD 'desktop\dist\windows'
+          & .\desktop\installer\build.ps1 `
+            -ElectronDirectory (Join-Path $toolsDir 'electron-win32-x64') `
+            -EngineDirectory (Join-Path $PWD 'build\sunshine-stage') `
+            -Makensis $makensis `
+            -ResourceEditor (Join-Path $toolsDir 'rcedit-x64.exe') `
+            -OutputDirectory $outputDir `
+            -ViGEmBusInstaller (Join-Path $toolsDir 'ViGEmBus_1.22.0_x64_x86_arm64.exe') `
+            -VirtualDisplayArchive (Join-Path $toolsDir 'VirtualDisplayDriver-x86.Driver.Only.zip') `
+            -VirtualDisplayLicense (Join-Path $toolsDir 'MttVDD-25.7.23-LICENSE')
+
+          $setupFiles = Get-ChildItem -LiteralPath $outputDir -Filter 'SideLantern-*-win-x64-setup.exe' -File
+          if ($setupFiles.Count -eq 0) {
+            throw 'No SideLantern setup executable was produced.'
+          }
+          $checksumLines = foreach ($f in $setupFiles) {
+            $hash = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($f.Name)"
+          }
+          $checksumLines | Set-Content -LiteralPath (Join-Path $outputDir 'SHA256SUMS-windows.txt') -Encoding ascii
+          Get-Content -LiteralPath (Join-Path $outputDir 'SHA256SUMS-windows.txt')
+
+      - name: Upload Windows Installer Artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: sidelantern-windows-installer
+          path: |
+            desktop/dist/windows/SideLantern-*-win-x64-setup.exe
+            desktop/dist/windows/SHA256SUMS-windows.txt
+          if-no-files-found: error
+          retention-days: 14
