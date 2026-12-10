@@ -1440,7 +1440,7 @@ namespace stream {
         }
       }
 
-      session->shutdown_event->raise(true);
+      session::stop(*session);
       session->controlEnd.raise(true);
     }
 
@@ -2144,45 +2144,63 @@ namespace stream {
   }
 
   /**
-   * @brief Receive ping data.
+   * @brief Return whether a session is no longer running or has signaled shutdown.
    *
-   * @param session Active streaming or pairing session for the request.
-   * @param ref Reference frame metadata used by the encoder.
-   * @param type Protocol, message, or resource type selector.
-   * @param expected_payload Expected payload.
-   * @param peer Remote endpoint associated with the socket.
-   * @param timeout Maximum time to wait for the operation.
-   * @return Network operation status.
+   * @param session Streaming session to inspect.
+   * @return `true` when worker loops should abort waiting and exit.
    */
-  int recv_ping(session_t *session, decltype(broadcast)::ptr_t ref, socket_e type, std::string_view expected_payload, udp::endpoint &peer, std::chrono::milliseconds timeout) {
-    auto messages = std::make_shared<message_queue_t::element_type>(30);
-    av_session_id_t session_id = std::string {expected_payload};
-
-    // Only allow matches on the peer address for legacy clients
-    if (!(session->config.mlFeatureFlags & ML_FF_SESSION_ID_V1)) {
-      ref->message_queue_queue->raise(type, peer.address(), messages);
+  bool is_session_stopping(const session_t *session) {
+    if (session->state.load(std::memory_order_acquire) != session::state_e::RUNNING) {
+      return true;
     }
-    ref->message_queue_queue->raise(type, session_id, messages);
+    return session->shutdown_event && session->shutdown_event->peek();
+  }
 
-    auto fg = util::fail_guard([&]() {
-      messages->stop();
-
-      // remove message queue from session
-      if (!(session->config.mlFeatureFlags & ML_FF_SESSION_ID_V1)) {
-        ref->message_queue_queue->raise(type, peer.address(), nullptr);
-      }
-      ref->message_queue_queue->raise(type, session_id, nullptr);
-    });
-
-    auto start_time = std::chrono::steady_clock::now();
+  /**
+   * @brief Wait for a matching initial UDP ping packet while honoring session stop transitions.
+   *
+   * Polls `messages` in bounded slices so `session::stop()` or `shutdown_event` interrupts the wait
+   * promptly instead of blocking for the full `ping_timeout` and triggering `session::join()`'s
+   * 10-second hang watchdog.
+   *
+   * @param session Active streaming session whose lifecycle state is checked.
+   * @param messages Queue receiving incoming UDP payloads for this channel.
+   * @param expected_payload Expected v2 ping payload token.
+   * @param peer Updated with the sender's UDP endpoint when a valid ping arrives.
+   * @param timeout Maximum duration to wait for a valid ping packet.
+   * @return `0` on valid ping, `-1` on session stop or timeout.
+   */
+  int wait_for_ping_message(
+    session_t *session,
+    const message_queue_t &messages,
+    std::string_view expected_payload,
+    udp::endpoint &peer,
+    std::chrono::milliseconds timeout
+  ) {
+    constexpr auto poll_slice = std::chrono::milliseconds {100};
+    const auto start_time = std::chrono::steady_clock::now();
     auto current_time = start_time;
 
-    while (current_time - start_time < config::stream.ping_timeout) {
-      auto delta_time = current_time - start_time;
+    while (current_time - start_time < timeout) {
+      if (is_session_stopping(session)) {
+        BOOST_LOG(debug) << "Initial ping wait aborted by session stop"sv;
+        return -1;
+      }
 
-      auto msg_opt = messages->pop(config::stream.ping_timeout - delta_time);
+      const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(current_time - start_time);
+      const auto remaining = timeout - elapsed;
+
+      auto msg_opt = messages->pop(std::min(remaining, poll_slice));
       if (!msg_opt) {
-        break;
+        if (!messages->running()) {
+          break;
+        }
+        if (is_session_stopping(session)) {
+          BOOST_LOG(debug) << "Initial ping wait aborted by session stop"sv;
+          return -1;
+        }
+        current_time = std::chrono::steady_clock::now();
+        continue;
       }
 
       TUPLE_2D_REF(recv_peer, msg, *msg_opt);
@@ -2208,6 +2226,131 @@ namespace stream {
   }
 
   /**
+   * @brief Receive initial UDP ping for a stream channel.
+   *
+   * @param session Active streaming or pairing session for the request.
+   * @param ref Reference to the shared broadcast context.
+   * @param type Protocol, message, or resource type selector.
+   * @param expected_payload Expected payload.
+   * @param peer Remote endpoint associated with the socket.
+   * @param timeout Maximum time to wait for the operation.
+   * @return Network operation status.
+   */
+  int recv_ping(session_t *session, decltype(broadcast)::ptr_t ref, socket_e type, std::string_view expected_payload, udp::endpoint &peer, std::chrono::milliseconds timeout) {
+    if (is_session_stopping(session)) {
+      BOOST_LOG(debug) << "Skipping initial ping wait because session is already stopping"sv;
+      return -1;
+    }
+
+    auto messages = std::make_shared<message_queue_t::element_type>(30);
+    av_session_id_t session_id = std::string {expected_payload};
+
+    // Only allow matches on the peer address for legacy clients
+    if (!(session->config.mlFeatureFlags & ML_FF_SESSION_ID_V1)) {
+      ref->message_queue_queue->raise(type, peer.address(), messages);
+    }
+    ref->message_queue_queue->raise(type, session_id, messages);
+
+    auto fg = util::fail_guard([&]() {
+      messages->stop();
+
+      // remove message queue from session
+      if (!(session->config.mlFeatureFlags & ML_FF_SESSION_ID_V1)) {
+        ref->message_queue_queue->raise(type, peer.address(), nullptr);
+      }
+      ref->message_queue_queue->raise(type, session_id, nullptr);
+    });
+
+    return wait_for_ping_message(session, messages, expected_payload, peer, timeout);
+  }
+
+#ifdef SUNSHINE_TESTS
+  /**
+   * @brief Exercise `wait_for_ping_message` stop/shutdown interruption, valid v2 ping matching, and short timeout.
+   *
+   * @return `true` when all test cases succeed within expected bounds.
+   */
+  bool test_recv_ping_aborts_on_session_stop() {
+    const auto loopback = asio::ip::address_v4::loopback();
+    auto make_session = [&]() {
+      auto s = std::make_unique<session_t>();
+      s->mail = std::make_shared<safe::mail_raw_t>();
+      s->shutdown_event = s->mail->event<bool>(mail::shutdown);
+      s->config.mlFeatureFlags = ML_FF_SESSION_ID_V1;
+      s->state.store(session::state_e::RUNNING, std::memory_order_release);
+      return s;
+    };
+
+    // 1. Stopping a RUNNING session interrupts a 10s ping wait promptly (well under 10s watchdog).
+    {
+      auto session = make_session();
+      auto messages = std::make_shared<message_queue_t::element_type>(4);
+      udp::endpoint peer {loopback, 0};
+
+      const auto t0 = std::chrono::steady_clock::now();
+      std::jthread stopper {[&]() {
+        std::this_thread::sleep_for(50ms);
+        session::stop(*session);
+      }};
+      const int rc = wait_for_ping_message(session.get(), messages, "0123456789abcdef", peer, 10s);
+      stopper.join();
+      const auto elapsed = std::chrono::steady_clock::now() - t0;
+      if (rc != -1 || elapsed >= 2s) {
+        return false;
+      }
+    }
+
+    // 2. Raising shutdown_event directly also aborts ping wait promptly.
+    {
+      auto session = make_session();
+      auto messages = std::make_shared<message_queue_t::element_type>(4);
+      udp::endpoint peer {loopback, 0};
+
+      const auto t0 = std::chrono::steady_clock::now();
+      std::jthread stopper {[&]() {
+        std::this_thread::sleep_for(50ms);
+        session->shutdown_event->raise(true);
+      }};
+      const int rc = wait_for_ping_message(session.get(), messages, "0123456789abcdef", peer, 10s);
+      stopper.join();
+      const auto elapsed = std::chrono::steady_clock::now() - t0;
+      if (rc != -1 || elapsed >= 2s) {
+        return false;
+      }
+    }
+
+    // 3. Non-ping noise is ignored and a subsequent valid v2 ping succeeds and updates peer.
+    {
+      auto session = make_session();
+      auto messages = std::make_shared<message_queue_t::element_type>(4);
+      const udp::endpoint sender {loopback, 51234};
+      udp::endpoint peer {loopback, 0};
+      messages->raise(sender, "NOISE"s);
+      messages->raise(sender, std::string {"0123456789abcdef"} + std::string(4, '\0'));
+      const int rc = wait_for_ping_message(session.get(), messages, "0123456789abcdef", peer, 1s);
+      if (rc != 0 || peer != sender) {
+        return false;
+      }
+    }
+
+    // 4. Running session with no ping honors the explicit short timeout.
+    {
+      auto session = make_session();
+      auto messages = std::make_shared<message_queue_t::element_type>(4);
+      udp::endpoint peer {loopback, 0};
+      const auto t0 = std::chrono::steady_clock::now();
+      const int rc = wait_for_ping_message(session.get(), messages, "0123456789abcdef", peer, 120ms);
+      const auto elapsed = std::chrono::steady_clock::now() - t0;
+      if (rc != -1 || elapsed < 100ms || elapsed >= 2s) {
+        return false;
+      }
+    }
+
+    return true;
+  }
+#endif
+
+  /**
    * @brief Run the session video capture and encode thread.
    *
    * @param session Active streaming or pairing session for the request.
@@ -2219,6 +2362,9 @@ namespace stream {
     });
 
     while_starting_do_nothing(session->state);
+    if (is_session_stopping(session)) {
+      return;
+    }
 
     auto ref = broadcast.ref();
     auto error = recv_ping(session, ref, socket_e::video, session->video.ping_payload, session->video.peer, config::stream.ping_timeout);
@@ -2246,6 +2392,9 @@ namespace stream {
     });
 
     while_starting_do_nothing(session->state);
+    if (is_session_stopping(session)) {
+      return;
+    }
 
     auto ref = broadcast.ref();
     auto error = recv_ping(session, ref, socket_e::audio, session->audio.ping_payload, session->audio.peer, config::stream.ping_timeout);
@@ -2377,12 +2526,6 @@ namespace stream {
       session.control.expected_peer_address = addr_string;
       BOOST_LOG(debug) << "Expecting incoming session connections from "sv << addr_string;
 
-      // Insert this session into the session list
-      {
-        auto lg = session.broadcast_ref->control_server._sessions.lock();
-        session.broadcast_ref->control_server._sessions->push_back(&session);
-      }
-
       auto addr = boost::asio::ip::make_address(addr_string);
       session.video.peer.address(addr);
       session.video.peer.port(0);
@@ -2390,12 +2533,20 @@ namespace stream {
       session.audio.peer.address(addr);
       session.audio.peer.port(0);
 
+      // Initialize pingTimeout and RUNNING state before publishing the session to control_server
+      // or launching worker threads so controlBroadcastThread never sees an epoch-0 pingTimeout
+      // and workers never observe STOPPED on startup.
       session.pingTimeout = std::chrono::steady_clock::now() + config::stream.ping_timeout;
+      session.state.store(state_e::RUNNING, std::memory_order_release);
+
+      // Insert this session into the session list
+      {
+        auto lg = session.broadcast_ref->control_server._sessions.lock();
+        session.broadcast_ref->control_server._sessions->push_back(&session);
+      }
 
       session.audioThread = std::jthread {audioThread, &session};
       session.videoThread = std::jthread {videoThread, &session};
-
-      session.state.store(state_e::RUNNING, std::memory_order_relaxed);
 
       // If this is the first session, invoke the platform callbacks
       if (++running_sessions == 1) {
