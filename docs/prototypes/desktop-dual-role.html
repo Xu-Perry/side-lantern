@@ -1,0 +1,551 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <title>SideLantern · 桌面双角色原型</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --canvas: #f4f6f2;
+      --nav: #eaf0e9;
+      --surface: #fcfdfb;
+      --raised: #fff;
+      --stroke: #dce4da;
+      --ink: #17241d;
+      --muted: #526558;
+      --green: #245f45;
+      --selected: #dbeadf;
+      --accent: #f5d894;
+      --focus: #008554;
+      --shadow: 0 12px 32px #294f3415;
+      font: 14px/1.55 -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+      color: var(--ink);
+      background: var(--canvas);
+    }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body, h1, h2, h3, p, ul { margin: 0; }
+    ul { padding: 0; list-style: none; }
+    button, input, select { font: inherit; color: inherit; }
+    button, select { cursor: pointer; }
+    button:disabled { cursor: default; color: var(--muted); background: #edf1ec; border-color: var(--stroke); }
+    :focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+    .icon { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round; }
+    .shell { min-height: 100vh; display: grid; grid-template-columns: 204px minmax(0, 1fr); }
+    .sidebar { position: sticky; top: 0; height: 100vh; display: flex; flex-direction: column; gap: 32px; padding: 24px 15px 18px; border-right: 1px solid var(--stroke); background: var(--nav); }
+    .brand { display: flex; align-items: center; gap: 10px; padding: 0 8px; white-space: nowrap; }
+    .brand-mark { flex: none; width: 32px; height: 32px; display: grid; place-items: center; border-radius: 9px; background: #214638; }
+    .brand-mark::before { content: ""; width: 10px; height: 10px; border-radius: 3px; background: #ffe29e; transform: rotate(45deg); box-shadow: 0 0 11px #ffe29ea0; }
+    .brand strong { font: 700 19px/1.1 "Avenir Next", "Segoe UI", sans-serif; letter-spacing: -.04em; }
+    .nav-heading { padding: 0 9px 8px; color: var(--muted); font-size: 11px; letter-spacing: .11em; }
+    .nav { display: grid; gap: 5px; }
+    .nav button { display: flex; align-items: center; gap: 9px; min-height: 41px; width: 100%; padding: 7px 9px; text-align: left; background: transparent; border: 0; color: var(--muted); border-radius: 8px; white-space: nowrap; }
+    .nav button:hover, .nav button[aria-current="page"] { background: var(--selected); color: var(--green); }
+    .nav button[aria-current="page"] { font-weight: 680; }
+    .sidebar-footer { margin-top: auto; display: flex; align-items: center; gap: 9px; padding: 15px 7px 0; border-top: 1px solid var(--stroke); }
+    .sidebar-footer strong, .sidebar-footer small { display: block; }
+    .sidebar-footer small { color: var(--muted); font-size: 11px; }
+    .avatar, .device-icon { display: grid; place-items: center; flex: none; width: 40px; height: 40px; border-radius: 10px; background: #eaf1eb; color: var(--green); }
+    .avatar { width: 33px; height: 33px; background: #dce8de; }
+    .workspace { min-width: 0; background: radial-gradient(ellipse at 15% 0%, #eaf1e680, transparent 65%) var(--canvas); }
+    .topbar { min-height: 59px; padding: 10px clamp(20px, 3.4vw, 48px); display: flex; justify-content: space-between; align-items: center; gap: 10px; border-bottom: 1px solid var(--stroke); }
+    .breadcrumbs { display: flex; gap: 10px; align-items: center; color: var(--muted); }
+    .breadcrumbs strong { color: var(--ink); font-weight: 600; }
+    .demo-tag { flex: none; font-size: 11px; color: #705628; padding: 2px 9px; background: #f7efd8; border: 1px solid #ebe0c5; border-radius: 20px; letter-spacing: .06em; }
+    .content { max-width: 1360px; margin: 0 auto; padding: 30px clamp(20px, 3.4vw, 48px) 28px; }
+    .heading, .section-head, .card-heading, .dialog-head, .dialog-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px 16px; }
+    .heading { align-items: flex-end; margin-bottom: 22px; }
+    h1 { font-size: clamp(25px, 3.1vw, 35px); line-height: 1.22; letter-spacing: -.045em; font-weight: 720; }
+    .heading p { margin-top: 6px; color: var(--muted); }
+    h2 { font-size: 16px; font-weight: 690; }
+    h3 { font-size: 14px; font-weight: 660; }
+    .button { min-height: 36px; border: 1px solid var(--stroke); border-radius: 8px; padding: 6px 11px; font-weight: 630; display: inline-flex; align-items: center; justify-content: center; gap: 6px; white-space: nowrap; background: var(--raised); }
+    .button:hover:not(:disabled) { border-color: var(--green); }
+    .button.primary { color: white; background: var(--green); border-color: var(--green); }
+    .button.primary:hover { background: #184b35; }
+    .button.lantern { color: #2d2b1c; background: var(--accent); border-color: var(--accent); }
+    .button.lantern:hover { background: #ffe7ac; border-color: #ffe7ac; }
+    .button.small { font-size: 12px; min-height: 33px; }
+    .button .icon { width: 16px; height: 16px; }
+    .dashboard { display: grid; grid-template-columns: minmax(0, 1fr) minmax(238px, 282px); align-items: start; gap: 19px; }
+    .side-stack { display: grid; gap: 14px; }
+    .hero { position: relative; isolation: isolate; display: flex; align-items: center; min-height: 212px; overflow: hidden; border-radius: 15px; padding: 22px 24px; color: #f4f9f2; background: linear-gradient(112deg, #183e32 19%, #214d3e 64%, #30614a); box-shadow: var(--shadow); }
+    .hero-content { z-index: 1; min-width: 0; }
+    .hero-eyebrow { display: flex; align-items: center; gap: 7px; color: #cee4d4; font-size: 11px; letter-spacing: .1em; }
+    .hero-eyebrow .icon { width: 14px; height: 14px; }
+    .hero h2 { margin: 3px 0 1px; font: 650 clamp(24px, 3.5vw, 37px)/1.15 "Avenir Next", "Segoe UI", "PingFang SC", sans-serif; letter-spacing: -.04em; overflow-wrap: anywhere; }
+    .hero-meta { color: #d5e9dc; font-size: 12px; }
+    .hero .button { margin-top: 17px; }
+    .hero-art { position: absolute; inset: 0 0 0 auto; width: min(54%, 340px); height: 100%; color: #8cba9c; pointer-events: none; }
+    .card { background: var(--surface); border: 1px solid var(--stroke); border-radius: 12px; min-width: 0; padding: 15px; }
+    .card p { color: var(--muted); }
+    .local-name { margin: 12px 0; display: flex; gap: 10px; align-items: center; }
+    .local-name strong, .local-name small { display: block; }
+    .local-name small, .muted { color: var(--muted); }
+    .local-name small { font-size: 11px; }
+    .host-control { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 11px 0 9px; border-top: 1px solid var(--stroke); }
+    .switch { position: relative; padding: 0; flex: none; width: 37px; height: 22px; background: #cbd6ce; border: 1px solid #adbeb0; border-radius: 18px; }
+    .switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; background: #fff; border-radius: 50%; box-shadow: 0 1px 4px #17241d30; transition: transform .15s ease; }
+    .switch[aria-checked="true"] { background: var(--green); border-color: var(--green); }
+    .switch[aria-checked="true"]::after { transform: translateX(15px); }
+    .aside-note { font-size: 12px; }
+    .text-link { display: inline-flex; gap: 3px; align-items: center; padding: 0; border: 0; background: transparent; color: var(--green); font-weight: 650; }
+    .text-link:hover { text-decoration: underline; }
+    .quiet-action { margin-top: 11px; font-size: 12px; }
+    .quiet-action .icon { width: 14px; height: 14px; }
+    .status, .route { display: inline-flex; align-items: center; gap: 5px; border-radius: 20px; padding: 2px 8px; white-space: nowrap; background: #edf1ed; color: var(--muted); font-size: 11px; }
+    .status::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+    .status.on, .route.direct { background: #e6f1e8; color: #255e44; }
+    .route.relay { background: #f8efdb; color: #795821; }
+    .network-title { justify-content: flex-start; gap: 7px; }
+    .network-title .icon { color: var(--green); }
+    .network-controls { display: flex; align-items: center; justify-content: space-between; gap: 5px; margin-top: 11px; }
+    .network-card p { margin-top: 7px; }
+    .device-section { margin-top: 23px; }
+    .section-head { flex-wrap: wrap; margin-bottom: 9px; }
+    .list-title { display: flex; align-items: center; gap: 8px; }
+    .count { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+    .search { display: flex; align-items: center; gap: 5px; width: min(100%, 190px); border: 1px solid var(--stroke); border-radius: 8px; padding: 0 8px; color: var(--muted); background: var(--surface); }
+    .search .icon { width: 15px; height: 15px; }
+    .search input { border: 0; background: none; width: 100%; min-width: 0; padding: 6px 0; }
+    .filters { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 9px; }
+    .filter { min-height: 29px; border: 1px solid transparent; border-radius: 7px; padding: 2px 9px; background: transparent; color: var(--muted); font-size: 12px; }
+    .filter:hover, .filter[aria-pressed="true"] { background: var(--selected); color: var(--green); }
+    .filter[aria-pressed="true"] { font-weight: 650; }
+    .device-list { background: var(--surface); border: 1px solid var(--stroke); border-radius: 12px; padding: 0 12px; }
+    .device-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: 10px; min-height: 64px; padding: 9px 0; }
+    .device-row + .device-row { border-top: 1px solid var(--stroke); }
+    .device-row strong, .device-row small { display: block; overflow-wrap: anywhere; }
+    .device-row small { font-size: 11px; color: var(--muted); }
+    .path-compact { display: none; }
+    .path-compact.direct { color: #255e44; }
+    .path-compact.relay { color: #795821; }
+    .device-row .button { min-width: 61px; }
+    .device-icon.mac { background: #f2efe5; color: #675c44; }
+    .device-icon.offline { background: #edf0ed; color: #657267; }
+    .empty { color: var(--muted); padding: 22px 3px; }
+    .footnote { display: flex; align-items: center; gap: 6px; margin-top: 12px; font-size: 11px; color: var(--muted); }
+    .footnote .icon { width: 14px; height: 14px; }
+    .host-layout { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 14px; }
+    .host-banner { margin-bottom: 14px; padding: 19px; background: linear-gradient(110deg, #e1eee4, #f1f5e9); }
+    .host-banner h2 { font-size: 22px; }
+    .host-banner .host-control { margin-top: 14px; }
+    .card-copy { margin-top: 8px; }
+    .host-layout .card.wide { grid-column: 1 / -1; }
+    .settings-card { max-width: 720px; }
+    .settings-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 11px 0; }
+    .settings-row + .settings-row { border-top: 1px solid var(--stroke); }
+    .settings-row:first-child { padding-top: 0; }
+    .settings-row:last-child { padding-bottom: 0; }
+    .settings-row p { font-size: 12px; }
+    select, .field input { min-height: 36px; width: auto; padding: 5px 8px; background: var(--raised); border: 1px solid var(--stroke); border-radius: 7px; }
+    dialog { width: min(calc(100% - 32px), 450px); max-height: calc(100% - 28px); padding: 20px; border: 1px solid var(--stroke); border-radius: 15px; background: var(--surface); color: var(--ink); box-shadow: 0 28px 72px #132a2060; }
+    dialog::backdrop { background: #152d2366; }
+    .dialog-head h2 { font-size: 19px; }
+    .close { width: 31px; height: 31px; display: grid; flex: none; place-items: center; border: 0; background: #edf2ec; border-radius: 7px; }
+    .close:hover { background: var(--selected); }
+    .dialog-copy { margin-top: 8px; }
+    .fields { display: grid; gap: 10px; margin-top: 13px; }
+    .field { display: grid; gap: 4px; font-weight: 600; }
+    .field input { width: 100%; font-weight: 400; }
+    .dialog-actions { justify-content: flex-end; flex-wrap: wrap; margin-top: 16px; }
+    .pin { margin-top: 14px; padding: 11px; border: 1px solid var(--stroke); border-radius: 9px; background: #eaf1e8; color: var(--green); font: 700 27px ui-monospace, monospace; letter-spacing: .32em; text-align: center; }
+    .stream-dialog { width: min(calc(100% - 32px), 720px); }
+    .monitor-preview { position: relative; isolation: isolate; display: grid; place-items: center; min-height: 182px; aspect-ratio: 16 / 8; margin: 13px 0 8px; border-radius: 10px; padding: 10px; overflow: hidden; color: white; text-align: center; background: radial-gradient(ellipse at 84% 20%, #72907355, transparent 66%), linear-gradient(145deg, #142c25 0%, #254d3b 55%, #32604e 80%, #1c3a32); }
+    .monitor-preview::before { content: ""; position: absolute; z-index: -1; width: 82%; height: 135%; top: 36%; left: -18%; border-radius: 50%; background: #2e5b4c; transform: rotate(-21deg); box-shadow: 21px -12px 0 #ffffff0c, 40px -26px 0 #ffffff0c; }
+    .monitor-preview .icon { width: 34px; height: 34px; }
+    .monitor-preview strong { display: block; font-size: 19px; }
+    .monitor-preview small { color: #d8e9de; }
+    .toast { position: fixed; z-index: 2; bottom: 18px; right: 18px; max-width: calc(100% - 36px); padding: 9px 13px; border-radius: 9px; background: #234a39; color: white; box-shadow: var(--shadow); }
+    @media (max-width: 1000px) {
+      .shell { grid-template-columns: 172px minmax(0, 1fr); }
+      .dashboard { grid-template-columns: minmax(0, 1fr) minmax(215px, 238px); gap: 14px; }
+      .route-col { display: none; }
+      .path-compact { display: inline; }
+      .device-row { grid-template-columns: auto minmax(0, 1fr) auto; }
+    }
+    @media (max-width: 760px) {
+      .shell { display: block; }
+      .sidebar { position: static; height: auto; padding: 11px 16px 7px; gap: 8px; border-right: 0; border-bottom: 1px solid var(--stroke); }
+      .sidebar-footer, .nav-heading, .topbar { display: none; }
+      .brand { padding: 0; }
+      .nav { display: flex; flex-wrap: wrap; gap: 3px; }
+      .nav button { width: auto; min-height: 36px; }
+      .content { padding: 20px 16px 24px; }
+      .dashboard { grid-template-columns: minmax(0, 1fr); gap: 18px; }
+      .side-stack { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .route-col { display: inline-flex; }
+      .path-compact { display: none; }
+      .device-row { grid-template-columns: auto minmax(0, 1fr) auto auto; }
+    }
+    @media (max-width: 470px) {
+      .heading { flex-wrap: wrap; margin-bottom: 15px; }
+      .heading p { font-size: 12px; }
+      .side-stack, .host-layout { grid-template-columns: minmax(0, 1fr); }
+      .hero { min-height: 182px; padding: 18px; }
+      .hero-art { opacity: .65; }
+      .device-icon { width: 32px; height: 32px; }
+      .device-row { gap: 7px; }
+      .device-list { padding-inline: 8px; }
+      .route-col { display: none; }
+      .path-compact { display: inline; }
+      .device-row { grid-template-columns: auto minmax(0, 1fr) auto; }
+    }
+    @media (prefers-reduced-motion: reduce) { .switch::after { transition: none; } }
+  </style>
+</head>
+<body>
+  <svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" style="position:absolute" aria-hidden="true">
+    <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></symbol>
+    <symbol id="i-laptop" viewBox="0 0 24 24"><path d="M5 16V6a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v10m-16 0h18l1 3H2l1-3Z"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><path d="M5 6h14M5 12h14M5 18h14M9 3v6m6 0v6m-6 0v6"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M4 12h15m-6-6 6 6-6 6"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/></symbol>
+    <symbol id="i-tailscale" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M6 4a2 2 0 1 0 0 4 2 2 0 0 0 0-4Zm6 0a2 2 0 1 0 0 4 2 2 0 0 0 0-4Zm6 0a2 2 0 1 0 0 4 2 2 0 0 0 0-4ZM6 10a2 2 0 1 0 0 4 2 2 0 0 0 0-4Zm6 0a2 2 0 1 0 0 4 2 2 0 0 0 0-4Zm6 0a2 2 0 1 0 0 4 2 2 0 0 0 0-4ZM6 16a2 2 0 1 0 0 4 2 2 0 0 0 0-4Zm6 0a2 2 0 1 0 0 4 2 2 0 0 0 0-4Zm6 0a2 2 0 1 0 0 4 2 2 0 0 0 0-4Z"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 7v5l3 2"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 4v3"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+  </svg>
+  <div class="shell">
+    <aside class="sidebar">
+      <div class="brand"><span class="brand-mark" aria-hidden="true"></span><strong>SideLantern</strong></div>
+      <div>
+        <div class="nav-heading">工作台</div>
+        <nav class="nav" aria-label="主导航">
+          <button type="button" data-page="devices" aria-current="page"><svg class="icon" aria-hidden="true"><use href="#i-monitor"/></svg>远程设备</button>
+          <button type="button" data-page="host"><svg class="icon" aria-hidden="true"><use href="#i-laptop"/></svg>本机主机</button>
+          <button type="button" data-page="settings"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>串流设置</button>
+        </nav>
+      </div>
+      <div class="sidebar-footer">
+        <span class="avatar"><svg class="icon" aria-hidden="true"><use href="#i-laptop"/></svg></span>
+        <div><strong>MacBook Pro</strong><small>本机 · macOS</small></div>
+      </div>
+    </aside>
+
+    <main class="workspace">
+      <header class="topbar">
+        <div class="breadcrumbs"><span>工作台</span><span aria-hidden="true">/</span><strong id="breadcrumb">远程设备</strong></div>
+        <span class="demo-tag">界面原型</span>
+      </header>
+      <div class="content">
+        <section data-panel="devices" aria-labelledby="devices-title">
+          <header class="heading">
+            <div><h1 id="devices-title">远程设备</h1><p>连接另一台 Mac 或 Windows，直接进入它的桌面。</p></div>
+            <button type="button" class="button" id="add-device"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>添加设备</button>
+          </header>
+          <div class="dashboard">
+            <div>
+              <section class="hero" aria-labelledby="recent-name">
+                <div class="hero-content">
+                  <p class="hero-eyebrow"><svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg>最近连接</p>
+                  <h2 id="recent-name">STUDIO-PC</h2>
+                  <p class="hero-meta" id="recent-meta">Windows · 局域网</p>
+                  <button type="button" class="button lantern" id="recent-connect">进入桌面<svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></button>
+                </div>
+                <svg class="hero-art" viewBox="0 0 340 218" preserveAspectRatio="xMaxYMid slice" aria-hidden="true">
+                  <defs>
+                    <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse"><path d="M24 0H0v24" fill="none" stroke="#b9dec9" stroke-opacity=".12"/></pattern>
+                    <radialGradient id="glow"><stop stop-color="#ffe29e" stop-opacity=".48"/><stop offset="1" stop-color="#ffe29e" stop-opacity="0"/></radialGradient>
+                    <linearGradient id="screen" x2="1" y2="1"><stop stop-color="#305e4e"/><stop offset="1" stop-color="#26483a"/></linearGradient>
+                  </defs>
+                  <path fill="url(#grid)" d="M60 0h280v218H60z"/>
+                  <circle cx="233" cy="103" r="87" fill="url(#glow)"/>
+                  <circle cx="233" cy="103" r="80" fill="none" stroke="#e4f0e8" stroke-opacity=".17" stroke-dasharray="3 6"/>
+                  <circle cx="233" cy="103" r="101" fill="none" stroke="#e4f0e8" stroke-opacity=".12"/>
+                  <path d="M132 143h40v-35h54" fill="none" stroke="#f5d894" stroke-width="1.5" stroke-dasharray="4 5"/>
+                  <rect x="198" y="53" width="110" height="67" rx="7" fill="url(#screen)" stroke="#bce0ca" stroke-opacity=".72"/>
+                  <rect x="205" y="60" width="96" height="52" rx="3" fill="none" stroke="#bce0ca" stroke-opacity=".24"/>
+                  <path d="M235 131h35m-17-11v11" stroke="#bce0ca" stroke-opacity=".72"/>
+                  <path d="M85 124a5 5 0 0 1 5-5h57a5 5 0 0 1 5 5v37H85zM80 161h77l4 9H76z" fill="#284e3f" stroke="#a9cdb8"/>
+                  <path d="M91 125h55v30H91z" fill="none" stroke="#bce0ca" stroke-opacity=".3"/>
+                  <path d="m172 135 7 7-7 7-7-7z" fill="#f5d894"/>
+                  <circle cx="253" cy="86" r="3" fill="#f5d894"/>
+                </svg>
+              </section>
+              <section class="device-section" aria-labelledby="list-heading">
+                <div class="section-head">
+                  <div class="list-title"><h2 id="list-heading">设备列表</h2><span class="count" id="device-count" aria-live="polite"></span></div>
+                  <label class="search"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><input id="search" type="search" aria-label="搜索设备" placeholder="搜索设备"></label>
+                </div>
+                <div class="filters" role="group" aria-label="筛选连接方式">
+                  <button type="button" class="filter" data-filter="all" aria-pressed="true">全部</button>
+                  <button type="button" class="filter" data-filter="lan" aria-pressed="false">局域网</button>
+                  <button type="button" class="filter" data-filter="tail" aria-pressed="false">Tailscale</button>
+                </div>
+                <ul class="device-list" id="device-list"></ul>
+              </section>
+            </div>
+
+            <aside class="side-stack" aria-label="本机与网络状态">
+              <section class="card" aria-labelledby="host-card-heading">
+                <div class="card-heading"><h2 id="host-card-heading">本机被控</h2><span class="status" data-host-status>已关闭</span></div>
+                <div class="local-name"><span class="device-icon mac"><svg class="icon" aria-hidden="true"><use href="#i-laptop"/></svg></span><div><strong>MacBook Pro</strong><small>macOS · 192.168.1.36</small></div></div>
+                <div class="host-control"><strong>允许本机被控</strong><button type="button" class="switch" role="switch" data-switch="host" aria-checked="false" aria-label="允许本机被控"></button></div>
+                <p class="aside-note" data-host-summary>关闭时，其他设备无法连接本机，但你仍可发起连接。</p>
+                <button type="button" class="text-link quiet-action" data-go="host">管理本机主机<svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></button>
+              </section>
+              <section class="card network-card" aria-labelledby="network-heading">
+                <div class="card-heading network-title"><svg class="icon" aria-hidden="true"><use href="#i-tailscale"/></svg><h2 id="network-heading">Tailscale</h2></div>
+                <p class="aside-note" id="tail-summary">可选的跨网连接。关闭后仍可通过局域网串流。</p>
+                <div class="network-controls"><span class="status on" id="tail-status">已开启</span><button type="button" class="switch" role="switch" data-switch="tail" aria-checked="true" aria-label="使用 Tailscale 查找远程设备"></button></div>
+              </section>
+            </aside>
+          </div>
+          <p class="footnote"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg>首次连接需要配对。原型不扫描网络，也不会发起真实连接。</p>
+        </section>
+
+        <section data-panel="host" aria-labelledby="host-title" hidden>
+          <header class="heading"><div><h1 id="host-title">本机主机</h1><p>控制哪些设备可以连接这台电脑。</p></div><button class="button" type="button" data-go="devices">返回远程设备</button></header>
+          <div class="card host-banner">
+            <div class="card-heading"><div><h2>MacBook Pro</h2><p>macOS · 192.168.1.36</p></div><span class="status" data-host-status>已关闭</span></div>
+            <div class="host-control"><strong>允许本机被控</strong><button type="button" class="switch" role="switch" data-switch="host" aria-checked="false" aria-label="允许本机被控"></button></div>
+            <p class="aside-note" data-host-summary>关闭时，其他设备无法连接本机，但你仍可发起连接。</p>
+          </div>
+          <div class="host-layout">
+            <section class="card"><div class="card-heading"><h2>当前串流</h2><span class="count">0 个连接</span></div><p class="aside-note card-copy" id="incoming-status">本机未开启被控。</p></section>
+            <section class="card"><div class="card-heading"><h2>配对请求</h2><span class="count" id="incoming-count">0 条待处理</span></div><p class="aside-note card-copy" id="incoming-pair-status">开启本机被控后才能接受配对。</p><button type="button" class="text-link quiet-action" id="incoming-pair" hidden>模拟 iPad 配对请求</button></section>
+            <section class="card wide"><h2>系统权限</h2><p class="aside-note card-copy">真实应用会在首次开启被控时提示授予录屏和辅助功能权限。原版 Moonlight 仍然可以通过配对连接。</p></section>
+          </div>
+        </section>
+
+        <section data-panel="settings" aria-labelledby="settings-title" hidden>
+          <header class="heading"><div><h1 id="settings-title">串流设置</h1><p>用于这台电脑发起的串流，不修改被控主机的设置。</p></div></header>
+          <div class="card settings-card">
+            <div class="settings-row"><div><label for="resolution"><strong>分辨率</strong></label><p>受远端显示器和编码能力限制。</p></div><select id="resolution"><option>1920 × 1080</option><option selected>2560 × 1440</option><option>3840 × 2160</option></select></div>
+            <div class="settings-row"><div><label for="fps"><strong>帧率</strong></label><p>更高的帧率需要更稳定的连接。</p></div><select id="fps"><option>30 FPS</option><option selected>60 FPS</option><option>120 FPS</option></select></div>
+            <div class="settings-row"><div><strong>捕获系统快捷键</strong><p>让串流窗口将可捕获的本机快捷键发送给远端。</p></div><button type="button" class="switch" role="switch" data-switch="keys" aria-checked="false" aria-label="捕获系统快捷键"></button></div>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <dialog id="add-dialog" aria-labelledby="add-title">
+    <div class="dialog-head"><h2 id="add-title">添加远程设备</h2><button type="button" class="close" data-close aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></div>
+    <p class="dialog-copy muted">输入远端主机的名称和地址。演示中不会探测该地址。</p>
+    <form id="add-form">
+      <div class="fields">
+        <label class="field">设备名称<input name="name" placeholder="例如：办公室 PC" required maxlength="36"></label>
+        <label class="field">IP 地址或主机名<input name="address" placeholder="例如：192.168.1.42" required maxlength="100" spellcheck="false"></label>
+      </div>
+      <div class="dialog-actions"><button type="button" class="button" data-close>取消</button><button class="button primary" type="submit">添加到列表</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="pair-dialog" aria-labelledby="pair-title">
+    <div class="dialog-head"><h2 id="pair-title">配对设备</h2><button type="button" class="close" data-close aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></div>
+    <p id="pair-description" class="dialog-copy muted"></p>
+    <p class="pin" aria-label="配对码 4 8 2 6">4826</p>
+    <div class="dialog-actions"><button type="button" class="button" data-close>取消</button><button type="button" class="button primary" id="confirm-pair">模拟远端确认</button></div>
+  </dialog>
+
+  <dialog id="stream-dialog" class="stream-dialog" aria-labelledby="stream-title">
+    <div class="dialog-head"><div><h2 id="stream-title">远程桌面</h2><p class="muted" id="stream-meta"></p></div><button type="button" class="close" data-close aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></div>
+    <div class="monitor-preview"><div><svg class="icon" aria-hidden="true"><use href="#i-monitor"/></svg><strong>远程桌面预览</strong><small>这里将打开原生串流窗口</small></div></div>
+    <p class="aside-note muted">仅演示连接后的体验，当前未建立真实串流。</p>
+    <div class="dialog-actions"><button type="button" class="button" data-close>结束串流</button></div>
+  </dialog>
+
+  <dialog id="incoming-dialog" aria-labelledby="incoming-title">
+    <div class="dialog-head"><h2 id="incoming-title">iPad 请求配对</h2><button type="button" class="close" data-close aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></div>
+    <p class="dialog-copy muted">输入 iPad 上显示的四位配对码，授权后这台设备可以连接本机。本次演示配对码为 4826。</p>
+    <form id="incoming-form">
+      <div class="fields"><label class="field">四位配对码<input id="incoming-pin" name="pin" inputmode="numeric" autocomplete="off" maxlength="4" pattern="[0-9]{4}" required></label></div>
+      <div class="dialog-actions"><button type="button" class="button" data-close>取消</button><button type="submit" class="button primary">确认配对</button></div>
+    </form>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" hidden></div>
+
+  <script>
+    const devices = [
+      { id: 1, name: 'STUDIO-PC', system: 'Windows', address: '192.168.1.28', route: 'lan', paired: true, online: true },
+      { id: 2, name: 'Mac mini', system: 'macOS', address: '100.64.0.27', route: 'tail', path: 'direct', paired: true, online: true },
+      { id: 3, name: '编辑工作站', system: 'Windows', address: '100.64.0.94', route: 'tail', path: 'relay', paired: false, online: true },
+      { id: 4, name: '客厅电脑', system: 'Windows', address: '192.168.1.61', route: 'lan', paired: true, online: false },
+    ];
+    const state = { host: false, tail: true, keys: false, filter: 'all', recent: 1, pairing: null, ipadPaired: false, nextId: 5 };
+    const routeName = { lan: '局域网', tail: 'Tailscale', manual: '手动添加' };
+    const pageName = { devices: '远程设备', host: '本机主机', settings: '串流设置' };
+    const $ = (id) => document.getElementById(id);
+    let toastTimer;
+
+    function showPage(page) {
+      document.querySelectorAll('[data-panel]').forEach((panel) => { panel.hidden = panel.dataset.panel !== page; });
+      document.querySelectorAll('[data-page]').forEach((button) => {
+        if (button.dataset.page === page) button.setAttribute('aria-current', 'page');
+        else button.removeAttribute('aria-current');
+      });
+      $('breadcrumb').textContent = pageName[page];
+    }
+
+    function showToast(message) {
+      clearTimeout(toastTimer);
+      $('toast').textContent = message;
+      $('toast').hidden = false;
+      toastTimer = setTimeout(() => { $('toast').hidden = true; }, 2600);
+    }
+
+    function create(tag, className, text) {
+      const node = document.createElement(tag);
+      if (className) node.className = className;
+      if (text) node.textContent = text;
+      return node;
+    }
+
+    function icon(name) {
+      const template = document.createElement('template');
+      template.innerHTML = `<svg class="icon" aria-hidden="true"><use href="#i-${name}"/></svg>`;
+      return template.content.firstElementChild;
+    }
+
+    const available = (device) => device.online && (device.route !== 'tail' || state.tail);
+
+    function renderDevices() {
+      const query = $('search').value.trim().toLowerCase();
+      const shown = devices.filter((device) => {
+        const matchesFilter = state.filter === 'all' || device.route === state.filter;
+        const matchesQuery = [device.name, device.address, device.system].some((field) => field.toLowerCase().includes(query));
+        return matchesFilter && matchesQuery;
+      });
+      $('device-count').textContent = `${shown.length} 台`;
+      $('device-list').replaceChildren();
+      if (!shown.length) $('device-list').append(create('li', 'empty', '没有匹配的设备'));
+      for (const device of shown) {
+        const row = create('li', 'device-row');
+        const picture = create('span', `device-icon${device.system === 'macOS' ? ' mac' : ''}${available(device) ? '' : ' offline'}`);
+        picture.append(icon(device.system === 'macOS' ? 'laptop' : 'monitor'));
+        const detail = create('div');
+        const status = !device.online ? ' · 离线' : (!available(device) ? ' · Tailscale 已关闭' : (!device.paired ? ' · 未配对' : ''));
+        const meta = create('small', '', `${device.system} · ${device.address}${status}`);
+        let route = routeName[device.route];
+        let style = '';
+        if (available(device) && device.path === 'direct') { route = 'P2P 直连'; style = ' direct'; }
+        if (available(device) && device.path === 'relay') { route = 'DERP 中继'; style = ' relay'; }
+        if (style) meta.append(create('span', `path-compact${style}`, ` · ${route}`));
+        detail.append(create('strong', '', device.name), meta);
+        const badge = create('span', `route route-col${style}`, route);
+        const action = create('button', 'button small', available(device) ? (device.paired ? '连接' : '配对') : '不可用');
+        action.type = 'button';
+        action.dataset.deviceId = device.id;
+        action.disabled = !available(device);
+        action.addEventListener('click', () => connect(device));
+        row.append(picture, detail, badge, action);
+        $('device-list').append(row);
+      }
+    }
+
+    function renderRecent() {
+      const recent = devices.find((device) => device.id === state.recent);
+      $('recent-name').textContent = recent.name;
+      $('recent-meta').textContent = `${recent.system} · ${routeName[recent.route]}${available(recent) ? '' : ' · 暂不可用'}`;
+      $('recent-connect').disabled = !available(recent);
+    }
+
+    function renderState() {
+      document.querySelectorAll('[data-switch]').forEach((button) => button.setAttribute('aria-checked', String(state[button.dataset.switch])));
+      document.querySelectorAll('[data-host-status]').forEach((label) => {
+        label.textContent = state.host ? '可被控' : '已关闭';
+        label.classList.toggle('on', state.host);
+      });
+      document.querySelectorAll('[data-host-summary]').forEach((label) => {
+        label.textContent = state.host ? '其他设备可以连接本机，首次连接需配对。' : '关闭时，其他设备无法连接本机，但你仍可发起连接。';
+      });
+      $('incoming-status').textContent = state.host ? '本机正在等待已配对设备连接（模拟）。' : '本机未开启被控。';
+      $('incoming-pair').hidden = !state.host || state.ipadPaired;
+      $('incoming-pair-status').textContent = state.ipadPaired ? 'iPad 已配对。' : (state.host ? '暂无待处理请求。' : '开启本机被控后才能接受配对。');
+      $('tail-status').textContent = state.tail ? '已开启' : '已关闭';
+      $('tail-status').classList.toggle('on', state.tail);
+      $('tail-summary').textContent = state.tail ? '可选的跨网连接。关闭后仍可通过局域网串流。' : '跨网设备暂不可连接。局域网连接不受影响。';
+      renderRecent();
+      document.querySelectorAll('[data-filter]').forEach((button) => button.setAttribute('aria-pressed', String(button.dataset.filter === state.filter)));
+      renderDevices();
+    }
+
+    function connect(device) {
+      if (!available(device)) return;
+      if (!device.paired) {
+        state.pairing = device;
+        $('pair-title').textContent = `配对 ${device.name}`;
+        $('pair-description').textContent = '请在远端设备的「本机主机 → 配对请求」中输入以下四位配对码。';
+        $('pair-dialog').showModal();
+        return;
+      }
+      state.recent = device.id;
+      renderRecent();
+      $('stream-title').textContent = device.name;
+      $('stream-meta').textContent = `${$('resolution').value} · ${$('fps').value} · ${routeName[device.route]}`;
+      $('stream-dialog').showModal();
+    }
+
+    document.querySelectorAll('[data-page], [data-go]').forEach((button) => button.addEventListener('click', () => showPage(button.dataset.page || button.dataset.go)));
+    document.querySelectorAll('[data-switch]').forEach((button) => button.addEventListener('click', () => {
+      const key = button.dataset.switch;
+      state[key] = !state[key];
+      renderState();
+      if (key === 'host') showToast(state.host ? '已模拟开启本机被控' : '本机被控已关闭');
+    }));
+    document.querySelectorAll('[data-filter]').forEach((button) => button.addEventListener('click', () => {
+      state.filter = button.dataset.filter;
+      renderState();
+    }));
+    document.querySelectorAll('[data-close]').forEach((button) => button.addEventListener('click', () => button.closest('dialog').close()));
+    $('search').addEventListener('input', renderDevices);
+    $('recent-connect').addEventListener('click', () => connect(devices.find((device) => device.id === state.recent)));
+    $('add-device').addEventListener('click', () => $('add-dialog').showModal());
+    $('incoming-pair').addEventListener('click', () => {
+      $('incoming-count').textContent = '1 条待处理';
+      $('incoming-dialog').showModal();
+    });
+    $('incoming-dialog').addEventListener('close', () => {
+      $('incoming-form').reset();
+      $('incoming-pin').setCustomValidity('');
+      $('incoming-count').textContent = '0 条待处理';
+    });
+    $('incoming-pin').addEventListener('input', (event) => event.target.setCustomValidity(''));
+    $('incoming-form').addEventListener('submit', (event) => {
+      event.preventDefault();
+      const pin = $('incoming-pin');
+      if (pin.value !== '4826') {
+        pin.setCustomValidity('配对码不正确。');
+        pin.reportValidity();
+        return;
+      }
+      state.ipadPaired = true;
+      $('incoming-dialog').close();
+      renderState();
+      showToast('已模拟与 iPad 配对');
+    });
+    $('confirm-pair').addEventListener('click', () => {
+      const device = state.pairing;
+      if (!device) return;
+      device.paired = true;
+      $('pair-dialog').close();
+      state.pairing = null;
+      renderDevices();
+      document.querySelector(`[data-device-id="${device.id}"]`)?.focus({ preventScroll: true });
+      connect(device);
+    });
+    $('add-form').addEventListener('submit', (event) => {
+      event.preventDefault();
+      const data = new FormData(event.target);
+      const name = data.get('name').trim();
+      const address = data.get('address').trim();
+      if (!name || !address) return;
+      devices.unshift({ id: state.nextId++, name, address, system: '桌面主机', route: 'manual', paired: false, online: true });
+      state.filter = 'all';
+      $('search').value = '';
+      event.target.reset();
+      $('add-dialog').close();
+      renderState();
+      showToast(`已添加 ${name}`);
+    });
+
+    renderState();
+  </script>
+</body>
+</html>
