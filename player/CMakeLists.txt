@@ -183,21 +183,16 @@ target_include_directories(sidelantern_player_core
     PUBLIC
         "${CMAKE_CURRENT_SOURCE_DIR}/src"
 )
-if(SUNSHINE_FFMPEG_DIR AND EXISTS "${SUNSHINE_FFMPEG_DIR}/include")
-    # Ensure Sunshine's prebuilt FFmpeg/Opus headers take precedence over system/Homebrew
-    # /opt/homebrew/include (brought in by SDL3/OpenSSL) to prevent AVCodecID ABI mismatch.
-    target_include_directories(sidelantern_player_core BEFORE PUBLIC
-        "${SUNSHINE_FFMPEG_DIR}/include"
-        "${SUNSHINE_FFMPEG_DIR}/include/opus"
-    )
-endif()
 
+# Link FFmpeg/Opus before SDL3/OpenSSL so SUNSHINE_FFMPEG_DIR's -isystem include path
+# precedes /opt/homebrew/include (otherwise Clang demotes duplicate -I/-isystem dirs
+# behind /opt/homebrew/include and mixes Homebrew FFmpeg headers with Sunshine static libs).
 target_link_libraries(sidelantern_player_core
     PUBLIC
         moonlight-common-c
-        ${PLAYER_SDL3_TARGET}
         ${PLAYER_FFMPEG_TARGET}
         ${PLAYER_OPUS_TARGET}
+        ${PLAYER_SDL3_TARGET}
         ${PLAYER_JSON_TARGET}
         OpenSSL::Crypto
         Threads::Threads
