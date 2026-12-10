@@ -43,9 +43,13 @@ namespace platf::macos::lock_screen {
   namespace {
     constexpr std::string_view RFB_CLIENT_VERSION = "RFB 003.008\n";
     constexpr std::uint8_t RFB_SECURITY_TYPE_APPLE_DH = 30;
+    constexpr std::uint8_t RFB_MSG_FRAMEBUFFER_UPDATE_REQUEST = 3;
     constexpr std::uint8_t RFB_MSG_KEY_EVENT = 4;
-    constexpr std::uint32_t X11_KEYSYM_SHIFT_L = 0xFFE1;
+    constexpr std::uint32_t X11_KEYSYM_BACKSPACE = 0xFF08;
     constexpr std::uint32_t X11_KEYSYM_RETURN = 0xFF0D;
+    constexpr std::uint32_t X11_KEYSYM_ESCAPE = 0xFF1B;
+    constexpr std::uint32_t X11_KEYSYM_SHIFT_L = 0xFFE1;
+    constexpr std::uint32_t X11_KEYSYM_SUPER_L = 0xFFEB;
     constexpr std::size_t ARD_FIELD_SIZE = 64;
     constexpr std::size_t ARD_BLOCK_SIZE = ARD_FIELD_SIZE * 2;
     constexpr std::uint16_t MIN_DH_KEY_LENGTH = 16;
@@ -297,6 +301,86 @@ namespace platf::macos::lock_screen {
     /** @brief Send key-down followed by key-up for one X11 keysym. */
     bool send_key_press(int fd, std::uint32_t keysym, int timeout_ms) {
       return send_key_event(fd, true, keysym, timeout_ms) && send_key_event(fd, false, keysym, timeout_ms);
+    }
+
+    /** @brief Return whether an X11 keysym on a US keyboard layout requires Shift. */
+    bool requires_shift_modifier(std::uint32_t keysym) {
+      if (keysym >= 'A' && keysym <= 'Z') {
+        return true;
+      }
+      switch (keysym) {
+        case '~':
+        case '!':
+        case '@':
+        case '#':
+        case '$':
+        case '%':
+        case '^':
+        case '&':
+        case '*':
+        case '(':
+        case ')':
+        case '_':
+        case '+':
+        case '{':
+        case '}':
+        case '|':
+        case ':':
+        case '"':
+        case '<':
+        case '>':
+        case '?':
+          return true;
+        default:
+          return false;
+      }
+    }
+
+    /** @brief Send one typed character keysym, wrapping shifted symbols with Shift_L. */
+    bool send_character_key(int fd, std::uint32_t keysym, int timeout_ms) {
+      if (!requires_shift_modifier(keysym)) {
+        return send_key_press(fd, keysym, timeout_ms);
+      }
+      return send_key_event(fd, true, X11_KEYSYM_SHIFT_L, timeout_ms) &&
+             send_key_press(fd, keysym, timeout_ms) &&
+             send_key_event(fd, false, X11_KEYSYM_SHIFT_L, timeout_ms);
+    }
+
+    /** @brief Send a minimal 1x1 FramebufferUpdateRequest to activate macOS Screen Sharing input. */
+    bool send_minimal_framebuffer_update_request(int fd, int timeout_ms) {
+      std::array<std::uint8_t, 10> msg {
+        RFB_MSG_FRAMEBUFFER_UPDATE_REQUEST,
+        1,  // incremental
+        0,
+        0,  // x = 0
+        0,
+        0,  // y = 0
+        0,
+        1,  // width = 1
+        0,
+        1,  // height = 1
+      };
+      return write_all(fd, msg.data(), msg.size(), timeout_ms);
+    }
+
+    /** @brief Clear any residual text in the macOS lock-screen password field before typing. */
+    bool clear_lock_screen_input(int fd, int timeout_ms, int key_interval_ms) {
+      const auto pause = [&]() {
+        if (key_interval_ms > 0) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(key_interval_ms));
+        }
+      };
+      if (!send_key_press(fd, X11_KEYSYM_ESCAPE, timeout_ms)) {
+        return false;
+      }
+      pause();
+      if (!send_key_event(fd, true, X11_KEYSYM_SUPER_L, timeout_ms) ||
+          !send_key_press(fd, 'a', timeout_ms) ||
+          !send_key_event(fd, false, X11_KEYSYM_SUPER_L, timeout_ms)) {
+        return false;
+      }
+      pause();
+      return send_key_press(fd, X11_KEYSYM_BACKSPACE, timeout_ms);
     }
 
     /**
@@ -648,9 +732,11 @@ namespace platf::macos::lock_screen {
     // 4. SecurityResult (4-byte big-endian; 0 = OK)
     std::array<std::uint8_t, 4> sec_result_buf {};
     if (!read_exact(fd.get(), sec_result_buf.data(), sec_result_buf.size(), options.io_timeout_ms)) {
+      BOOST_LOG(warning) << "macOS RFB unlock failed while reading SecurityResult";
       return unlock_outcome_t {unlock_result_e::invalid_credentials, false, true};
     }
     if (read_be32(sec_result_buf.data()) != 0) {
+      BOOST_LOG(warning) << "macOS RFB unlock rejected credentials (SecurityResult != 0)";
       return unlock_outcome_t {unlock_result_e::invalid_credentials, false, true};
     }
 
@@ -674,7 +760,11 @@ namespace platf::macos::lock_screen {
       }
     }
 
-    // 6. Send wake key + password keysyms + Return
+    // 6. Activate RFB input, wake lock screen, clear residual password input, then type password + Return
+    if (!send_minimal_framebuffer_update_request(fd.get(), options.io_timeout_ms)) {
+      return unlock_outcome_t {unlock_result_e::still_locked, false, true};
+    }
+
     std::vector<std::uint32_t> keysyms = utf8_to_x11_keysyms(password);
     auto keysym_guard = util::fail_guard([&]() {
       if (!keysyms.empty()) {
@@ -688,27 +778,35 @@ namespace platf::macos::lock_screen {
     if (options.wake_key_delay_ms > 0) {
       std::this_thread::sleep_for(std::chrono::milliseconds(options.wake_key_delay_ms));
     }
+    if (!clear_lock_screen_input(fd.get(), options.io_timeout_ms, options.key_interval_ms)) {
+      return unlock_outcome_t {unlock_result_e::still_locked, false, true};
+    }
+    if (options.clear_input_delay_ms > 0) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(options.clear_input_delay_ms));
+    }
     for (const std::uint32_t keysym : keysyms) {
-      if (!send_key_press(fd.get(), keysym, options.io_timeout_ms)) {
+      if (!send_character_key(fd.get(), keysym, options.io_timeout_ms)) {
         return unlock_outcome_t {unlock_result_e::still_locked, false, true};
+      }
+      if (options.key_interval_ms > 0) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(options.key_interval_ms));
       }
     }
     if (!send_key_press(fd.get(), X11_KEYSYM_RETURN, options.io_timeout_ms)) {
       return unlock_outcome_t {unlock_result_e::still_locked, false, true};
     }
 
-    // 7. Close RFB socket before polling lock state
-    fd.reset();
-
-    // 8. Poll locked state up to poll_timeout_ms
+    // 7. Keep RFB socket open while polling lock state so screensharingd delivers all queued key events
     const auto poll_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(std::max(0, options.poll_timeout_ms));
     const auto poll_interval = std::chrono::milliseconds(std::max(1, options.poll_interval_ms));
     while (true) {
       if (!query_locked()) {
+        BOOST_LOG(info) << "macOS RFB unlock succeeded";
         return unlock_outcome_t {unlock_result_e::ok, true, false};
       }
       const auto now = std::chrono::steady_clock::now();
       if (now >= poll_deadline) {
+        BOOST_LOG(warning) << "macOS RFB unlock timed out while screen remained locked";
         return unlock_outcome_t {unlock_result_e::still_locked, false, true};
       }
       const auto sleep_for = std::min(poll_interval, std::chrono::duration_cast<std::chrono::milliseconds>(poll_deadline - now));

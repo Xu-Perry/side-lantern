@@ -340,16 +340,27 @@ namespace {
         return;
       }
 
-      // 5. Read KeyEvent messages until client closes socket
-      std::array<std::uint8_t, 8> ev {};
-      while (recv_all(fd, ev.data(), ev.size())) {
-        if (ev[0] == 4) {
-          const bool down = ev[1] != 0;
+      // 5. Read RFB client messages until client closes socket
+      std::uint8_t msg_type = 0;
+      while (recv_all(fd, &msg_type, 1)) {
+        if (msg_type == 3) {
+          std::array<std::uint8_t, 9> fbur {};
+          if (!recv_all(fd, fbur.data(), fbur.size())) {
+            break;
+          }
+          continue;
+        }
+        if (msg_type == 4) {
+          std::array<std::uint8_t, 7> rest {};
+          if (!recv_all(fd, rest.data(), rest.size())) {
+            break;
+          }
+          const bool down = rest[0] != 0;
           const std::uint32_t keysym =
-            (static_cast<std::uint32_t>(ev[4]) << 24) |
-            (static_cast<std::uint32_t>(ev[5]) << 16) |
-            (static_cast<std::uint32_t>(ev[6]) << 8) |
-            static_cast<std::uint32_t>(ev[7]);
+            (static_cast<std::uint32_t>(rest[3]) << 24) |
+            (static_cast<std::uint32_t>(rest[4]) << 16) |
+            (static_cast<std::uint32_t>(rest[5]) << 8) |
+            static_cast<std::uint32_t>(rest[6]);
           {
             std::lock_guard lock {mu_};
             key_events_.push_back(recorded_key_event_t {down, keysym});
@@ -357,7 +368,9 @@ namespace {
           if (!down && keysym == 0xFF0D && cfg_.on_return_key) {
             cfg_.on_return_key();
           }
+          continue;
         }
+        break;
       }
     }
 
@@ -441,6 +454,8 @@ TEST(MacOsLockScreenTest, UnlockWithRfbSucceedsAndSendsExpectedKeySequence) {
   platf::macos::lock_screen::unlock_options_t opts;
   opts.port = server.port();
   opts.wake_key_delay_ms = 0;
+  opts.clear_input_delay_ms = 0;
+  opts.key_interval_ms = 0;
   opts.poll_timeout_ms = 1000;
   opts.poll_interval_ms = 20;
   opts.is_locked_fn = [&]() {
@@ -463,10 +478,22 @@ TEST(MacOsLockScreenTest, UnlockWithRfbSucceedsAndSendsExpectedKeySequence) {
   const std::vector<recorded_key_event_t> expected_keys {
     {true, 0xFFE1},
     {false, 0xFFE1},
+    {true, 0xFF1B},
+    {false, 0xFF1B},
+    {true, 0xFFEB},
+    {true, 'a'},
+    {false, 'a'},
+    {false, 0xFFEB},
+    {true, 0xFF08},
+    {false, 0xFF08},
+    {true, 0xFFE1},
     {true, 'P'},
     {false, 'P'},
+    {false, 0xFFE1},
+    {true, 0xFFE1},
     {true, '@'},
     {false, '@'},
+    {false, 0xFFE1},
     {true, '5'},
     {false, '5'},
     {true, 0xFF0D},
@@ -485,6 +512,8 @@ TEST(MacOsLockScreenTest, UnlockWithRfbRejectsWrongPassword) {
   platf::macos::lock_screen::unlock_options_t opts;
   opts.port = server.port();
   opts.wake_key_delay_ms = 0;
+  opts.clear_input_delay_ms = 0;
+  opts.key_interval_ms = 0;
   opts.is_locked_fn = []() {
     return true;
   };
@@ -549,6 +578,8 @@ TEST(MacOsLockScreenTest, UnlockWithRfbHandlesAlreadyUnlockedEmptyPasswordAndSti
   MockRfbType30Server server(std::move(stuck_cfg));
   opts.port = server.port();
   opts.wake_key_delay_ms = 0;
+  opts.clear_input_delay_ms = 0;
+  opts.key_interval_ms = 0;
   opts.poll_timeout_ms = 80;
   opts.poll_interval_ms = 20;
   opts.is_locked_fn = []() {
@@ -673,6 +704,8 @@ TEST_F(LockScreenHttpsTest, EndpointsEnforceAuthAndReturnContractResponses) {
   platf::macos::lock_screen::unlock_options_t opts;
   opts.port = rfb_server.port();
   opts.wake_key_delay_ms = 0;
+  opts.clear_input_delay_ms = 0;
+  opts.key_interval_ms = 0;
   opts.poll_timeout_ms = 120;
   opts.poll_interval_ms = 20;
   opts.is_locked_fn = [&]() {

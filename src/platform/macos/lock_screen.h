@@ -23,10 +23,16 @@ namespace platf::macos::lock_screen {
   inline constexpr int DEFAULT_RFB_IO_TIMEOUT_MS = 3000;
 
   /** @brief Default delay in milliseconds after sending the wake KeyEvent before typing the password. */
-  inline constexpr int DEFAULT_WAKE_KEY_DELAY_MS = 100;
+  inline constexpr int DEFAULT_WAKE_KEY_DELAY_MS = 500;
+
+  /** @brief Default delay in milliseconds after clearing residual input before typing the password. */
+  inline constexpr int DEFAULT_CLEAR_INPUT_DELAY_MS = 100;
+
+  /** @brief Default interval in milliseconds between consecutive RFB key events. */
+  inline constexpr int DEFAULT_KEY_INTERVAL_MS = 15;
 
   /** @brief Default maximum wait duration in milliseconds while polling unlock completion. */
-  inline constexpr int DEFAULT_UNLOCK_POLL_TIMEOUT_MS = 3000;
+  inline constexpr int DEFAULT_UNLOCK_POLL_TIMEOUT_MS = 6000;
 
   /** @brief Default polling interval in milliseconds while waiting for unlock completion. */
   inline constexpr int DEFAULT_UNLOCK_POLL_INTERVAL_MS = 150;
@@ -60,6 +66,8 @@ namespace platf::macos::lock_screen {
     int probe_timeout_ms {DEFAULT_PROBE_TIMEOUT_MS};  ///< Connect timeout for Screen Sharing availability probes.
     int io_timeout_ms {DEFAULT_RFB_IO_TIMEOUT_MS};  ///< Connect and read/write timeout for RFB handshake and I/O.
     int wake_key_delay_ms {DEFAULT_WAKE_KEY_DELAY_MS};  ///< Delay after wake KeyEvent before sending password keys.
+    int clear_input_delay_ms {DEFAULT_CLEAR_INPUT_DELAY_MS};  ///< Delay after clearing the password field before typing.
+    int key_interval_ms {DEFAULT_KEY_INTERVAL_MS};  ///< Delay between consecutive RFB key presses.
     int poll_timeout_ms {DEFAULT_UNLOCK_POLL_TIMEOUT_MS};  ///< Maximum duration to poll lock state after typing.
     int poll_interval_ms {DEFAULT_UNLOCK_POLL_INTERVAL_MS};  ///< Interval between lock-state polls.
     std::function<bool()> is_locked_fn;  ///< Optional override for querying lock state in unit tests.
