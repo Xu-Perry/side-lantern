@@ -66,6 +66,8 @@
     bool _background;
 #if !TARGET_OS_TV
     DeviceBrowserViewController *_deviceBrowser;
+    NSUInteger _foregroundRecoveryGeneration;
+    TailscalePhase _lastTailscalePhase;
 #endif
 #if TARGET_OS_TV
     UITapGestureRecognizer* _menuRecognizer;
@@ -218,11 +220,13 @@ static NSMutableSet* hostList;
                 NSString *savedAddress = targetHost.address;
                 NSString *savedLocal = targetHost.localAddress;
                 NSString *savedExternal = targetHost.externalAddress;
+                NSString *savedIPv6 = targetHost.ipv6Address;
                 targetHost.activeAddress = loopbackAddress;
                 [serverInfo populateHost:targetHost];
                 if (savedAddress.length > 0) targetHost.address = savedAddress;
                 if (savedLocal.length > 0) targetHost.localAddress = savedLocal;
                 if (savedExternal.length > 0) targetHost.externalAddress = savedExternal;
+                if (savedIPv6.length > 0) targetHost.ipv6Address = savedIPv6;
                 if (targetHost.serverCert != nil) {
                     HttpManager *httpsMan = [[HttpManager alloc] initWithAddress:loopbackAddress httpsPort:targetHost.httpsPort serverCert:targetHost.serverCert];
                     ServerInfoResponse *httpsInfo = [[ServerInfoResponse alloc] init];
@@ -233,6 +237,7 @@ static NSMutableSet* hostList;
                         if (savedAddress.length > 0) targetHost.address = savedAddress;
                         if (savedLocal.length > 0) targetHost.localAddress = savedLocal;
                         if (savedExternal.length > 0) targetHost.externalAddress = savedExternal;
+                        if (savedIPv6.length > 0) targetHost.ipv6Address = savedIPv6;
                     }
                 }
                 targetHost.activeAddress = loopbackAddress;
@@ -253,7 +258,12 @@ static NSMutableSet* hostList;
             }
 
             if (targetHost.uuid.length > 0) {
+                [TailscaleManager.sharedManager bindHostUUID:targetHost.uuid toPeer:peer];
                 [TailscaleManager.sharedManager setActiveTargetUuid:targetHost.uuid];
+                TailscaleHostRoute route = [peer.connectionMode isEqualToString:@"direct"]
+                    ? TailscaleHostRouteTailscaleDirect
+                    : TailscaleHostRouteTailscaleRelay;
+                [TailscaleManager.sharedManager setHostRoute:route relay:peer.relay forUUID:targetHost.uuid];
             }
 
             dispatch_async(dispatch_get_main_queue(), ^{
@@ -538,14 +548,39 @@ static NSMutableSet* hostList;
 }
 
 - (void) hostClicked:(TemporaryHost *)host view:(UIView *)view {
-    // Treat clicks on offline hosts to be long clicks
-    // This shows the context menu with wake, delete, etc. rather
-    // than just hanging for a while and failing as we would in this
-    // code path.
+#if !TARGET_OS_TV
+    TailscaleManager *tsManager = [TailscaleManager sharedManager];
+    TailscaleHostRoute currentRoute = [tsManager hostRouteForUUID:host.uuid];
+    BOOL isTailscaleRoute = (currentRoute == TailscaleHostRouteTailscaleDirect ||
+                             currentRoute == TailscaleHostRouteTailscaleRelay);
+    BOOL isLoopbackActive = TailscaleIsLoopbackAddress(host.activeAddress);
+    BOOL hasTailscaleCandidate = tsManager.enabled && (isTailscaleRoute || [tsManager hasTailscaleAssociationForHost:host]);
+    BOOL tailscaleRecovering = tsManager.enabled &&
+                               (tsManager.isRecovering ||
+                                tsManager.needsRecovery ||
+                                tsManager.state.phase == TailscalePhaseStarting ||
+                                tsManager.state.phase == TailscalePhaseRecovering);
+    BOOL hasOnlineTailscalePeer = tsManager.enabled && ([tsManager matchingOnlinePeerForHost:host] != nil);
+    BOOL allowUnknownViaTailscale = (host.state == StateUnknown &&
+                                     hasTailscaleCandidate &&
+                                     (tailscaleRecovering || hasOnlineTailscalePeer));
+    BOOL needsTailscaleMount = tsManager.enabled &&
+                               ((isTailscaleRoute && (![tsManager isProxyingHostUUID:host.uuid] || !isLoopbackActive || tsManager.needsRecovery || tsManager.isRecovering)) ||
+                                (isLoopbackActive && (![tsManager isProxyingHostUUID:host.uuid] || tsManager.needsRecovery || tsManager.isRecovering)));
+    BOOL shouldEnsureTailscale = allowUnknownViaTailscale || needsTailscaleMount;
+
+    // Treat clicks on offline hosts to be long clicks, but do NOT treat
+    // StateUnknown hosts with active Tailscale recovery or online peer as offline.
+    if (host.state != StateOnline && view != nil && !allowUnknownViaTailscale) {
+        [self hostLongClicked:host view:view];
+        return;
+    }
+#else
     if (host.state != StateOnline && view != nil) {
         [self hostLongClicked:host view:view];
         return;
     }
+#endif
     
     Log(LOG_D, @"Clicked host: %@", host.name);
     _selectedHost = host;
@@ -563,28 +598,26 @@ static NSMutableSet* hostList;
     // should hit most. Check for a valid view because we don't want to hit the fast
     // path after coming back from streaming, since we need to fetch serverinfo too
     // so that our active game data is correct.
-    if (host.state == StateOnline && host.pairState == PairStatePaired && host.appList.count > 0 && view != nil) {
+    BOOL canUseCachedAppList = (host.state == StateOnline && host.pairState == PairStatePaired && host.appList.count > 0 && view != nil);
+#if !TARGET_OS_TV
+    if (shouldEnsureTailscale) {
+        canUseCachedAppList = NO;
+    }
+#endif
+    if (canUseCachedAppList) {
         [self alreadyPaired];
         return;
     }
     
     [self showLoadingFrame: ^{
-        dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
-            // Wait for the PC's status to be known
-            while (host.state == StateUnknown) {
-                sleep(1);
-            }
-            
-            // Don't bother polling if the server is already offline
-            if (host.state == StateOffline) {
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    [self hideLoadingFrame:^{
-                        [self showHostSelectionView];
-                    }];
-                });
-                return;
-            }
-            
+        void (^fetchServerInfoAndEnter)(void) = ^{
+#if !TARGET_OS_TV
+            BOOL usingLoopback = TailscaleIsLoopbackAddress(host.activeAddress);
+            NSString *savedAddress = usingLoopback ? host.address : nil;
+            NSString *savedLocal = usingLoopback ? host.localAddress : nil;
+            NSString *savedExternal = usingLoopback ? host.externalAddress : nil;
+            NSString *savedIPv6 = usingLoopback ? host.ipv6Address : nil;
+#endif
             HttpManager* hMan = [[HttpManager alloc] initWithHost:host];
             ServerInfoResponse* serverInfoResp = [[ServerInfoResponse alloc] init];
             
@@ -597,6 +630,11 @@ static NSMutableSet* hostList;
             if (![serverInfoResp isStatusOk]) {
                 Log(LOG_W, @"Failed to get server info: %@", serverInfoResp.statusMessage);
                 dispatch_async(dispatch_get_main_queue(), ^{
+#if !TARGET_OS_TV
+                    if (TailscaleIsLoopbackAddress(host.activeAddress)) {
+                        [TailscaleManager.sharedManager clearHostRouteForUUID:host.uuid];
+                    }
+#endif
                     if (host != self->_selectedHost) {
                         [self hideLoadingFrame:nil];
                         return;
@@ -610,18 +648,28 @@ static NSMutableSet* hostList;
                     
                     // Only display an alert if this was the result of a real
                     // user action, not just passively entering the foreground again
+                    host.state = StateOffline;
+                    [self updateHosts];
                     [self hideLoadingFrame: ^{
                         [self showHostSelectionView];
                         if (view != nil) {
                             [[self activeViewController] presentViewController:applistAlert animated:YES completion:nil];
                         }
                     }];
-                    
-                    host.state = StateOffline;
                 });
             } else {
                 // Update the host object with this data
                 [serverInfoResp populateHost:host];
+#if !TARGET_OS_TV
+                if (usingLoopback) {
+                    if (savedAddress.length > 0) host.address = savedAddress;
+                    if (savedLocal.length > 0) host.localAddress = savedLocal;
+                    if (savedExternal.length > 0) host.externalAddress = savedExternal;
+                    if (savedIPv6.length > 0) host.ipv6Address = savedIPv6;
+                    host.activeAddress = @"127.0.0.1";
+                }
+#endif
+                host.state = StateOnline;
                 if (host.pairState == PairStatePaired) {
                     Log(LOG_I, @"Already Paired");
                     [self alreadyPaired];
@@ -643,6 +691,58 @@ static NSMutableSet* hostList;
                     });
                 }
             }
+        };
+
+#if !TARGET_OS_TV
+        if (shouldEnsureTailscale) {
+            [tsManager ensureRouteForHost:host completion:^(NSString * _Nullable loopbackAddress, TailscalePeer * _Nullable peer, NSError * _Nullable error) {
+                if (host != self->_selectedHost) {
+                    [self hideLoadingFrame:nil];
+                    return;
+                }
+                if (error != nil || loopbackAddress.length == 0) {
+                    host.state = StateOffline;
+                    [tsManager clearHostRouteForUUID:host.uuid];
+                    [self updateHosts];
+                    UIAlertController *failedAlert = [UIAlertController alertControllerWithTitle:NSLocalizedStringFromTable(@"tailscale.title", @"Devices", nil)
+                                                                                         message:error.localizedDescription ?: NSLocalizedStringFromTable(@"tailscale.connect_failed", @"Devices", nil)
+                                                                                  preferredStyle:UIAlertControllerStyleAlert];
+                    [failedAlert addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"done", @"Devices", nil) style:UIAlertActionStyleDefault handler:nil]];
+                    [self hideLoadingFrame:^{
+                        [self showHostSelectionView];
+                        if (view != nil) {
+                            [[self activeViewController] presentViewController:failedAlert animated:YES completion:nil];
+                        }
+                    }];
+                    return;
+                }
+                host.activeAddress = loopbackAddress;
+                host.state = StateOnline;
+                dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), fetchServerInfoAndEnter);
+            }];
+            return;
+        }
+#endif
+
+        dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+            // Wait for the PC's status to be known (bounded so we never hang indefinitely)
+            int waitSeconds = 0;
+            while (host.state == StateUnknown && waitSeconds < 10) {
+                sleep(1);
+                waitSeconds++;
+            }
+            
+            // Don't bother polling if the server is already offline or still unresolved
+            if (host.state != StateOnline) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    [self hideLoadingFrame:^{
+                        [self showHostSelectionView];
+                    }];
+                });
+                return;
+            }
+            
+            fetchServerInfoAndEnter();
         });
     }];
 }
@@ -714,16 +814,7 @@ static NSMutableSet* hostList;
 #if !TARGET_OS_TV
         TailscaleState *tsState = TailscaleManager.sharedManager.state;
         if (tsState.phase == TailscalePhaseRunning) {
-            TailscalePeer *matchedPeer = nil;
-            NSString *hostLower = host.name.lowercaseString ?: @"";
-            for (TailscalePeer *peer in tsState.peers) {
-                if (!peer.online || peer.ip.length == 0) continue;
-                if ([peer.ip isEqualToString:host.address] ||
-                    (hostLower.length > 0 && [peer.hostname.lowercaseString containsString:hostLower])) {
-                    matchedPeer = peer;
-                    break;
-                }
-            }
+            TailscalePeer *matchedPeer = [TailscaleManager.sharedManager matchingOnlinePeerForHost:host];
             if (matchedPeer != nil) {
                 [longClickAlert addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"tailscale.connect_remote", @"Devices", nil)
                                                                    style:UIAlertActionStyleDefault
@@ -766,6 +857,9 @@ static NSMutableSet* hostList;
 
     [longClickAlert addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"devices.remove_host", @"Devices", nil) style:UIAlertActionStyleDestructive handler:^(UIAlertAction* action) {
         [self->_discMan removeHostFromDiscovery:host];
+#if !TARGET_OS_TV
+        [TailscaleManager.sharedManager removeBindingForHostUUID:host.uuid];
+#endif
         DataManager* dataMan = [[DataManager alloc] init];
         [dataMan removeHost:host];
         @synchronized(hostList) {
@@ -880,8 +974,8 @@ static NSMutableSet* hostList;
 #else
     UIAlertController* alertController = [UIAlertController alertControllerWithTitle:@"Add Host Manually" message:@"If Moonlight doesn't find your local gaming PC automatically,\nenter the IP address of your PC" preferredStyle:UIAlertControllerStyleAlert];
 #endif
-    [alertController addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
-    [alertController addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:^(UIAlertAction* action){
+    [alertController addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"cancel", @"Devices", nil) style:UIAlertActionStyleCancel handler:nil]];
+    [alertController addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"ok", @"Devices", nil) style:UIAlertActionStyleDefault handler:^(UIAlertAction* action){
         NSString* hostAddress = [((UITextField*)[[alertController textFields] objectAtIndex:0]).text trim];
         [self showLoadingFrame:^{
             dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), ^{
@@ -902,9 +996,8 @@ static NSMutableSet* hostList;
                             error = [error stringByAppendingString:@"\n\nYour device's network connection is blocking Moonlight. Streaming may not work while connected to this network."];
                         }
                         
-                        UIAlertController* hostNotFoundAlert = [UIAlertController alertControllerWithTitle:@"Add Host Manually" message:error preferredStyle:UIAlertControllerStyleAlert];
-                        [Utils addHelpOptionToDialog:hostNotFoundAlert];
-                        [hostNotFoundAlert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+                        UIAlertController* hostNotFoundAlert = [UIAlertController alertControllerWithTitle:NSLocalizedStringFromTable(@"devices.add", @"Devices", nil) message:error preferredStyle:UIAlertControllerStyleAlert];
+                        [hostNotFoundAlert addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"ok", @"Devices", nil) style:UIAlertActionStyleDefault handler:nil]];
                         dispatch_async(dispatch_get_main_queue(), ^{
                             [self hideLoadingFrame:^{
                                 [[self activeViewController] presentViewController:hostNotFoundAlert animated:YES completion:nil];
@@ -1525,6 +1618,43 @@ static NSMutableSet* hostList;
 -(void)beginForegroundRefresh
 {
     if (!_background) {
+#if !TARGET_OS_TV
+        TailscaleManager *tsManager = [TailscaleManager sharedManager];
+        if (tsManager.enabled &&
+            (tsManager.needsRecovery || tsManager.isRecovering || tsManager.state.phase == TailscalePhaseRecovering)) {
+            @synchronized(hostList) {
+                for (TemporaryHost *host in hostList) {
+                    TailscaleHostRoute route = [tsManager hostRouteForUUID:host.uuid];
+                    BOOL isTailscaleRouted = (route != TailscaleHostRouteLAN) &&
+                                             (route == TailscaleHostRouteTailscaleDirect ||
+                                              route == TailscaleHostRouteTailscaleRelay ||
+                                              [tsManager isProxyingHostUUID:host.uuid] ||
+                                              [tsManager isProxiedLoopbackAddress:host.activeAddress] ||
+                                              [tsManager hasTailscaleAssociationForHost:host]);
+                    if (isTailscaleRouted) {
+                        host.state = StateUnknown;
+                    }
+                }
+            }
+            [self updateHosts];
+            [_discMan stopDiscovery];
+            NSUInteger generation = ++_foregroundRecoveryGeneration;
+            __weak typeof(self) weakSelf = self;
+            [tsManager recoverIfNeededWithCompletion:^(NSError * _Nullable error) {
+                MainFrameViewController *strongSelf = weakSelf;
+                if (strongSelf == nil || strongSelf->_background || strongSelf->_foregroundRecoveryGeneration != generation) {
+                    return;
+                }
+                [strongSelf updateHosts];
+                [strongSelf->_discMan resetDiscoveryState];
+                [strongSelf->_discMan startDiscovery];
+                if (strongSelf->_selectedHost != nil && strongSelf->_selectedHost.pairState == PairStatePaired) {
+                    [strongSelf hostClicked:strongSelf->_selectedHost view:nil];
+                }
+            }];
+            return;
+        }
+#endif
         // This will kick off box art caching
         [self updateHosts];
         
@@ -1538,6 +1668,20 @@ static NSMutableSet* hostList;
         }
     }
 }
+
+#if !TARGET_OS_TV
+- (void)handleTailscaleStateChanged {
+    TailscalePhase phase = TailscaleManager.sharedManager.state.phase;
+    TailscalePhase previous = _lastTailscalePhase;
+    _lastTailscalePhase = phase;
+    if (phase != previous) {
+        if (!_background && phase == TailscalePhaseRunning) {
+            [_discMan refreshDiscovery];
+        }
+        [self updateHosts];
+    }
+}
+#endif
 
 -(void)handlePendingShortcutAction
 {
@@ -1582,6 +1726,9 @@ static NSMutableSet* hostList;
 -(void)handleEnterBackground
 {
     _background = YES;
+#if !TARGET_OS_TV
+    _foregroundRecoveryGeneration++;
+#endif
     
     [_discMan stopDiscovery];
 }
@@ -1615,6 +1762,13 @@ static NSMutableSet* hostList;
                                              selector: @selector(handleEnterBackground)
                                                  name: UIApplicationWillResignActiveNotification
                                                object: nil];
+#if !TARGET_OS_TV
+    _lastTailscalePhase = TailscaleManager.sharedManager.state.phase;
+    [[NSNotificationCenter defaultCenter] addObserver: self
+                                             selector: @selector(handleTailscaleStateChanged)
+                                                 name: TailscaleManagerDidUpdateStateNotification
+                                               object: nil];
+#endif
 }
 
 - (void)viewWillAppear:(BOOL)animated

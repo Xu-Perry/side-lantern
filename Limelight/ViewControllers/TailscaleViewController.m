@@ -143,6 +143,8 @@ typedef NS_ENUM(NSInteger, TailscaleSection) {
                 return [NSString stringWithFormat:TSLocalized(@"tailscale.status.connected_ip"), state.ip];
             }
             return TSLocalized(@"tailscale.status.connected");
+        case TailscalePhaseRecovering:
+            return TSLocalized(@"tailscale.status.recovering");
         case TailscalePhaseError:
             return state.errorMessage.length > 0 ? state.errorMessage : TSLocalized(@"tailscale.status.error");
     }
@@ -224,7 +226,8 @@ typedef NS_ENUM(NSInteger, TailscaleSection) {
             cell.textLabel.text = TSLocalized(@"tailscale.status");
             cell.detailTextLabel.text = [self statusDisplayTextForState:state];
             cell.detailTextLabel.textColor = state.phase == TailscalePhaseRunning ? UIColor.systemGreenColor
-                : (state.phase == TailscalePhaseError ? UIColor.systemRedColor : UIColor.secondaryLabelColor);
+                : (state.phase == TailscalePhaseRecovering ? UIColor.systemOrangeColor
+                   : (state.phase == TailscalePhaseError ? UIColor.systemRedColor : UIColor.secondaryLabelColor));
             cell.selectionStyle = UITableViewCellSelectionStyleNone;
             return cell;
         }

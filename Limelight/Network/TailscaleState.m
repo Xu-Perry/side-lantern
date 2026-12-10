@@ -1,4 +1,5 @@
 #import "TailscaleState.h"
+#include <arpa/inet.h>
 
 static NSString *TailscaleStringField(NSDictionary *dict, NSString *key) {
     id value = dict[key];
@@ -20,6 +21,7 @@ static TailscalePhase TailscalePhaseFromString(NSString *phase) {
     if ([phase isEqualToString:@"needs_login"]) return TailscalePhaseNeedsLogin;
     if ([phase isEqualToString:@"needs_machine_auth"]) return TailscalePhaseNeedsMachineAuth;
     if ([phase isEqualToString:@"running"]) return TailscalePhaseRunning;
+    if ([phase isEqualToString:@"recovering"]) return TailscalePhaseRecovering;
     if ([phase isEqualToString:@"error"]) return TailscalePhaseError;
     return TailscalePhaseStopped;
 }
@@ -49,22 +51,72 @@ NSURL * _Nullable TailscaleValidatedAuthURL(NSString * _Nullable urlString) {
     return nil;
 }
 
-BOOL TailscaleIsLoopbackAddress(NSString * _Nullable addressPortString) {
+NSString *TailscaleStripPortFromAddress(NSString * _Nullable addressPortString) {
     if (addressPortString.length == 0) {
-        return NO;
+        return @"";
     }
     NSString *trimmed = [addressPortString stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     if ([trimmed hasPrefix:@"["]) {
         NSRange close = [trimmed rangeOfString:@"]"];
         if (close.location != NSNotFound) {
-            NSString *host = [trimmed substringWithRange:NSMakeRange(1, close.location - 1)];
-            return [host isEqualToString:@"::1"];
+            return [trimmed substringWithRange:NSMakeRange(1, close.location - 1)];
         }
+        return trimmed;
+    }
+    NSArray<NSString *> *parts = [trimmed componentsSeparatedByString:@":"];
+    if (parts.count == 2) {
+        return parts.firstObject;
+    }
+    return trimmed;
+}
+
+BOOL TailscaleIsLoopbackAddress(NSString * _Nullable addressPortString) {
+    NSString *host = TailscaleStripPortFromAddress(addressPortString);
+    if (host.length == 0) {
         return NO;
     }
-    NSRange colon = [trimmed rangeOfString:@":"];
-    NSString *host = colon.location == NSNotFound ? trimmed : [trimmed substringToIndex:colon.location];
-    return [host isEqualToString:@"127.0.0.1"] || [host.lowercaseString isEqualToString:@"localhost"];
+    if ([host isEqualToString:@"::1"] || [host.lowercaseString isEqualToString:@"localhost"]) {
+        return YES;
+    }
+    struct in_addr addr;
+    if (inet_pton(AF_INET, host.UTF8String, &addr) == 1) {
+        uint32_t ip = ntohl(addr.s_addr);
+        return (ip & 0xFF000000) == 0x7F000000;
+    }
+    return NO;
+}
+
+BOOL TailscaleIsCGNATAddress(NSString * _Nullable addressPortString) {
+    NSString *host = TailscaleStripPortFromAddress(addressPortString);
+    if (host.length == 0) {
+        return NO;
+    }
+    struct in_addr addr;
+    if (inet_pton(AF_INET, host.UTF8String, &addr) != 1) {
+        return NO;
+    }
+    uint32_t ip = ntohl(addr.s_addr);
+    // 100.64.0.0/10 (RFC 6598 / Tailscale CGNAT)
+    return (ip & 0xFFC00000) == 0x64400000;
+}
+
+BOOL TailscaleIsPrivateLANAddress(NSString * _Nullable addressPortString) {
+    NSString *host = TailscaleStripPortFromAddress(addressPortString);
+    if (host.length == 0 || TailscaleIsLoopbackAddress(host) || TailscaleIsCGNATAddress(host)) {
+        return NO;
+    }
+    if ([host.lowercaseString hasSuffix:@".local"]) {
+        return YES;
+    }
+    struct in_addr addr;
+    if (inet_pton(AF_INET, host.UTF8String, &addr) == 1) {
+        uint32_t ip = ntohl(addr.s_addr);
+        if ((ip & 0xFF000000) == 0x0A000000) return YES; // 10.0.0.0/8
+        if ((ip & 0xFFF00000) == 0xAC100000) return YES; // 172.16.0.0/12
+        if ((ip & 0xFFFF0000) == 0xC0A80000) return YES; // 192.168.0.0/16
+        if ((ip & 0xFFFF0000) == 0xA9FE0000) return YES; // 169.254.0.0/16
+    }
+    return NO;
 }
 
 NSString *TailscaleFormatHostname(NSString * _Nullable deviceName) {
@@ -273,6 +325,21 @@ NSString *TailscaleFormatHostname(NSString * _Nullable deviceName) {
                                  relay:stateRelay
                           errorMessage:errorMessage
                                  peers:peers];
+}
+
+- (instancetype)stateWithPhase:(TailscalePhase)phase phaseString:(NSString *)phaseString {
+    return [[TailscaleState alloc] initWithPhase:phase
+                                     phaseString:phaseString
+                                              ip:self.ip
+                                         dnsName:self.dnsName
+                                        hostname:self.hostname
+                                         authUrl:self.authUrl
+                                        targetIp:self.targetIp
+                                  targetBasePort:self.targetBasePort
+                                  connectionMode:self.connectionMode
+                                           relay:self.relay
+                                    errorMessage:self.errorMessage
+                                           peers:self.peers];
 }
 
 @end

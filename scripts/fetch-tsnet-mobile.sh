@@ -9,10 +9,10 @@ fi
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
-TSNET_VERSION="tsnet-mobile-v0.1.0"
+TSNET_VERSION="tsnet-mobile-v0.2.0"
 TSNET_DOWNLOAD_BASE_URL="${TSNET_DOWNLOAD_BASE_URL:-https://github.com/Xu-Perry/side-lantern/releases/download/${TSNET_VERSION}}"
 TSNET_ARCHIVE="TsnetMobile.xcframework.zip"
-TSNET_SHA256="0e5a3a2c05567b164d6707b05c0577c45ee55bc605e716aa8bb661cefc9c437d"
+TSNET_SHA256="4af95d2464492dd518496233ff8cf5fb173833d65da1ff0a79d78f2b88a45d2d"
 
 FRAMEWORKS_DIR="${REPO_ROOT}/Frameworks"
 TARGET_DIR="${FRAMEWORKS_DIR}/TsnetMobile.xcframework"

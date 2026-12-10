@@ -13,6 +13,12 @@
 "online" = "Online";
 "offline" = "Offline";
 "connecting" = "Connecting";
+"reconnecting" = "Reconnecting…";
+"status.online_lan" = "Online · LAN";
+"status.online_p2p" = "Online · P2P Direct";
+"status.online_derp" = "Online · DERP Relay";
+"status.online_derp_region" = "Online · DERP (%@)";
+"status.online_wan" = "Online · WAN";
 "paired" = "Paired";
 "pair_device" = "Tap to pair";
 "settings" = "Stream settings";
@@ -42,6 +48,7 @@
 "tailscale.status" = "Status";
 "tailscale.status.stopped" = "Stopped";
 "tailscale.status.starting" = "Starting…";
+"tailscale.status.recovering" = "Reconnecting…";
 "tailscale.status.needs_login" = "Sign in required";
 "tailscale.status.needs_machine_auth" = "Needs approval";
 "tailscale.status.connected" = "Connected";
@@ -75,3 +82,6 @@
 "app.quit_and_start" = "Quit Running App and Start";
 "app.quit_failed_title" = "Failed to Quit App";
 "app.quit_failed_message" = "Could not quit the running app. If it was started from another device, quit it there first.";
+"ok" = "OK";
+"devices.host_updated" = "Host information updated.";
+"devices.connect_failed" = "Could not connect to host. Make sure SideLantern Desktop or Sunshine is running and reachable. If you use a custom port, include it with the address.";

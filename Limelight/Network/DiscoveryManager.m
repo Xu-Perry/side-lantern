@@ -198,12 +198,12 @@
         }
         
         if (![self addHostToDiscovery:host]) {
-            callback(nil, @"Host information updated");
+            callback(nil, NSLocalizedStringFromTable(@"devices.host_updated", @"Devices", nil));
         } else {
             callback(host, nil);
         }
     } else if (!prohibitedAddress) {
-        callback(nil, @"Could not connect to host.\n\nIf you're hosting using GeForce Experience, make sure you've enabled the toggle on the SHIELD tab.\n\nIf you're hosting using Sunshine, ensure it is running properly. If you're using a non-default port, you will need to include that here.");
+        callback(nil, NSLocalizedStringFromTable(@"devices.connect_failed", @"Devices", nil));
     } else {
         callback(nil, prohibitedAddressMessage);
     }

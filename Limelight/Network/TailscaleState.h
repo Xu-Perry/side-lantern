@@ -8,7 +8,16 @@ typedef NS_ENUM(NSInteger, TailscalePhase) {
     TailscalePhaseNeedsLogin,
     TailscalePhaseNeedsMachineAuth,
     TailscalePhaseRunning,
+    TailscalePhaseRecovering,
     TailscalePhaseError,
+};
+
+typedef NS_ENUM(NSInteger, TailscaleHostRoute) {
+    TailscaleHostRouteNone = 0,
+    TailscaleHostRouteLAN,
+    TailscaleHostRouteTailscaleDirect,
+    TailscaleHostRouteTailscaleRelay,
+    TailscaleHostRouteWAN,
 };
 
 @interface TailscalePeer : NSObject
@@ -54,12 +63,16 @@ typedef NS_ENUM(NSInteger, TailscalePhase) {
 
 + (instancetype)stoppedState;
 + (instancetype)stateFromJSONString:(nullable NSString *)jsonString;
+- (instancetype)stateWithPhase:(TailscalePhase)phase phaseString:(NSString *)phaseString;
 
 @end
 
 BOOL TailscaleIsValidAuthURLString(NSString * _Nullable urlString);
 NSURL * _Nullable TailscaleValidatedAuthURL(NSString * _Nullable urlString);
 BOOL TailscaleIsLoopbackAddress(NSString * _Nullable addressPortString);
+BOOL TailscaleIsCGNATAddress(NSString * _Nullable addressPortString);
+BOOL TailscaleIsPrivateLANAddress(NSString * _Nullable addressPortString);
+NSString *TailscaleStripPortFromAddress(NSString * _Nullable addressPortString);
 NSString *TailscaleFormatHostname(NSString * _Nullable deviceName);
 
 NS_ASSUME_NONNULL_END

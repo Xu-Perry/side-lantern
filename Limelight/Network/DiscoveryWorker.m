@@ -89,59 +89,203 @@ static const float POLL_RATE = 2.0f; // Poll every 2 seconds
 - (void) discoverHost {
     BOOL receivedResponse = NO;
 #if !TARGET_OS_TV
-    TailscaleManager *tsManager = [TailscaleManager sharedManager];
-    if ([tsManager isProxyingHostUUID:_host.uuid] || [tsManager isProxiedLoopbackAddress:_host.activeAddress]) {
-        // Keep the active Tailscale loopback route intact on corporate/off-LAN Wi-Fi
-        // so LAN/WAN probes never overwrite activeAddress or flip the host offline.
-        NSString *savedAddress = _host.address;
-        NSString *savedLocal = _host.localAddress;
-        NSString *savedExternal = _host.externalAddress;
-        ServerInfoResponse *serverInfoResp = [self requestInfoAtAddress:@"127.0.0.1" cert:_host.serverCert];
-        if ([self checkResponse:serverInfoResp]) {
-            _host.activeAddress = @"127.0.0.1";
-            [serverInfoResp populateHost:_host];
-            if (savedAddress.length > 0) _host.address = savedAddress;
-            if (savedLocal.length > 0) _host.localAddress = savedLocal;
-            if (savedExternal.length > 0) _host.externalAddress = savedExternal;
-            _host.activeAddress = @"127.0.0.1";
-            _host.state = StateOnline;
-            DataManager *dataManager = [[DataManager alloc] init];
-            [dataManager updateHost:_host];
-        } else {
-            _host.activeAddress = @"127.0.0.1";
-            _host.state = StateOnline;
-        }
-        return;
+    TailscaleManager *tsManager = [self tailscaleManager];
+    NSArray *allAddresses = [self getHostAddressList];
+    NSMutableArray<NSString *> *lanAddresses = [NSMutableArray array];
+    NSMutableArray<NSString *> *wanAddresses = [NSMutableArray array];
+
+    NSMutableSet<NSString *> *knownTailscaleIPs = [NSMutableSet set];
+    NSString *persistedTSIP = [tsManager persistedTailscaleIPForHostUUID:_host.uuid];
+    if (persistedTSIP.length > 0) {
+        [knownTailscaleIPs addObject:persistedTSIP];
     }
-#endif
+    for (TailscalePeer *peer in tsManager.state.peers) {
+        if (peer.ip.length > 0) {
+            [knownTailscaleIPs addObject:peer.ip];
+        }
+    }
+    BOOL hasActiveProxy = tsManager.enabled && tsManager.activeTargetIP.length > 0;
+
+    for (NSString *address in allAddresses) {
+        NSString *hostOnly = TailscaleStripPortFromAddress(address);
+        if (hostOnly.length > 0 && [knownTailscaleIPs containsObject:hostOnly]) {
+            // Skip direct probes to embedded Tailscale peer IPs; they are reached via tsnet.
+            continue;
+        }
+        BOOL isLoopback = TailscaleIsLoopbackAddress(address);
+        if (isLoopback) {
+            if (hasActiveProxy || [tsManager isProxiedLoopbackAddress:address]) {
+                continue;
+            }
+            [lanAddresses addObject:address];
+            continue;
+        }
+        if (_host.localAddress.length > 0 && [address isEqualToString:_host.localAddress]) {
+            // Preserve mDNS/local LAN addresses even on corporate CGNAT (100.64.0.0/10) Wi-Fi.
+            [lanAddresses addObject:address];
+        } else if (TailscaleIsPrivateLANAddress(address)) {
+            [lanAddresses addObject:address];
+        } else if (TailscaleIsCGNATAddress(address) && tsManager.enabled) {
+            // Unrecognized CGNAT manual/external address while Tailscale is enabled: leave for Tailscale step.
+            continue;
+        } else {
+            [wanAddresses addObject:address];
+        }
+    }
+
+    Log(LOG_D, @"%@ has %lu LAN and %lu WAN candidate addresses", _host.name, (unsigned long)lanAddresses.count, (unsigned long)wanAddresses.count);
+
+    // 1. Probe LAN addresses first (highest priority, never route LAN traffic over Tailscale).
+    BOOL hasTailscale = tsManager.enabled && [tsManager hasTailscaleAssociationForHost:_host];
+    int lanAttempts = (_host.state == StateUnknown || hasTailscale) ? 1 : 2;
+    for (int i = 0; i < lanAttempts && lanAddresses.count > 0; i++) {
+        for (NSString *address in lanAddresses) {
+            if (self.cancelled) {
+                return;
+            }
+            ServerInfoResponse *serverInfoResp = [self requestInfoAtAddress:address cert:_host.serverCert];
+            receivedResponse = [self checkResponse:serverInfoResp];
+            if (receivedResponse) {
+                _host.activeAddress = address;
+                [serverInfoResp populateHost:_host];
+                _host.state = StateOnline;
+                if ([tsManager isProxyingHostUUID:_host.uuid]) {
+                    [tsManager setActiveTargetUuid:nil];
+                }
+                [tsManager setHostRoute:TailscaleHostRouteLAN relay:nil forUUID:_host.uuid];
+                [self persistHostUpdate];
+                Log(LOG_D, @"Received LAN response from %@ via %@", _host.name, address);
+                return;
+            }
+        }
+    }
+
+    // 2. If LAN fails and Tailscale is enabled, check Tailscale channel state and peer reachability.
+    if (tsManager.enabled) {
+        TailscalePhase phase = tsManager.state.phase;
+        if (hasTailscale &&
+            (phase == TailscalePhaseStarting ||
+             phase == TailscalePhaseRecovering ||
+             tsManager.isRecovering ||
+             tsManager.needsRecovery)) {
+            _host.state = StateUnknown;
+            return;
+        }
+
+        if (phase == TailscalePhaseRunning) {
+            TailscalePeer *peer = [tsManager matchingOnlinePeerForHost:_host];
+            if (peer != nil && peer.ip.length > 0) {
+                BOOL isCurrentTarget = ([tsManager isProxyingHostUUID:_host.uuid] ||
+                                        (tsManager.activeTargetIP.length > 0 && [tsManager.activeTargetIP isEqualToString:peer.ip]));
+                NSString *mode = peer.connectionMode;
+                NSString *relay = peer.relay;
+                if (isCurrentTarget &&
+                    tsManager.state.connectionMode.length > 0 &&
+                    ![tsManager.state.connectionMode isEqualToString:@"idle"]) {
+                    mode = tsManager.state.connectionMode;
+                    if (tsManager.state.relay.length > 0) {
+                        relay = tsManager.state.relay;
+                    }
+                }
+                TailscaleHostRoute tsRoute = [mode isEqualToString:@"direct"]
+                    ? TailscaleHostRouteTailscaleDirect
+                    : TailscaleHostRouteTailscaleRelay;
+
+                if (isCurrentTarget) {
+                    NSString *savedAddress = _host.address;
+                    NSString *savedLocal = _host.localAddress;
+                    NSString *savedExternal = _host.externalAddress;
+                    NSString *savedIPv6 = _host.ipv6Address;
+                    ServerInfoResponse *serverInfoResp = [self requestInfoAtAddress:@"127.0.0.1" cert:_host.serverCert];
+                    if (self.cancelled) {
+                        return;
+                    }
+                    if ([self checkResponse:serverInfoResp]) {
+                        _host.activeAddress = @"127.0.0.1";
+                        [serverInfoResp populateHost:_host];
+                        if (savedAddress.length > 0) _host.address = savedAddress;
+                        if (savedLocal.length > 0) _host.localAddress = savedLocal;
+                        if (savedExternal.length > 0) _host.externalAddress = savedExternal;
+                        if (savedIPv6.length > 0) _host.ipv6Address = savedIPv6;
+                        _host.activeAddress = @"127.0.0.1";
+                        _host.state = StateOnline;
+                        [tsManager bindHostUUID:_host.uuid toPeer:peer];
+                        [tsManager setActiveTargetUuid:_host.uuid];
+                        [tsManager setHostRoute:tsRoute relay:relay forUUID:_host.uuid];
+                        [self persistHostUpdate];
+                        return;
+                    }
+                    // Real 127.0.0.1 probe failed: never fake StateOnline; fall through to WAN/Offline.
+                } else {
+                    NSInteger basePort = TailscaleDefaultBasePort;
+                    NSDictionary<NSString *, id> *binding = [tsManager persistedBindingForHostUUID:_host.uuid];
+                    id portVal = binding[@"basePort"];
+                    if ([portVal isKindOfClass:NSNumber.class] && [(NSNumber *)portVal integerValue] > 0) {
+                        basePort = [(NSNumber *)portVal integerValue];
+                    }
+                    BOOL reachable = [tsManager probeHostIP:peer.ip basePort:basePort timeoutMs:2500 error:nil];
+                    if (self.cancelled) {
+                        return;
+                    }
+                    if (reachable) {
+                        _host.state = StateOnline;
+                        if (_host.activeAddress.length == 0 || TailscaleIsLoopbackAddress(_host.activeAddress)) {
+                            _host.activeAddress = peer.ip;
+                        }
+                        [tsManager bindHostUUID:_host.uuid toPeer:peer];
+                        [tsManager setHostRoute:tsRoute relay:relay forUUID:_host.uuid];
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Try remaining WAN / IPv6 addresses.
+    int wanAttempts = (_host.state == StateUnknown || hasTailscale) ? 1 : 2;
+    for (int i = 0; i < wanAttempts && wanAddresses.count > 0; i++) {
+        for (NSString *address in wanAddresses) {
+            if (self.cancelled) {
+                return;
+            }
+            ServerInfoResponse *serverInfoResp = [self requestInfoAtAddress:address cert:_host.serverCert];
+            receivedResponse = [self checkResponse:serverInfoResp];
+            if (receivedResponse) {
+                _host.activeAddress = address;
+                [serverInfoResp populateHost:_host];
+                _host.state = StateOnline;
+                [tsManager setHostRoute:TailscaleHostRouteWAN relay:nil forUUID:_host.uuid];
+                [self persistHostUpdate];
+                Log(LOG_D, @"Received WAN response from %@ via %@", _host.name, address);
+                return;
+            }
+        }
+    }
+
+    // 4. All paths failed.
+    _host.state = StateOffline;
+    [tsManager clearHostRouteForUUID:_host.uuid];
+#else
     NSArray *addresses = [self getHostAddressList];
-    
+
     Log(LOG_D, @"%@ has %d unique addresses", _host.name, [addresses count]);
-    
-    // Give the PC 2 tries to respond before declaring it offline if we've seen it before.
-    // If this is an unknown PC, update the status after 1 attempt to get the UI refreshed quickly.
+
     for (int i = 0; i < (_host.state == StateUnknown ? 1 : 2); i++) {
         for (NSString *address in addresses) {
             if (self.cancelled) {
-                // Get out without updating the status because
-                // it might not have finished checking the various
-                // addresses
                 return;
             }
-            
+
             ServerInfoResponse* serverInfoResp = [self requestInfoAtAddress:address cert:_host.serverCert];
             receivedResponse = [self checkResponse:serverInfoResp];
             if (receivedResponse) {
                 _host.activeAddress = address;
                 [serverInfoResp populateHost:_host];
-                
-                // Update the database using the response
-                DataManager *dataManager = [[DataManager alloc] init];
-                [dataManager updateHost:_host];
+                [self persistHostUpdate];
                 break;
             }
         }
-        
+
         if (receivedResponse) {
             Log(LOG_D, @"Received serverinfo response on try %d", i);
             break;
@@ -152,6 +296,18 @@ static const float POLL_RATE = 2.0f; // Poll every 2 seconds
     if (receivedResponse) {
         Log(LOG_D, @"Received response from: %@\n{\n\t address:%@ \n\t localAddress:%@ \n\t externalAddress:%@ \n\t ipv6Address:%@ \n\t uuid:%@ \n\t mac:%@ \n\t pairState:%d \n\t online:%d \n\t activeAddress:%@ \n}", _host.name, _host.address, _host.localAddress, _host.externalAddress, _host.ipv6Address, _host.uuid, _host.mac, _host.pairState, _host.state, _host.activeAddress);
     }
+#endif
+}
+
+#if !TARGET_OS_TV
+- (TailscaleManager *)tailscaleManager {
+    return [TailscaleManager sharedManager];
+}
+#endif
+
+- (void)persistHostUpdate {
+    DataManager *dataManager = [[DataManager alloc] init];
+    [dataManager updateHost:_host];
 }
 
 - (ServerInfoResponse*) requestInfoAtAddress:(NSString*)address cert:(NSData*)cert {

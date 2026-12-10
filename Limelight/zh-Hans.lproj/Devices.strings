@@ -13,6 +13,12 @@
 "online" = "在线";
 "offline" = "离线";
 "connecting" = "连接中";
+"reconnecting" = "重连中…";
+"status.online_lan" = "在线 · 局域网";
+"status.online_p2p" = "在线 · P2P 直连";
+"status.online_derp" = "在线 · DERP 中继";
+"status.online_derp_region" = "在线 · DERP (%@)";
+"status.online_wan" = "在线 · 公网";
 "paired" = "已配对";
 "pair_device" = "点击配对";
 "settings" = "串流设置";
@@ -42,6 +48,7 @@
 "tailscale.status" = "状态";
 "tailscale.status.stopped" = "已停止";
 "tailscale.status.starting" = "正在启动…";
+"tailscale.status.recovering" = "正在重连…";
 "tailscale.status.needs_login" = "需要登录";
 "tailscale.status.needs_machine_auth" = "等待设备授权";
 "tailscale.status.connected" = "已连接";
@@ -75,3 +82,6 @@
 "app.quit_and_start" = "结束当前应用并启动";
 "app.quit_failed_title" = "结束应用失败";
 "app.quit_failed_message" = "无法结束当前应用。如果该应用由其他设备启动，请先在对应设备上结束。";
+"ok" = "确定";
+"devices.host_updated" = "主机信息已更新。";
+"devices.connect_failed" = "无法连接到主机。请确认电脑上的 SideLantern 桌面端或 Sunshine 正在运行且网络可达；若使用自定义端口，请在地址中附带端口号。";

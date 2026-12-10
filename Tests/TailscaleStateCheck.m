@@ -23,6 +23,31 @@ int main(void) {
         assert(!TailscaleIsLoopbackAddress(@"100.64.0.1"));
         assert(!TailscaleIsLoopbackAddress(nil));
 
+        // Tailscale CGNAT (100.64.0.0/10) detection
+        assert(TailscaleIsCGNATAddress(@"100.64.0.1"));
+        assert(TailscaleIsCGNATAddress(@"100.127.255.254:47989"));
+        assert(TailscaleIsCGNATAddress(@"100.100.50.10"));
+        assert(!TailscaleIsCGNATAddress(@"100.63.255.255"));
+        assert(!TailscaleIsCGNATAddress(@"100.128.0.1"));
+        assert(!TailscaleIsCGNATAddress(@"192.168.1.10:47989"));
+        assert(!TailscaleIsCGNATAddress(@"127.0.0.1:47989"));
+        assert(!TailscaleIsCGNATAddress(nil));
+
+        // Private LAN detection (excludes loopback and 100.64.0.0/10 CGNAT)
+        assert(TailscaleIsPrivateLANAddress(@"192.168.1.10:47989"));
+        assert(TailscaleIsPrivateLANAddress(@"10.0.0.5"));
+        assert(TailscaleIsPrivateLANAddress(@"172.16.0.1:47989"));
+        assert(TailscaleIsPrivateLANAddress(@"169.254.1.2"));
+        assert(TailscaleIsPrivateLANAddress(@"mac-studio.local:47989"));
+        assert(!TailscaleIsPrivateLANAddress(@"127.0.0.1"));
+        assert(!TailscaleIsPrivateLANAddress(@"127.0.0.1:47989"));
+        assert(!TailscaleIsPrivateLANAddress(@"localhost:47989"));
+        assert(!TailscaleIsPrivateLANAddress(@"100.64.1.9"));
+        assert(!TailscaleIsPrivateLANAddress(@"100.100.1.9:47989"));
+        assert(!TailscaleIsPrivateLANAddress(@"203.0.113.10:47989"));
+        assert(!TailscaleIsPrivateLANAddress(@"[2001:db8::1]:47989"));
+        assert(!TailscaleIsPrivateLANAddress(nil));
+
         // Hostname formatting (<deviceName>-sl-ios, DNS-safe ASCII lowercase, <= 63 chars)
         assert([TailscaleFormatHostname(@"Perry's iPhone 16 Pro") isEqualToString:@"perry-s-iphone-16-pro-sl-ios"]);
         assert([TailscaleFormatHostname(@"My-iPad.local") isEqualToString:@"my-ipad-sl-ios"]);
@@ -88,6 +113,19 @@ int main(void) {
         TailscaleState *relayState = [TailscaleState stateFromJSONString:relayJson];
         assert([relayState.connectionMode isEqualToString:@"relay"]);
         assert([relayState.relay isEqualToString:@"tok"]);
+
+        // Recovering phase parsing & phase transition helper
+        NSString *recoveringJson = @"{\"phase\":\"recovering\",\"ip\":\"100.64.1.2\",\"targetIp\":\"100.64.1.9\",\"peers\":[]}";
+        TailscaleState *recoveringState = [TailscaleState stateFromJSONString:recoveringJson];
+        assert(recoveringState.phase == TailscalePhaseRecovering);
+        assert([recoveringState.phaseString isEqualToString:@"recovering"]);
+        assert([recoveringState.targetIp isEqualToString:@"100.64.1.9"]);
+
+        TailscaleState *derivedRecovering = [state stateWithPhase:TailscalePhaseRecovering phaseString:@"recovering"];
+        assert(derivedRecovering.phase == TailscalePhaseRecovering);
+        assert([derivedRecovering.ip isEqualToString:@"100.64.1.2"]);
+        assert([derivedRecovering.targetIp isEqualToString:@"100.64.1.9"]);
+        assert(derivedRecovering.peers.count == 3);
 
         // Untrusted authUrl is stripped
         NSString *badAuthJson = @"{\"phase\":\"needs_login\",\"authUrl\":\"https://phishing.example.com/login\",\"error\":\"sign in\"}";

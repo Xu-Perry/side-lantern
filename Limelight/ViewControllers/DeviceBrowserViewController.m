@@ -58,6 +58,40 @@ static UIButtonConfiguration *DBActionConfiguration(void) {
     return configuration;
 }
 
+static NSString *DBStatusTextForHost(TemporaryHost *host) {
+    TailscaleManager *tsManager = TailscaleManager.sharedManager;
+    if (host.state == StateOnline) {
+        TailscaleHostRoute route = [tsManager hostRouteForUUID:host.uuid];
+        NSString *relay = [tsManager hostRelayForUUID:host.uuid];
+        switch (route) {
+            case TailscaleHostRouteLAN:
+                return DBText(@"status.online_lan");
+            case TailscaleHostRouteTailscaleDirect:
+                return DBText(@"status.online_p2p");
+            case TailscaleHostRouteTailscaleRelay:
+                if (relay.length > 0) {
+                    return [NSString stringWithFormat:DBText(@"status.online_derp_region"), relay];
+                }
+                return DBText(@"status.online_derp");
+            case TailscaleHostRouteWAN:
+                return DBText(@"status.online_wan");
+            case TailscaleHostRouteNone:
+                return DBText(@"online");
+        }
+    }
+    if (host.state == StateOffline) {
+        return DBText(@"offline");
+    }
+    if (tsManager.enabled &&
+        (tsManager.isRecovering ||
+         tsManager.needsRecovery ||
+         tsManager.state.phase == TailscalePhaseRecovering ||
+         tsManager.state.phase == TailscalePhaseStarting)) {
+        return DBText(@"reconnecting");
+    }
+    return DBText(@"connecting");
+}
+
 @interface DBStatusView : UIView
 - (void)update:(TemporaryHost *)host;
 @end
@@ -68,11 +102,12 @@ static UIButtonConfiguration *DBActionConfiguration(void) {
     if ((self = [super init])) {
         self.backgroundColor = [UIColor colorWithWhite:0 alpha:0.72]; self.layer.cornerRadius = 12; self.userInteractionEnabled = NO;
         _label = [[UILabel alloc] init]; _label.font = [UIFont preferredFontForTextStyle:UIFontTextStyleCaption1]; _label.textColor = UIColor.whiteColor;
+        _label.lineBreakMode = NSLineBreakByTruncatingTail; _label.adjustsFontSizeToFitWidth = YES; _label.minimumScaleFactor = 0.78;
         _dot = [[UIView alloc] init]; _dot.layer.cornerRadius = 4; [self addSubview:_dot]; [self addSubview:_label];
     } return self;
 }
 - (void)update:(TemporaryHost *)host {
-    _label.text = DBText(host.state == StateOnline ? @"online" : host.state == StateOffline ? @"offline" : @"connecting");
+    _label.text = DBStatusTextForHost(host);
     _dot.backgroundColor = host.state == StateOnline ? UIColor.systemGreenColor : host.state == StateOffline ? UIColor.systemGrayColor : UIColor.systemOrangeColor;
     [self invalidateIntrinsicContentSize]; [self setNeedsLayout];
 }
@@ -125,7 +160,7 @@ static UIButtonConfiguration *DBActionConfiguration(void) {
         [self addSubview:_system]; [self addSubview:_arrow];
         [self addTarget:self action:@selector(activate) forControlEvents:UIControlEventPrimaryActionTriggered];
         [self addInteraction:[[UIContextMenuInteraction alloc] initWithDelegate:self]];
-        self.accessibilityLabel = [NSString stringWithFormat:@"%@, %@", host.name, DBText(host.state == StateOnline ? @"online" : host.state == StateOffline ? @"offline" : @"connecting")];
+        self.accessibilityLabel = [NSString stringWithFormat:@"%@, %@", host.name, DBStatusTextForHost(host)];
         self.accessibilityIdentifier = [@"device-card-" stringByAppendingString:host.uuid]; self.pointerInteractionEnabled = YES;
     } return self;
 }
@@ -182,9 +217,17 @@ static UIButtonConfiguration *DBActionConfiguration(void) {
 }
 - (void)refresh {
     if (!self.isViewLoaded) return;
-    BOOL tailscaleRunning = TailscaleManager.sharedManager.state.phase == TailscalePhaseRunning;
-    NSMutableString *signature = [NSMutableString stringWithFormat:@"%d-%d-%g", _onlineOnly, tailscaleRunning, _width];
-    for (TemporaryHost *host in self.hosts) [signature appendFormat:@"|%@:%@:%d:%d:%p", host.uuid, host.name, host.state, host.pairState, DBArtwork(host, self.cache)];
+    TailscaleManager *tsManager = TailscaleManager.sharedManager;
+    TailscalePhase tsPhase = tsManager.state.phase;
+    BOOL tsRecovering = tsManager.isRecovering || tsManager.needsRecovery;
+    BOOL tailscaleRunning = tsPhase == TailscalePhaseRunning;
+    BOOL tailscalePending = tsPhase == TailscalePhaseRecovering || tsPhase == TailscalePhaseStarting || (tsManager.enabled && tsRecovering);
+    NSMutableString *signature = [NSMutableString stringWithFormat:@"%d-%ld-%d-%g", _onlineOnly, (long)tsPhase, tsRecovering, _width];
+    for (TemporaryHost *host in self.hosts) {
+        TailscaleHostRoute route = [tsManager hostRouteForUUID:host.uuid];
+        NSString *relay = [tsManager hostRelayForUUID:host.uuid] ?: @"";
+        [signature appendFormat:@"|%@:%@:%d:%d:%ld:%@:%p", host.uuid, host.name, host.state, host.pairState, (long)route, relay, DBArtwork(host, self.cache)];
+    }
     if ([_signature isEqualToString:signature]) return; _signature = signature.copy;
     CGPoint offset = _scroll.contentOffset; for (UIView *view in _stack.arrangedSubviews.copy) [view removeFromSuperview];
     BOOL compactWidth = _width > 0 && _width < 380;
@@ -203,7 +246,9 @@ static UIButtonConfiguration *DBActionConfiguration(void) {
     UIImageSymbolConfiguration *dotCfg = [UIImageSymbolConfiguration configurationWithPointSize:10 weight:UIImageSymbolWeightBold];
     remoteConfig.image = tailscaleRunning
         ? [[UIImage systemImageNamed:@"circle.fill" withConfiguration:dotCfg] imageWithTintColor:UIColor.systemGreenColor renderingMode:UIImageRenderingModeAlwaysOriginal]
-        : [UIImage systemImageNamed:@"globe"];
+        : (tailscalePending
+           ? [[UIImage systemImageNamed:@"circle.fill" withConfiguration:dotCfg] imageWithTintColor:UIColor.systemOrangeColor renderingMode:UIImageRenderingModeAlwaysOriginal]
+           : [UIImage systemImageNamed:@"globe"]);
     remoteConfig.imagePadding = compactWidth ? 4 : 5; remote.configuration = remoteConfig;
     remote.accessibilityIdentifier = @"device-remote-access";
     [remote setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
@@ -435,7 +480,9 @@ static UIButtonConfiguration *DBActionConfiguration(void) {
     [super layoutSubviews]; CGFloat width = self.bounds.size.width, padding = width < 380 ? 14 : 18, cardWidth = MAX(0, width - padding * 2), photo = MIN(320, cardWidth * 9 / 16);
     _name.font = [UIFont systemFontOfSize:width < 380 ? 21 : 26 weight:UIFontWeightBold];
     _name.adjustsFontSizeToFitWidth = YES; _name.minimumScaleFactor = 0.8;
-    _back.frame = CGRectMake(padding - 8, 1, 40, 44); _status.frame = CGRectMake(padding + 36, 10, _status.intrinsicContentSize.width, 25);
+    _back.frame = CGRectMake(padding - 8, 1, 40, 44);
+    CGFloat maxStatusWidth = MAX(96, width * 0.42);
+    _status.frame = CGRectMake(padding + 36, 10, MIN(maxStatusWidth, _status.intrinsicContentSize.width), 25);
     CGFloat nameX = CGRectGetMaxX(_status.frame) + 10, settingsX = width - padding - 44;
     CGFloat nameWidth = MIN([_name sizeThatFits:CGSizeMake(CGFLOAT_MAX, 40)].width + 2, MAX(0, settingsX - nameX - 48));
     _name.frame = CGRectMake(nameX, 0, nameWidth, 44); _more.frame = CGRectMake(CGRectGetMaxX(_name.frame) + 4, 0, 40, 44); _settings.frame = CGRectMake(settingsX, 0, 44, 44);
@@ -462,12 +509,25 @@ static UIButtonConfiguration *DBActionConfiguration(void) {
     self.collectionView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
     [self.collectionView registerClass:UICollectionViewCell.class forCellWithReuseIdentifier:@"app"];
     [self.collectionView registerClass:DBDetailHeader.class forSupplementaryViewOfKind:UICollectionElementKindSectionHeader withReuseIdentifier:@"header"];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(handleTailscaleUpdate) name:TailscaleManagerDidUpdateStateNotification object:nil];
+    [self refresh];
+}
+- (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+}
+- (void)handleTailscaleUpdate {
     [self refresh];
 }
 - (void)refresh {
     if (!self.isViewLoaded) return;
     NSArray *selected = DBSelectedApps(self.host); NSMutableArray *apps = [NSMutableArray array];
-    NSMutableString *signature = [NSMutableString stringWithFormat:@"%d:%d:%d", self.allApps, self.host.state, self.host.pairState];
+    TailscaleManager *tsManager = TailscaleManager.sharedManager;
+    TailscaleHostRoute route = [tsManager hostRouteForUUID:self.host.uuid];
+    NSString *relay = [tsManager hostRelayForUUID:self.host.uuid] ?: @"";
+    NSMutableString *signature = [NSMutableString stringWithFormat:@"%d:%d:%d:%ld:%d:%ld:%@",
+                                  self.allApps, self.host.state, self.host.pairState,
+                                  (long)tsManager.state.phase, (tsManager.isRecovering || tsManager.needsRecovery),
+                                  (long)route, relay];
     for (TemporaryApp *app in DBApps(self.host)) if (self.allApps || (!app.hidden && [selected containsObject:app.id])) {
         [apps addObject:app]; [signature appendFormat:@"|%@:%@:%d:%p:%@", app.id, app.name, app.hidden, [self.cache objectForKey:app], self.host.currentGame];
     }
