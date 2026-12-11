@@ -18,6 +18,7 @@
 #import "HttpRequest.h"
 #import "IdManager.h"
 
+#include <math.h>
 #include <Limelight.h>
 
 @implementation StreamManager {
@@ -177,46 +178,73 @@
     return TRUE;
 }
 
-- (NSString*) getStatsOverlayText {
-    video_stats_t stats;
-    
-    if (!_connection) {
++ (NSString*) formatStatsOverlayTextWithStats:(const video_stats_t*)stats
+                                        width:(int)width
+                                       height:(int)height
+                                    codecName:(NSString*)codecName
+                                       hasRtt:(BOOL)hasRtt
+                                        rttMs:(uint32_t)rttMs
+                                   varianceMs:(uint32_t)varianceMs {
+    if (stats == NULL) {
         return nil;
     }
-    
-    if (![_connection getVideoStats:&stats]) {
-        return nil;
-    }
-    
-    uint32_t rtt, variance;
+
     NSString* latencyString;
-    if (LiGetEstimatedRttInfo(&rtt, &variance)) {
-        latencyString = [NSString stringWithFormat:@"%u ms (variance: %u ms)", rtt, variance];
+    if (hasRtt) {
+        latencyString = [NSString stringWithFormat:@"%u ms (variance: %u ms)", rttMs, varianceMs];
     }
     else {
         latencyString = @"N/A";
     }
-    
+
     NSString* hostProcessingString;
-    if (stats.framesWithHostProcessingLatency != 0) {
+    if (stats->framesWithHostProcessingLatency != 0) {
         hostProcessingString = [NSString stringWithFormat:@"\nHost processing latency min/max/avg: %.1f/%.1f/%.1f ms",
-                                stats.minHostProcessingLatency / 10.f,
-                                stats.maxHostProcessingLatency / 10.f,
-                                (float)stats.totalHostProcessingLatency / stats.framesWithHostProcessingLatency / 10.f];
+                                stats->minHostProcessingLatency / 10.f,
+                                stats->maxHostProcessingLatency / 10.f,
+                                (float)stats->totalHostProcessingLatency / stats->framesWithHostProcessingLatency / 10.f];
     }
     else {
         hostProcessingString = @"";
     }
-    
-    float interval = stats.endTime - stats.startTime;
-    return [NSString stringWithFormat:@"Video stream: %dx%d %.2f FPS (Codec: %@)\nFrames dropped by your network connection: %.2f%%\nAverage network latency: %@%@",
-            _config.width,
-            _config.height,
-            stats.totalFrames / interval,
-            [_connection getActiveCodecName],
-            stats.networkDroppedFrames / interval,
+
+    double interval = stats->endTime - stats->startTime;
+    BOOL validInterval = interval > 0.0 && isfinite(interval);
+    double fps = validInterval ? ((double)stats->totalFrames / interval) : 0.0;
+    double droppedRate = validInterval ? ((double)stats->networkDroppedFrames / interval) : 0.0;
+    double bitrateMbps = [Connection bitrateMbpsForVideoStats:stats];
+
+    return [NSString stringWithFormat:@"Video stream: %dx%d %.2f FPS (Codec: %@)\nBitrate: %.1f Mbps\nFrames dropped by your network connection: %.2f%%\nAverage network latency: %@%@",
+            width,
+            height,
+            fps,
+            codecName ?: @"UNKNOWN",
+            bitrateMbps,
+            droppedRate,
             latencyString,
             hostProcessingString];
+}
+
+- (NSString*) getStatsOverlayText {
+    video_stats_t stats;
+
+    if (!_connection) {
+        return nil;
+    }
+
+    if (![_connection getVideoStats:&stats]) {
+        return nil;
+    }
+
+    uint32_t rtt = 0, variance = 0;
+    BOOL hasRtt = LiGetEstimatedRttInfo(&rtt, &variance);
+    return [StreamManager formatStatsOverlayTextWithStats:&stats
+                                                    width:_config.width
+                                                   height:_config.height
+                                                codecName:[_connection getActiveCodecName]
+                                                   hasRtt:hasRtt
+                                                    rttMs:rtt
+                                               varianceMs:variance];
 }
 
 @end

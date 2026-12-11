@@ -13,10 +13,12 @@
 #endif
 
 #import <VideoToolbox/VideoToolbox.h>
+#import <os/lock.h>
 
 #define SDL_MAIN_HANDLED
 #import <SDL.h>
 
+#include <math.h>
 #include "Limelight.h"
 #include "opus_multistream.h"
 
@@ -35,11 +37,13 @@
 static NSLock* initLock;
 static OpusMSDecoder* opusDecoder;
 static id<ConnectionCallbacks> _callbacks;
+static BOOL hasVideoStatsSession;
+static BOOL hasLastVideoStats;
 static int lastFrameNumber;
 static int activeVideoFormat;
 static video_stats_t currentVideoStats;
 static video_stats_t lastVideoStats;
-static NSLock* videoStatsLock;
+static os_unfair_lock videoStatsLock = OS_UNFAIR_LOCK_INIT;
 
 static SDL_AudioDeviceID audioDevice;
 static OPUS_MULTISTREAM_CONFIGURATION audioConfig;
@@ -49,13 +53,106 @@ static const int kMaxPendingAudioDurationMs = 80;
 
 static VideoDecoderRenderer* renderer;
 
+static void ResetVideoStatsLocked(void)
+{
+    hasVideoStatsSession = NO;
+    hasLastVideoStats = NO;
+    lastFrameNumber = 0;
+    memset(&currentVideoStats, 0, sizeof(currentVideoStats));
+    memset(&lastVideoStats, 0, sizeof(lastVideoStats));
+}
+
+static void RollVideoStatsWindowLocked(CFTimeInterval now)
+{
+    currentVideoStats.endTime = now;
+    lastVideoStats = currentVideoStats;
+    hasLastVideoStats = YES;
+    memset(&currentVideoStats, 0, sizeof(currentVideoStats));
+    currentVideoStats.startTime = now;
+}
+
+static void RecordVideoDecodeUnitStats(int frameNumber,
+                                       int fullLength,
+                                       uint16_t frameHostProcessingLatency,
+                                       CFTimeInterval now)
+{
+    if (!isfinite(now)) {
+        return;
+    }
+
+    os_unfair_lock_lock(&videoStatsLock);
+    if (!hasVideoStatsSession) {
+        hasVideoStatsSession = YES;
+        currentVideoStats.startTime = now;
+        lastFrameNumber = frameNumber;
+    }
+    else {
+        // Flip stats roughly every second
+        if (now - currentVideoStats.startTime >= 1.0) {
+            RollVideoStatsWindowLocked(now);
+        }
+
+        // Any frame number greater than lastFrameNumber + 1 represents a dropped frame
+        int droppedFrames = frameNumber - (lastFrameNumber + 1);
+        if (droppedFrames > 0) {
+            currentVideoStats.networkDroppedFrames += droppedFrames;
+            currentVideoStats.totalFrames += droppedFrames;
+        }
+        lastFrameNumber = frameNumber;
+    }
+
+    if (frameHostProcessingLatency != 0) {
+        if (currentVideoStats.minHostProcessingLatency == 0 ||
+            frameHostProcessingLatency < currentVideoStats.minHostProcessingLatency) {
+            currentVideoStats.minHostProcessingLatency = frameHostProcessingLatency;
+        }
+
+        if (frameHostProcessingLatency > currentVideoStats.maxHostProcessingLatency) {
+            currentVideoStats.maxHostProcessingLatency = frameHostProcessingLatency;
+        }
+
+        currentVideoStats.framesWithHostProcessingLatency++;
+        currentVideoStats.totalHostProcessingLatency += frameHostProcessingLatency;
+    }
+
+    currentVideoStats.receivedFrames++;
+    currentVideoStats.totalFrames++;
+    if (fullLength > 0) {
+        currentVideoStats.receivedBytes += (uint64_t)fullLength;
+    }
+    os_unfair_lock_unlock(&videoStatsLock);
+}
+
+static BOOL SnapshotVideoStats(video_stats_t* stats, CFTimeInterval now)
+{
+    if (stats == NULL) {
+        return NO;
+    }
+
+    os_unfair_lock_lock(&videoStatsLock);
+    // Advance stale/idle windows when no decode units have arrived for >= 1 second
+    if (hasVideoStatsSession && isfinite(now) && (now - currentVideoStats.startTime >= 1.0)) {
+        RollVideoStatsWindowLocked(now);
+    }
+
+    if (hasLastVideoStats) {
+        memcpy(stats, &lastVideoStats, sizeof(*stats));
+        os_unfair_lock_unlock(&videoStatsLock);
+        return YES;
+    }
+
+    // No stats yet
+    os_unfair_lock_unlock(&videoStatsLock);
+    return NO;
+}
+
 int DrDecoderSetup(int videoFormat, int width, int height, int redrawRate, void* context, int drFlags)
 {
     [renderer setupWithVideoFormat:videoFormat width:width height:height frameRate:redrawRate];
-    lastFrameNumber = 0;
+    os_unfair_lock_lock(&videoStatsLock);
     activeVideoFormat = videoFormat;
-    memset(&currentVideoStats, 0, sizeof(currentVideoStats));
-    memset(&lastVideoStats, 0, sizeof(lastVideoStats));
+    ResetVideoStatsLocked();
+    os_unfair_lock_unlock(&videoStatsLock);
     return 0;
 }
 
@@ -69,24 +166,61 @@ void DrStop(void)
     [renderer stop];
 }
 
+void DrCleanup(void)
+{
+    os_unfair_lock_lock(&videoStatsLock);
+    activeVideoFormat = 0;
+    ResetVideoStatsLocked();
+    os_unfair_lock_unlock(&videoStatsLock);
+}
+
++ (void)resetVideoStats
+{
+    os_unfair_lock_lock(&videoStatsLock);
+    ResetVideoStatsLocked();
+    os_unfair_lock_unlock(&videoStatsLock);
+}
+
++ (void)recordVideoDecodeUnitWithFrameNumber:(int)frameNumber
+                                  fullLength:(int)fullLength
+                       hostProcessingLatency:(uint16_t)hostProcessingLatency
+                                      atTime:(CFTimeInterval)timestamp
+{
+    RecordVideoDecodeUnitStats(frameNumber, fullLength, hostProcessingLatency, timestamp);
+}
+
++ (BOOL)getVideoStats:(video_stats_t*)stats atTime:(CFTimeInterval)timestamp
+{
+    return SnapshotVideoStats(stats, timestamp);
+}
+
++ (double)bitrateMbpsForVideoStats:(const video_stats_t*)stats
+{
+    if (stats == NULL) {
+        return 0.0;
+    }
+
+    double elapsedSec = stats->endTime - stats->startTime;
+    if (elapsedSec <= 0.0 || !isfinite(elapsedSec) || stats->receivedBytes == 0) {
+        return 0.0;
+    }
+
+    return ((double)stats->receivedBytes * 8.0) / (elapsedSec * 1000000.0);
+}
+
 -(BOOL) getVideoStats:(video_stats_t*)stats
 {
     // We return lastVideoStats because it is a complete 1 second window
-    [videoStatsLock lock];
-    if (lastVideoStats.endTime != 0) {
-        memcpy(stats, &lastVideoStats, sizeof(*stats));
-        [videoStatsLock unlock];
-        return YES;
-    }
-    
-    // No stats yet
-    [videoStatsLock unlock];
-    return NO;
+    return SnapshotVideoStats(stats, CACurrentMediaTime());
 }
 
 -(NSString*) getActiveCodecName
 {
-    switch (activeVideoFormat)
+    os_unfair_lock_lock(&videoStatsLock);
+    int videoFormat = activeVideoFormat;
+    os_unfair_lock_unlock(&videoStatsLock);
+
+    switch (videoFormat)
     {
         case VIDEO_FORMAT_H264:
             return @"H.264";
@@ -145,45 +279,10 @@ int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit)
         return DR_NEED_IDR;
     }
     
-    CFTimeInterval now = CACurrentMediaTime();
-    if (!lastFrameNumber) {
-        currentVideoStats.startTime = now;
-        lastFrameNumber = decodeUnit->frameNumber;
-    }
-    else {
-        // Flip stats roughly every second
-        if (now - currentVideoStats.startTime >= 1.0f) {
-            currentVideoStats.endTime = now;
-            
-            [videoStatsLock lock];
-            lastVideoStats = currentVideoStats;
-            [videoStatsLock unlock];
-            
-            memset(&currentVideoStats, 0, sizeof(currentVideoStats));
-            currentVideoStats.startTime = now;
-        }
-        
-        // Any frame number greater than m_LastFrameNumber + 1 represents a dropped frame
-        currentVideoStats.networkDroppedFrames += decodeUnit->frameNumber - (lastFrameNumber + 1);
-        currentVideoStats.totalFrames += decodeUnit->frameNumber - (lastFrameNumber + 1);
-        lastFrameNumber = decodeUnit->frameNumber;
-    }
-    
-    if (decodeUnit->frameHostProcessingLatency != 0) {
-        if (currentVideoStats.minHostProcessingLatency == 0 || decodeUnit->frameHostProcessingLatency < currentVideoStats.minHostProcessingLatency) {
-            currentVideoStats.minHostProcessingLatency = decodeUnit->frameHostProcessingLatency;
-        }
-        
-        if (decodeUnit->frameHostProcessingLatency > currentVideoStats.maxHostProcessingLatency) {
-            currentVideoStats.maxHostProcessingLatency = decodeUnit->frameHostProcessingLatency;
-        }
-        
-        currentVideoStats.framesWithHostProcessingLatency++;
-        currentVideoStats.totalHostProcessingLatency += decodeUnit->frameHostProcessingLatency;
-    }
-    
-    currentVideoStats.receivedFrames++;
-    currentVideoStats.totalFrames++;
+    RecordVideoDecodeUnitStats(decodeUnit->frameNumber,
+                               decodeUnit->fullLength,
+                               decodeUnit->frameHostProcessingLatency,
+                               CACurrentMediaTime());
 
     PLENTRY entry = decodeUnit->bufferList;
     while (entry != NULL) {
@@ -404,11 +503,7 @@ void ClSetControllerLED(uint16_t controllerNumber, uint8_t r, uint8_t g, uint8_t
     if (initLock == nil) {
         initLock = [[NSLock alloc] init];
     }
-    
-    if (videoStatsLock == nil) {
-        videoStatsLock = [[NSLock alloc] init];
-    }
-    
+
     NSString *rawAddress = [Utils addressPortStringToAddress:config.host];
     strncpy(_hostString,
             [rawAddress cStringUsingEncoding:NSUTF8StringEncoding],
@@ -479,6 +574,7 @@ void ClSetControllerLED(uint16_t controllerNumber, uint8_t r, uint8_t g, uint8_t
     _drCallbacks.setup = DrDecoderSetup;
     _drCallbacks.start = DrStart;
     _drCallbacks.stop = DrStop;
+    _drCallbacks.cleanup = DrCleanup;
     _drCallbacks.capabilities = CAPABILITY_PULL_RENDERER |
                                 CAPABILITY_REFERENCE_FRAME_INVALIDATION_HEVC |
                                 CAPABILITY_REFERENCE_FRAME_INVALIDATION_AV1;
