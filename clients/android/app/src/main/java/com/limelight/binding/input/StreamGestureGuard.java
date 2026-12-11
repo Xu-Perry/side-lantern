@@ -7,6 +7,7 @@ package com.limelight.binding.input;
  */
 public final class StreamGestureGuard {
     public static final float MIN_PINCH_SCALE_DELTA = 0.03f;
+    public static final float MIN_PINCH_TREMOR_PX = 4.0f;
 
     private StreamGestureGuard() {}
 
@@ -33,8 +34,9 @@ public final class StreamGestureGuard {
      * Determines whether a pinch gesture has crossed a sensible minimum scale/span threshold
      * before committing zoom changes.
      *
-     * Requires non-trivial finger travel (>= half touch slop) to reject close-finger micro-tremors,
-     * and commits once either |scaleFactor - 1f| >= 0.03f or spanDeltaPx >= touchSlopPx.
+     * Uses a light anti-tremor span floor so close-finger micro-jitter does not trigger false
+     * zoom without double-stacking a second full touch slop on top of ScaleGestureDetector, and
+     * commits once either |scaleFactor - 1f| >= 0.03f or spanDeltaPx >= touchSlopPx.
      */
     public static boolean shouldCommitPinch(float scaleFactor, float spanDeltaPx, float touchSlopPx) {
         if (Float.isNaN(scaleFactor) || Float.isInfinite(scaleFactor) || scaleFactor <= 0f) {
@@ -47,7 +49,8 @@ public final class StreamGestureGuard {
         if (spanDeltaPx >= effectiveSlop) {
             return true;
         }
-        return spanDeltaPx >= effectiveSlop * 0.5f
+        float tremorFloor = Math.max(MIN_PINCH_TREMOR_PX, effectiveSlop * 0.25f);
+        return spanDeltaPx >= tremorFloor
                 && Math.abs(scaleFactor - 1.0f) >= MIN_PINCH_SCALE_DELTA;
     }
 

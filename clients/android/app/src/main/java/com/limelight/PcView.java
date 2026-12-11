@@ -151,7 +151,6 @@ public class PcView extends Activity {
     }
 
     private void initializeViews() {
-        SideLanternTheme.applySystemBarAppearance(this);
         int bg = SideLanternTheme.background(this);
         int primary = SideLanternTheme.textPrimary(this);
         int blue = SideLanternTheme.accentBlue(this);
@@ -174,10 +173,7 @@ public class PcView extends Activity {
 
         setContentView(root);
         UiHelper.notifyNewRootView(this);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !SideLanternTheme.isDarkMode(this)) {
-            getWindow().getDecorView().setSystemUiVisibility(
-                    getWindow().getDecorView().getSystemUiVisibility() | View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
-        }
+        SideLanternTheme.applySystemBarAppearance(this);
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             setShouldDockBigOverlays(false);

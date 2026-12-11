@@ -127,6 +127,10 @@ public class VirtualController {
         return visible;
     }
 
+    public FrameLayout getLayout() {
+        return frame_layout;
+    }
+
     public boolean isActiveAndVisible() {
         return visible && currentMode == ControllerMode.Active && !elements.isEmpty();
     }
