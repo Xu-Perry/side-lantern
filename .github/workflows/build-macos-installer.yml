@@ -35,6 +35,7 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version-file: desktop/native/tsnet/go.mod
+          cache-dependency-path: desktop/native/tsnet/go.sum
 
       - name: Install Homebrew Dependencies
         timeout-minutes: 10
