@@ -1,0 +1,220 @@
+apply plugin: 'com.android.application'
+
+base {
+    archivesName = "SideLantern"
+}
+
+android {
+    ndkVersion "29.0.14206865"
+
+    compileSdk 37
+
+    namespace 'com.limelight'
+
+    defaultConfig {
+        minSdk 21
+        targetSdk 36
+
+        versionName "0.0.1-rc"
+        versionCode = 316
+
+        // Generate native debug symbols to allow Google Play to symbolicate our native crashes
+        ndk.debugSymbolLevel = 'FULL'
+    }
+
+    flavorDimensions.add("root")
+
+    buildFeatures {
+        buildConfig = true
+        resValues = true
+    }
+
+    productFlavors {
+        root {
+            // Android O has native mouse capture, so don't show the rooted
+            // version to devices running O on the Play Store.
+            maxSdk 25
+
+            externalNativeBuild {
+                ndkBuild {
+                    arguments "PRODUCT_FLAVOR=root"
+                }
+            }
+
+            applicationId "com.sidelantern.root"
+            dimension "root"
+            buildConfigField "boolean", "ROOT_BUILD", "true"
+        }
+
+        nonRoot {
+            externalNativeBuild {
+                ndkBuild {
+                    arguments "PRODUCT_FLAVOR=nonRoot"
+                }
+            }
+
+            applicationId "com.sidelantern"
+            dimension "root"
+            buildConfigField "boolean", "ROOT_BUILD", "false"
+        }
+    }
+
+    compileOptions {
+        encoding "UTF-8"
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+        coreLibraryDesugaringEnabled true
+    }
+
+    lint {
+        disable 'MissingTranslation'
+        lintConfig file('lint.xml')
+    }
+
+    bundle {
+        language {
+            // Avoid splitting by language, since we allow users
+            // to manually switch language in settings.
+            enableSplit = false
+        }
+        density {
+            // FIXME: This should not be necessary but we get
+            // weird crashes due to missing drawable resources
+            // when this split is enabled.
+            enableSplit = false
+        }
+    }
+
+    buildTypes {
+        debug {
+            applicationIdSuffix ".debug"
+            resValue "string", "app_label", "SideLantern (Debug)"
+            resValue "string", "app_label_root", "SideLantern (Root Debug)"
+        }
+        release {
+            resValue "string", "app_label", "SideLantern"
+            resValue "string", "app_label_root", "SideLantern (Root)"
+
+            minifyEnabled true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+
+    externalNativeBuild {
+        ndkBuild {
+            path "src/main/jni/Android.mk"
+        }
+    }
+
+    packaging {
+        resources {
+            // BouncyCastle includes duplicate LICENSE.md files
+            excludes += '/META-INF/*.md'
+        }
+    }
+}
+
+def tsnetMobileVersion = 'tsnet-mobile-v0.2.0'
+def tsnetMobileSha256 = '31fb0cd14cc8c29e7d5844624456f2a26a9f2aa16af086851506381f7096f3ea'
+def tsnetMobileAar = file('libs/tsnet-mobile.aar')
+
+def fetchTsnetMobileAar = tasks.register('fetchTsnetMobileAar') {
+    group = 'build setup'
+    description = 'Downloads and verifies the prebuilt tsnet-mobile.aar if absent or outdated.'
+    outputs.file(tsnetMobileAar)
+    outputs.upToDateWhen {
+        if (!tsnetMobileAar.exists()) {
+            return false
+        }
+        def md = java.security.MessageDigest.getInstance('SHA-256')
+        tsnetMobileAar.withInputStream { is ->
+            byte[] buf = new byte[65536]
+            int n
+            while ((n = is.read(buf)) != -1) {
+                md.update(buf, 0, n)
+            }
+        }
+        return md.digest().collect { String.format('%02x', it) }.join('') == tsnetMobileSha256
+    }
+
+    doLast {
+        def computeSha256 = { File f ->
+            def md = java.security.MessageDigest.getInstance('SHA-256')
+            f.withInputStream { is ->
+                byte[] buf = new byte[65536]
+                int n
+                while ((n = is.read(buf)) != -1) {
+                    md.update(buf, 0, n)
+                }
+            }
+            return md.digest().collect { String.format('%02x', it) }.join('')
+        }
+
+        if (tsnetMobileAar.exists() && computeSha256(tsnetMobileAar) == tsnetMobileSha256) {
+            logger.lifecycle("tsnet-mobile.aar already present and verified (${tsnetMobileSha256.take(12)}...); skipping download.")
+            return
+        }
+
+        def baseUrl = (project.findProperty('TSNET_DOWNLOAD_BASE_URL')
+                ?: System.getenv('TSNET_DOWNLOAD_BASE_URL')
+                ?: "https://github.com/Xu-Perry/side-lantern/releases/download/${tsnetMobileVersion}").toString().replaceAll('/+$', '')
+        def downloadUrl = "${baseUrl}/tsnet-mobile.aar"
+
+        tsnetMobileAar.parentFile.mkdirs()
+        def tmpFile = new File(tsnetMobileAar.parentFile, 'tsnet-mobile.aar.tmp')
+        if (tmpFile.exists()) {
+            tmpFile.delete()
+        }
+
+        logger.lifecycle("Downloading ${downloadUrl} -> ${tsnetMobileAar}...")
+        def client = java.net.http.HttpClient.newBuilder()
+                .followRedirects(java.net.http.HttpClient.Redirect.NORMAL)
+                .connectTimeout(java.time.Duration.ofSeconds(30))
+                .build()
+        def request = java.net.http.HttpRequest.newBuilder()
+                .uri(URI.create(downloadUrl))
+                .timeout(java.time.Duration.ofMinutes(5))
+                .GET()
+                .build()
+        def response = client.send(request, java.net.http.HttpResponse.BodyHandlers.ofFile(tmpFile.toPath()))
+        if (response.statusCode() != 200) {
+            tmpFile.delete()
+            throw new GradleException("Failed to download tsnet-mobile.aar from ${downloadUrl}: HTTP ${response.statusCode()}")
+        }
+
+        def actualSha256 = computeSha256(tmpFile)
+        if (actualSha256 != tsnetMobileSha256) {
+            tmpFile.delete()
+            throw new GradleException("SHA-256 mismatch for tsnet-mobile.aar from ${downloadUrl}: expected ${tsnetMobileSha256}, got ${actualSha256}")
+        }
+
+        java.nio.file.Files.move(
+                tmpFile.toPath(),
+                tsnetMobileAar.toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING
+        )
+        logger.lifecycle("Verified and installed ${tsnetMobileAar} (${actualSha256.take(12)}...).")
+    }
+}
+
+tasks.named('preBuild') {
+    dependsOn(fetchTsnetMobileAar)
+}
+
+dependencies {
+    implementation files(tsnetMobileAar) {
+        builtBy fetchTsnetMobileAar
+    }
+    implementation 'org.bouncycastle:bcprov-jdk18on:1.85.2'
+    implementation 'org.bouncycastle:bcpkix-jdk18on:1.85'
+    implementation 'org.jcodec:jcodec:0.2.5'
+    implementation 'com.squareup.okhttp3:okhttp:5.5.0'
+    implementation 'org.jmdns:jmdns:3.6.3'
+    implementation 'com.github.cgutman:ShieldControllerExtensions:1.0.1'
+
+    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.5'
+
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20240303'
+    testImplementation 'net.sf.kxml:kxml2:2.3.0'
+}
