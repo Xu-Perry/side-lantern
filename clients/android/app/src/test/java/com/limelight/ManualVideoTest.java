@@ -44,14 +44,18 @@ public class ManualVideoTest {
         // 40 Mbps budget should scale with the same FEC/audio overhead:
         // 40000 * 0.8 = 32000; -192 = 31808; -500 = 31308
         assertEquals(31308, budget.encoderBitrateForBudget(40000));
+        // Valid lowest slider step (500 kbps) clamps to valid encoder minimum (500 kbps)
+        assertEquals(500, budget.encoderBitrateForBudget(500));
         // Out of range returns 0
-        assertEquals(0, budget.encoderBitrateForBudget(400));
+        assertEquals(0, budget.encoderBitrateForBudget(499));
+        assertEquals(0, budget.encoderBitrateForBudget(250001));
     }
 
     @Test
     public void bitrateBudgetCappedByHostMaxBitrateDoesNotDoubleSubtractOverhead() {
         // Host max_bitrate=10000 capped startup from 80 Mbps budget (FEC loop misses -> fallback fraction=0.125).
-        // Subsequent slider changes must scale smoothly without subtracting audio+500 kbps a second time.
+        // Subsequent slider changes must scale smoothly without subtracting audio+500 kbps a second time,
+        // and valid low slider steps (500..3000 kbps) must clamp to the 500 kbps encoder minimum.
         ManualVideoSettings.BitrateBudget capped80 =
                 ManualVideoSettings.BitrateBudget.create(80000, 10000, 2);
         assertNotNull(capped80);
@@ -59,6 +63,16 @@ public class ManualVideoTest {
         assertEquals(5000, capped80.encoderBitrateForBudget(40000));
         assertEquals(2500, capped80.encoderBitrateForBudget(20000));
         assertEquals(500, capped80.encoderBitrateForBudget(4000));
+        assertEquals(500, capped80.encoderBitrateForBudget(3000));
+        assertEquals(500, capped80.encoderBitrateForBudget(2500));
+        assertEquals(500, capped80.encoderBitrateForBudget(2000));
+        assertEquals(500, capped80.encoderBitrateForBudget(1500));
+        assertEquals(500, capped80.encoderBitrateForBudget(1000));
+        assertEquals(500, capped80.encoderBitrateForBudget(500));
+        // Out-of-range budgets still return 0
+        assertEquals(0, capped80.encoderBitrateForBudget(499));
+        assertEquals(0, capped80.encoderBitrateForBudget(0));
+        assertEquals(0, capped80.encoderBitrateForBudget(250001));
 
         // 5G Remote default (15 Mbps) capped by host max_bitrate=10000 (fraction=2/3)
         ManualVideoSettings.BitrateBudget capped15 =
@@ -67,6 +81,7 @@ public class ManualVideoTest {
         assertEquals(10000, capped15.encoderBitrateForBudget(15000));
         assertEquals(8000, capped15.encoderBitrateForBudget(12000));
         assertEquals(667, capped15.encoderBitrateForBudget(1000));
+        assertEquals(500, capped15.encoderBitrateForBudget(500));
 
         // Uncapped fallback (fraction=1.0) remains monotonic when increasing budget
         ManualVideoSettings.BitrateBudget exact =
@@ -74,6 +89,7 @@ public class ManualVideoTest {
         assertNotNull(exact);
         assertEquals(10500, exact.encoderBitrateForBudget(10500));
         assertEquals(5000, exact.encoderBitrateForBudget(5000));
+        assertEquals(250000, exact.encoderBitrateForBudget(250000));
     }
 
     @Test

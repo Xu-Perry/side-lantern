@@ -132,13 +132,15 @@ public final class ManualVideoSettings {
             if (budget < 500 || budget > 250000) {
                 return 0;
             }
+            int encoded;
             if (budget == initialBudget) {
-                return initialEncoderBitrate;
+                encoded = initialEncoderBitrate;
+            } else if (fec >= 0) {
+                encoded = encoderBitrateForBudget(budget, fec, audioOverhead);
+            } else {
+                encoded = (int) Math.round(budget * fraction);
             }
-            if (fec >= 0) {
-                return encoderBitrateForBudget(budget, fec, audioOverhead);
-            }
-            return (int) Math.round(budget * fraction);
+            return Math.max(500, Math.min(250000, encoded));
         }
     }
 

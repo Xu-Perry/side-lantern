@@ -8,6 +8,7 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.text.InputType;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.EditText;
@@ -296,6 +297,19 @@ public class StreamSidebarOverlay extends FrameLayout {
         ColorStateList accentTint = ColorStateList.valueOf(SideLanternTheme.accent(context));
         bitrateSeekBar.setProgressTintList(accentTint);
         bitrateSeekBar.setThumbTintList(accentTint);
+        bitrateSeekBar.setOnTouchListener((v, event) -> {
+            int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                if (v.getParent() != null) {
+                    v.getParent().requestDisallowInterceptTouchEvent(true);
+                }
+            } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                if (v.getParent() != null) {
+                    v.getParent().requestDisallowInterceptTouchEvent(false);
+                }
+            }
+            return false;
+        });
         bitrateSeekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
             public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
@@ -307,9 +321,6 @@ public class StreamSidebarOverlay extends FrameLayout {
             @Override
             public void onStartTrackingTouch(SeekBar seekBar) {
                 trackingBitrateSeekBar = true;
-                if (seekBar.getParent() != null) {
-                    seekBar.getParent().requestDisallowInterceptTouchEvent(true);
-                }
             }
 
             @Override
@@ -471,6 +482,10 @@ public class StreamSidebarOverlay extends FrameLayout {
     }
 
     public void dismiss() {
+        trackingBitrateSeekBar = false;
+        if (bitrateSeekBar.getParent() != null) {
+            bitrateSeekBar.getParent().requestDisallowInterceptTouchEvent(false);
+        }
         if (getVisibility() != GONE) {
             setVisibility(GONE);
             if (callbacks != null) {
@@ -614,7 +629,12 @@ public class StreamSidebarOverlay extends FrameLayout {
         }
 
         manualVideoGroup.setVisibility(available ? VISIBLE : GONE);
-        if (available) {
+        if (!available) {
+            trackingBitrateSeekBar = false;
+            if (bitrateSeekBar.getParent() != null) {
+                bitrateSeekBar.getParent().requestDisallowInterceptTouchEvent(false);
+            }
+        } else {
             rebuildResolutionGrid();
             rebuildFpsRow();
             if (!trackingBitrateSeekBar) {

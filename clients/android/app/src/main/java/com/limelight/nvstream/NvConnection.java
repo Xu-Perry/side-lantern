@@ -239,9 +239,10 @@ public class NvConnection {
     private boolean startApp() throws XmlPullParserException, IOException
     {
         NvHTTP h = new NvHTTP(context.serverAddress, context.httpsPort, uniqueId, context.serverCert, cryptoProvider);
-        if (!h.isUsingRemoteTimeouts()
-                && (context.streamConfig.getRemote() == StreamConfiguration.STREAM_CFG_REMOTE
-                    || NetHelper.isActiveNetworkVpn(appContext))) {
+        boolean remoteByConfig = context.streamConfig.getRemote() == StreamConfiguration.STREAM_CFG_REMOTE;
+        boolean remoteByVpn = NetHelper.isActiveNetworkVpn(appContext)
+                && !NetHelper.isOnLinkLocalAddress(appContext, context.serverAddress.address);
+        if (!h.isUsingRemoteTimeouts() && (remoteByConfig || remoteByVpn)) {
             h.setUseRemoteTimeouts(true);
         }
 
@@ -339,7 +340,10 @@ public class NvConnection {
         }
         else {
             context.negotiatedRemoteStreaming = context.streamConfig.getRemote();
-            context.negotiatedPacketSize = context.streamConfig.getMaxPacketSize();
+            context.negotiatedPacketSize =
+                    context.negotiatedRemoteStreaming == StreamConfiguration.STREAM_CFG_REMOTE ?
+                            Math.min(context.streamConfig.getMaxPacketSize(), 1024) :
+                            context.streamConfig.getMaxPacketSize();
         }
         if (TailscaleManager.isActiveLoopbackTarget(context.serverAddress)) {
             context.negotiatedRemoteStreaming = StreamConfiguration.STREAM_CFG_REMOTE;

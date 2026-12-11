@@ -7,8 +7,11 @@ import com.limelight.utils.NetHelper;
 
 import org.junit.Test;
 
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -123,9 +126,65 @@ public class DualBitrateAndRouteTest {
         assertTrue(NetHelper.isRemoteRoute("203.0.113.10", false, false, false, false));
         assertTrue(NetHelper.isRemoteRoute("pc.example.com", false, false, false, false));
 
-        // Explicit intent extra or active system VPN -> Remote (true)
+        // Explicit intent extra -> Remote (true)
         assertTrue(NetHelper.isRemoteRoute("192.168.1.50", true, false, false, false));
+
+        // Split-tunnel VPN on home Wi-Fi (on-link LAN host) -> stays LAN (false)
+        assertFalse(NetHelper.isRemoteRoute("192.168.1.50", false, false, false, true, true));
+        assertFalse(NetHelper.isRemoteRoute("MacBook.local", false, false, false, true, true));
+        // Off-link LAN host over active VPN (5G cellular / away subnet-router VPN) -> Remote (true)
+        assertTrue(NetHelper.isRemoteRoute("192.168.1.50", false, false, false, true, false));
         assertTrue(NetHelper.isRemoteRoute("192.168.1.50", false, false, false, true));
+        // Tailscale CGNAT/ULA stays Remote even if onLinkLocalNetwork were passed as true
+        assertTrue(NetHelper.isRemoteRoute("100.64.0.2", false, false, false, true, true));
+        assertTrue(NetHelper.isRemoteRoute("fd7a:115c:a1e0::1", false, false, false, true, true));
+    }
+
+    @Test
+    public void matchesOnLinkLocalSubnetsWithoutDnsForSplitTunnelVpn() {
+        byte[] homeWifiV4 = NetHelper.parseNumericIpAddress("192.168.1.42");
+        byte[] homeWifiUla = NetHelper.parseNumericIpAddress("fd12:3456:789a::10");
+        byte[] cafeWifiV4 = NetHelper.parseNumericIpAddress("192.168.50.10");
+
+        List<NetHelper.SubnetPrefix> homeSubnets = Arrays.asList(
+                new NetHelper.SubnetPrefix(homeWifiV4, 24),
+                new NetHelper.SubnetPrefix(homeWifiUla, 64));
+        List<NetHelper.SubnetPrefix> cafeSubnets = Collections.singletonList(
+                new NetHelper.SubnetPrefix(cafeWifiV4, 24));
+
+        // Home Wi-Fi + split-tunnel VPN (Clash / AdGuard / official Tailscale) -> on-link LAN
+        boolean homeOnLink = NetHelper.isOnLinkLocalAddress("192.168.1.50", homeSubnets, true);
+        assertTrue(homeOnLink);
+        assertFalse(NetHelper.isRemoteRoute("192.168.1.50", false, false, false, true, homeOnLink));
+
+        // IPv4-mapped IPv6 and ULA/link-local IPv6 on home Wi-Fi -> on-link LAN
+        assertTrue(NetHelper.isOnLinkLocalAddress("::ffff:192.168.1.50", homeSubnets, true));
+        assertTrue(NetHelper.isOnLinkLocalAddress("[fd12:3456:789a::55]", homeSubnets, true));
+        assertTrue(NetHelper.isOnLinkLocalAddress("[fe80::1%wlan0]", homeSubnets, true));
+
+        // mDNS *.local with active non-VPN Wi-Fi -> on-link LAN; without active Wi-Fi -> off-link
+        assertTrue(NetHelper.isOnLinkLocalAddress("MacBook.local", homeSubnets, true));
+        assertFalse(NetHelper.isOnLinkLocalAddress("MacBook.local", Collections.emptyList(), false));
+
+        // Away Wi-Fi (different subnet) + VPN reaching home 192.168.1.50 -> off-link -> Remote
+        boolean cafeOnLink = NetHelper.isOnLinkLocalAddress("192.168.1.50", cafeSubnets, true);
+        assertFalse(cafeOnLink);
+        assertTrue(NetHelper.isRemoteRoute("192.168.1.50", false, false, false, true, cafeOnLink));
+
+        // 5G cellular (no Wi-Fi/Ethernet) + VPN reaching home 192.168.1.50 -> off-link -> Remote
+        boolean cellularOnLink = NetHelper.isOnLinkLocalAddress("192.168.1.50", Collections.emptyList(), false);
+        assertFalse(cellularOnLink);
+        assertTrue(NetHelper.isRemoteRoute("192.168.1.50", false, false, false, true, cellularOnLink));
+
+        // Non-.local single-label hostname (e.g. Tailscale MagicDNS) is not assumed on-link under VPN
+        boolean magicDnsOnLink = NetHelper.isOnLinkLocalAddress("gaming-pc", homeSubnets, true);
+        assertFalse(magicDnsOnLink);
+        assertTrue(NetHelper.isRemoteRoute("gaming-pc", false, false, false, true, magicDnsOnLink));
+
+        // Tailscale IPs and default /0 routes never match as on-link LAN
+        assertFalse(NetHelper.isOnLinkLocalAddress("100.64.0.2", homeSubnets, true));
+        assertFalse(NetHelper.isOnLinkLocalAddress("fd7a:115c:a1e0::1", homeSubnets, true));
+        assertFalse(NetHelper.prefixMatches(homeWifiV4, new byte[]{0, 0, 0, 0}, 0));
     }
 
     private static final class InMemorySharedPreferences implements SharedPreferences {

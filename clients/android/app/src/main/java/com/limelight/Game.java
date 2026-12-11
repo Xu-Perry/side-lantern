@@ -395,11 +395,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         hostPlatform = Game.this.getIntent().getStringExtra(EXTRA_HOST_PLATFORM);
         boolean explicitRemoteRoute = Game.this.getIntent().getBooleanExtra(EXTRA_IS_REMOTE_ROUTE, false);
         isRemoteRoute = NetHelper.isRemoteRoute(
+                this,
                 host,
                 explicitRemoteRoute,
                 TailscaleManager.isActiveLoopbackTarget(new ComputerDetails.AddressTuple(host, port)),
-                TailscaleManager.isLoopbackTargetForUuid(pcUuid),
-                NetHelper.isActiveNetworkVpn(this));
+                TailscaleManager.isLoopbackTargetForUuid(pcUuid));
 
         hostAddress = host;
         hostPort = port;
@@ -562,8 +562,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 .setBitrate(activeBitrateKbps)
                 .setEnableSops(prefConfig.enableSops)
                 .enableLocalAudioPlayback(prefConfig.playHostAudio)
-                .setMaxPacketSize(1392)
-                .setRemoteConfiguration(StreamConfiguration.STREAM_CFG_AUTO) // NvConnection will perform LAN and VPN detection
+                .setMaxPacketSize(isRemoteRoute ? 1024 : 1392)
+                .setRemoteConfiguration(isRemoteRoute
+                        ? StreamConfiguration.STREAM_CFG_REMOTE
+                        : StreamConfiguration.STREAM_CFG_AUTO)
                 .setSupportedVideoFormats(supportedVideoFormats)
                 .setAttachedGamepadMask(gamepadMask)
                 .setClientRefreshRateX100((int)(displayRefreshRate * 100))
@@ -2691,7 +2693,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 }
 
                 if (connectionStatus == MoonBridge.CONN_STATUS_POOR) {
-                    if (prefConfig.bitrate > 5000) {
+                    if (getActiveBitrateKbps() > 5000) {
                         notificationOverlayView.setText(getResources().getString(R.string.slow_connection_msg));
                     }
                     else {
