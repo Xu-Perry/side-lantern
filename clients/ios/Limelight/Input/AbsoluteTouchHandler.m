@@ -63,69 +63,104 @@
     lastTouchDown = lastTouchUp = nil;
 }
 
+- (NSSet<UITouch *> *)activeStreamTouchesForEvent:(UIEvent *)event {
+#if !TARGET_OS_TV
+    if ([view respondsToSelector:@selector(nonControlTouchesFromEvent:)]) {
+        return [view nonControlTouchesFromEvent:event];
+    }
+#endif
+    return [event allTouches];
+}
+
+- (NSSet<UITouch *> *)filteredStreamTouches:(NSSet<UITouch *> *)touches {
+#if !TARGET_OS_TV
+    if ([view respondsToSelector:@selector(nonControlTouchesFromSet:)]) {
+        return [view nonControlTouchesFromSet:touches];
+    }
+#endif
+    return touches;
+}
+
 - (void)touchesBegan:(NSSet *)touches withEvent:(UIEvent *)event {
+    NSSet<UITouch *> *streamTouches = [self filteredStreamTouches:touches];
+    if (streamTouches.count == 0) {
+        return;
+    }
+    NSSet<UITouch *> *allTouches = [self activeStreamTouchesForEvent:event];
     // Ignore touch down events with more than one finger
-    if ([[event allTouches] count] > 1) {
+    if ([allTouches count] > 1) {
         [self cancelTouches];
         return;
     }
-    
-    UITouch* touch = [touches anyObject];
+
+    UITouch* touch = [streamTouches anyObject];
     CGPoint touchLocation = [touch locationInView:view];
-    
+
     // Don't reposition for finger down events within the deadzone. This makes double-clicking easier.
     if (lastTouchUp == nil || touch.timestamp - lastTouchUp.timestamp > DOUBLE_TAP_DEAD_ZONE_DELAY ||
         sqrt(pow((touchLocation.x / view.bounds.size.width) - (lastTouchUpLocation.x / view.bounds.size.width), 2) +
              pow((touchLocation.y / view.bounds.size.height) - (lastTouchUpLocation.y / view.bounds.size.height), 2)) > DOUBLE_TAP_DEAD_ZONE_DELTA) {
         [view updateCursorLocation:touchLocation isMouse:NO];
     }
-    
+
     // Press the left button down
     LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_LEFT);
     leftButtonDown = YES;
-    
+
     // Start the long press timer
     longPressTimer = [NSTimer scheduledTimerWithTimeInterval:LONG_PRESS_ACTIVATION_DELAY
                                                       target:self
                                                     selector:@selector(onLongPressStart:)
                                                     userInfo:nil
                                                      repeats:NO];
-    
+
     lastTouchDown = touch;
     lastTouchDownLocation = touchLocation;
 }
 
 - (void)touchesMoved:(NSSet *)touches withEvent:(UIEvent *)event {
-    // Ignore touch move events with more than one finger
-    if (lastTouchDown == nil || [[event allTouches] count] > 1) {
+    NSSet<UITouch *> *streamTouches = [self filteredStreamTouches:touches];
+    if (streamTouches.count == 0) {
         return;
     }
-    
-    UITouch* touch = [touches anyObject];
+    NSSet<UITouch *> *allTouches = [self activeStreamTouchesForEvent:event];
+    // Ignore touch move events with more than one finger
+    if (lastTouchDown == nil || [allTouches count] > 1) {
+        return;
+    }
+
+    UITouch* touch = [streamTouches anyObject];
     CGPoint touchLocation = [touch locationInView:view];
-    
+
     if (sqrt(pow((touchLocation.x / view.bounds.size.width) - (lastTouchDownLocation.x / view.bounds.size.width), 2) +
              pow((touchLocation.y / view.bounds.size.height) - (lastTouchDownLocation.y / view.bounds.size.height), 2)) > LONG_PRESS_ACTIVATION_DELTA) {
         // Moved too far since touch down. Cancel the long press timer.
         [longPressTimer invalidate];
         longPressTimer = nil;
     }
-    
-    [view updateCursorLocation:[[touches anyObject] locationInView:view] isMouse:NO];
+
+    [view updateCursorLocation:touchLocation isMouse:NO];
 }
 
 - (void)touchesEnded:(NSSet *)touches withEvent:(UIEvent *)event {
+    NSSet<UITouch *> *streamTouches = [self filteredStreamTouches:touches];
+    if (streamTouches.count == 0) {
+        return;
+    }
+    NSSet<UITouch *> *allTouches = [self activeStreamTouchesForEvent:event];
+    NSMutableSet *remaining = [NSMutableSet setWithSet:allTouches];
+    [remaining minusSet:streamTouches];
     // Only fire this logic if all touches have ended
-    if (lastTouchDown != nil && [[event allTouches] count] == [touches count]) {
+    if (lastTouchDown != nil && [remaining count] == 0) {
         // Cancel the long press timer
         [longPressTimer invalidate];
         longPressTimer = nil;
 
         [self releaseButtons];
         lastTouchDown = nil;
-        
+
         // Remember this last touch for touch-down deadzoning
-        lastTouchUp = [touches anyObject];
+        lastTouchUp = [streamTouches anyObject];
         lastTouchUpLocation = [lastTouchUp locationInView:view];
     }
 }

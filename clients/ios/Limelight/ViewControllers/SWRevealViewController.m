@@ -1393,6 +1393,25 @@ const int FrontViewPositionNone = 0xff;
     if (@available(iOS 14.0, *)) {
         [self setNeedsUpdateOfPrefersPointerLocked];
     }
+    if (@available(iOS 16.0, *)) {
+        [self setNeedsUpdateOfSupportedInterfaceOrientations];
+    }
+}
+
+- (BOOL)shouldAutorotate
+{
+    if (_frontViewController != nil) {
+        return [_frontViewController shouldAutorotate];
+    }
+    return [super shouldAutorotate];
+}
+
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations
+{
+    if (_frontViewController != nil) {
+        return [_frontViewController supportedInterfaceOrientations];
+    }
+    return [super supportedInterfaceOrientations];
 }
 
 - (UIViewController*)childViewControllerForHomeIndicatorAutoHidden

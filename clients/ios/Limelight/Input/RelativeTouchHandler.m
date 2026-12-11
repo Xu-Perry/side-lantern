@@ -27,7 +27,7 @@ static const int REFERENCE_HEIGHT = 720;
     UIGestureRecognizer* remoteLongPressRecognizer;
 #endif
     
-    __weak UIView* view;
+    __weak StreamView* view;
 }
 
 - (id)initWithView:(StreamView*)view {
@@ -89,13 +89,40 @@ static const int REFERENCE_HEIGHT = 720;
     peakTouchCount = 0;
 }
 
+- (NSSet<UITouch *> *)activeStreamTouchesForEvent:(UIEvent *)event {
+#if !TARGET_OS_TV
+    if ([view respondsToSelector:@selector(nonControlTouchesFromEvent:)]) {
+        return [view nonControlTouchesFromEvent:event];
+    }
+#endif
+    return [event allTouches];
+}
+
+- (NSSet<UITouch *> *)filteredStreamTouches:(NSSet<UITouch *> *)touches {
+#if !TARGET_OS_TV
+    if ([view respondsToSelector:@selector(nonControlTouchesFromSet:)]) {
+        return [view nonControlTouchesFromSet:touches];
+    }
+#endif
+    return touches;
+}
+
 - (void)touchesBegan:(NSSet *)touches withEvent:(UIEvent *)event {
+    NSSet<UITouch *> *streamTouches = [self filteredStreamTouches:touches];
+    if (streamTouches.count == 0) {
+        return;
+    }
+    NSSet<UITouch *> *allTouches = [self activeStreamTouchesForEvent:event];
+    if (allTouches.count == 0) {
+        allTouches = streamTouches;
+    }
+
     [dragTimer invalidate];
     dragTimer = nil;
     touchMoved = false;
-    peakTouchCount = [[event allTouches] count];
-    if ([[event allTouches] count] == 1) {
-        UITouch *touch = [[event allTouches] anyObject];
+    peakTouchCount = [allTouches count];
+    if (peakTouchCount == 1) {
+        UITouch *touch = [allTouches anyObject];
         originalLocation = touchLocation = [touch locationInView:view];
         if (!isDragging) {
             dragTimer = [NSTimer scheduledTimerWithTimeInterval:0.650
@@ -105,30 +132,40 @@ static const int REFERENCE_HEIGHT = 720;
                                                     repeats:NO];
         }
     }
-    else if ([[event allTouches] count] == 2) {
-        CGPoint firstLocation = [[[[event allTouches] allObjects] objectAtIndex:0] locationInView:view];
-        CGPoint secondLocation = [[[[event allTouches] allObjects] objectAtIndex:1] locationInView:view];
-        
+    else if (peakTouchCount == 2) {
+        NSArray<UITouch *> *touchList = [allTouches allObjects];
+        CGPoint firstLocation = [touchList[0] locationInView:view];
+        CGPoint secondLocation = [touchList[1] locationInView:view];
+
         originalLocation = touchLocation = CGPointMake((firstLocation.x + secondLocation.x) / 2, (firstLocation.y + secondLocation.y) / 2);
     }
 }
 
 - (void)touchesMoved:(NSSet *)touches withEvent:(UIEvent *)event {
     if (peakTouchCount == 0) return;
-    if ([[event allTouches] count] == 1) {
-        UITouch *touch = [[event allTouches] anyObject];
+    NSSet<UITouch *> *streamTouches = [self filteredStreamTouches:touches];
+    if (streamTouches.count == 0) {
+        return;
+    }
+    NSSet<UITouch *> *allTouches = [self activeStreamTouchesForEvent:event];
+    if (allTouches.count == 0) {
+        allTouches = streamTouches;
+    }
+
+    if ([allTouches count] == 1) {
+        UITouch *touch = [allTouches anyObject];
         CGPoint currentLocation = [touch locationInView:view];
-        
+
         if (touchLocation.x != currentLocation.x ||
             touchLocation.y != currentLocation.y)
         {
             int deltaX = (currentLocation.x - touchLocation.x) * (REFERENCE_WIDTH / view.bounds.size.width);
             int deltaY = (currentLocation.y - touchLocation.y) * (REFERENCE_HEIGHT / view.bounds.size.height);
-            
+
             if (deltaX != 0 || deltaY != 0) {
                 LiSendMouseMoveEvent(deltaX, deltaY);
                 touchLocation = currentLocation;
-                
+
                 // If we've moved far enough to confirm this wasn't just human/machine error,
                 // mark it as such.
                 if ([self isConfirmedMove:touchLocation from:originalLocation]) {
@@ -136,10 +173,11 @@ static const int REFERENCE_HEIGHT = 720;
                 }
             }
         }
-    } else if ([[event allTouches] count] == 2) {
-        CGPoint firstLocation = [[[[event allTouches] allObjects] objectAtIndex:0] locationInView:view];
-        CGPoint secondLocation = [[[[event allTouches] allObjects] objectAtIndex:1] locationInView:view];
-        
+    } else if ([allTouches count] == 2) {
+        NSArray<UITouch *> *touchList = [allTouches allObjects];
+        CGPoint firstLocation = [touchList[0] locationInView:view];
+        CGPoint secondLocation = [touchList[1] locationInView:view];
+
         CGPoint avgLocation = CGPointMake((firstLocation.x + secondLocation.x) / 2, (firstLocation.y + secondLocation.y) / 2);
         if (touchLocation.y != avgLocation.y) {
             LiSendHighResScrollEvent((avgLocation.y - touchLocation.y) * 10);
@@ -150,13 +188,19 @@ static const int REFERENCE_HEIGHT = 720;
         if ([self isConfirmedMove:firstLocation from:originalLocation]) {
             touchMoved = true;
         }
-        
+
         touchLocation = avgLocation;
     }
 }
 
 - (void)touchesEnded:(NSSet *)touches withEvent:(UIEvent *)event {
     if (peakTouchCount == 0) return;
+    NSSet<UITouch *> *streamTouches = [self filteredStreamTouches:touches];
+    if (streamTouches.count == 0) {
+        return;
+    }
+    NSSet<UITouch *> *allTouches = [self activeStreamTouchesForEvent:event];
+
     [dragTimer invalidate];
     dragTimer = nil;
     if (isDragging) {
@@ -169,21 +213,20 @@ static const int REFERENCE_HEIGHT = 720;
             [self sendClick:BUTTON_LEFT];
         }
     }
-    
+
     // We we're moving from 2+ touches to 1. Synchronize the current position
     // of the active finger so we don't jump unexpectedly on the next touchesMoved
     // callback when finger 1 switches on us.
-    if ([[event allTouches] count] - [touches count] == 1) {
-        NSMutableSet *activeSet = [[NSMutableSet alloc] initWithCapacity:[[event allTouches] count]];
-        [activeSet unionSet:[event allTouches]];
-        [activeSet minusSet:touches];
+    NSMutableSet *activeSet = [NSMutableSet setWithSet:allTouches];
+    [activeSet minusSet:streamTouches];
+    if ([activeSet count] == 1) {
         touchLocation = [[activeSet anyObject] locationInView:view];
-        
+
         // Mark this touch as moved so we don't send a left mouse click if the user
         // right clicks without moving their other finger.
         touchMoved = true;
     }
-    else if ([[event allTouches] count] == [touches count]) {
+    else if ([activeSet count] == 0) {
         peakTouchCount = 0;
     }
 }
