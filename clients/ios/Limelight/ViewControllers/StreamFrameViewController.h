@@ -22,5 +22,11 @@
 @property (nonatomic) StreamConfiguration* streamConfig;
 
 -(void)updatePreferredDisplayMode:(BOOL)streamActive;
+#if !TARGET_OS_TV
++ (BOOL)shouldRestorePortraitOnExitWithDidForceOrientation:(BOOL)didForceOrientation
+                                          entryOrientation:(UIInterfaceOrientation)entryOrientation
+                                        currentOrientation:(UIInterfaceOrientation)currentOrientation
+                                                     idiom:(UIUserInterfaceIdiom)idiom;
+#endif
 
 @end

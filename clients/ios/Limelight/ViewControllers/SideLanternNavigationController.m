@@ -2,11 +2,14 @@
 #import "MainFrameViewController.h"
 #import "DeviceBrowserViewController.h"
 #import "StreamFrameViewController.h"
+#import "SWRevealViewController.h"
 
 @interface SideLanternNavigationController () <UINavigationControllerDelegate>
 @end
 
-@implementation SideLanternNavigationController
+@implementation SideLanternNavigationController {
+    BOOL _needsPortraitRestoreOnMainFrameReturn;
+}
 
 - (void)viewDidLoad {
     [super viewDidLoad];
@@ -26,6 +29,54 @@
     self.navigationBar.compactAppearance = appearance;
     self.navigationBar.compactScrollEdgeAppearance = appearance;
     [self setNavigationBarHidden:[self hidesNavigationBarForViewController:self.topViewController] animated:NO];
+}
+
+- (void)schedulePortraitRestoreOnMainFrameReturn {
+    _needsPortraitRestoreOnMainFrameReturn = YES;
+}
+
+- (UIWindowScene *)activeWindowScene {
+    UIWindowScene *scene = self.view.window.windowScene;
+    if (scene != nil) {
+        return scene;
+    }
+    for (UIScene *connectedScene in UIApplication.sharedApplication.connectedScenes) {
+        if ([connectedScene isKindOfClass:UIWindowScene.class] &&
+            connectedScene.activationState == UISceneActivationStateForegroundActive) {
+            return (UIWindowScene *)connectedScene;
+        }
+    }
+    for (UIScene *connectedScene in UIApplication.sharedApplication.connectedScenes) {
+        if ([connectedScene isKindOfClass:UIWindowScene.class]) {
+            return (UIWindowScene *)connectedScene;
+        }
+    }
+    return nil;
+}
+
+- (void)requestPortraitOrientationIfNeeded {
+    UIWindowScene *scene = [self activeWindowScene];
+    UIInterfaceOrientation current = scene ? scene.interfaceOrientation : UIInterfaceOrientationUnknown;
+    BOOL alreadyPortrait = UIInterfaceOrientationIsPortrait(current) &&
+        (self.view.bounds.size.width <= self.view.bounds.size.height);
+    if (alreadyPortrait) {
+        return;
+    }
+    if (@available(iOS 16.0, *)) {
+        [self.topViewController setNeedsUpdateOfSupportedInterfaceOrientations];
+        [self setNeedsUpdateOfSupportedInterfaceOrientations];
+        [self.revealViewController setNeedsUpdateOfSupportedInterfaceOrientations];
+        if (scene != nil) {
+            UIWindowSceneGeometryPreferencesIOS *prefs =
+                [[UIWindowSceneGeometryPreferencesIOS alloc] initWithInterfaceOrientations:UIInterfaceOrientationMaskPortrait];
+            [scene requestGeometryUpdateWithPreferences:prefs errorHandler:^(NSError * _Nonnull error) {
+                Log(LOG_W, @"Restore portrait orientation failed: %@", error);
+            }];
+        }
+    } else {
+        [UIDevice.currentDevice setValue:@(UIInterfaceOrientationPortrait) forKey:@"orientation"];
+        [UIViewController attemptRotationToDeviceOrientation];
+    }
 }
 
 - (BOOL)hidesNavigationBarForViewController:(UIViewController *)viewController {
@@ -48,6 +99,23 @@
     if (self.navigationBarHidden != hidden) {
         [self setNavigationBarHidden:hidden animated:NO];
     }
+    if ([viewController isKindOfClass:MainFrameViewController.class]) {
+        if (@available(iOS 16.0, *)) {
+            [viewController setNeedsUpdateOfSupportedInterfaceOrientations];
+            [self setNeedsUpdateOfSupportedInterfaceOrientations];
+            [self.revealViewController setNeedsUpdateOfSupportedInterfaceOrientations];
+        }
+        if (_needsPortraitRestoreOnMainFrameReturn) {
+            _needsPortraitRestoreOnMainFrameReturn = NO;
+            [self requestPortraitOrientationIfNeeded];
+        }
+        [viewController.view setNeedsLayout];
+        [viewController.view layoutIfNeeded];
+    }
+}
+
+- (BOOL)shouldAutorotate {
+    return self.topViewController ? [self.topViewController shouldAutorotate] : [super shouldAutorotate];
 }
 
 - (UIInterfaceOrientationMask)supportedInterfaceOrientations {

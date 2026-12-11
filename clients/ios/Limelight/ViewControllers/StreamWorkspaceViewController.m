@@ -152,7 +152,8 @@
 
 - (void)updateLayoutForFoldRegion:(CGRect)foldRegion settingsVisible:(BOOL)settingsVisible {
     _foldRegion = foldRegion;
-    _controlsSurface.hidden = CGRectIsNull(foldRegion) || settingsVisible;
+    BOOL separate = !CGRectIsNull(foldRegion);
+    _controlsSurface.hidden = separate && settingsVisible;
     [self.view setNeedsLayout];
     [self.view layoutIfNeeded];
 }

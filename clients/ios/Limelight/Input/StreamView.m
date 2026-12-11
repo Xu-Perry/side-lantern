@@ -25,29 +25,6 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
 @interface StreamView ()
 - (void)startInteractionTimer;
 @end
-
-@interface StreamControlsSurface : UIView
-@property (nonatomic, weak) OnScreenControls *controls;
-@property (nonatomic, weak) StreamView *stream;
-@end
-
-@implementation StreamControlsSurface
-- (void)layoutSubviews { [super layoutSubviews]; [self.controls layoutControls]; }
-- (void)touchesBegan:(NSSet *)touches withEvent:(UIEvent *)event {
-    [self.stream startInteractionTimer];
-    [self.controls handleTouchDownEvent:touches];
-}
-- (void)touchesMoved:(NSSet *)touches withEvent:(UIEvent *)event {
-    [self.stream startInteractionTimer];
-    [self.controls handleTouchMovedEvent:touches];
-}
-- (void)touchesEnded:(NSSet *)touches withEvent:(UIEvent *)event {
-    [self.controls handleTouchUpEvent:touches];
-}
-- (void)touchesCancelled:(NSSet *)touches withEvent:(UIEvent *)event {
-    [self.controls handleTouchUpEvent:touches];
-}
-@end
 #endif
 
 @implementation StreamView {
@@ -78,6 +55,7 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
     
     NSDictionary<NSString *, NSNumber *> *dictCodes;
 #if !TARGET_OS_TV
+    __weak OnScreenControlsOverlayView *_controlsOverlayView;
     __weak UIView *_separateControlsView;
     ControllerSupport *_controlsSupport;
     KeyboardShortcutBar *_keyboardToolbar;
@@ -230,28 +208,84 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
 
 #if !TARGET_OS_TV
 - (UIView *)makeControlsSurface {
-    StreamControlsSurface *surface = [[StreamControlsSurface alloc] init];
+    OnScreenControlsOverlayView *surface = [[OnScreenControlsOverlayView alloc] initWithFrame:self.bounds];
     surface.controls = onScreenControls;
-    surface.stream = self;
-    surface.multipleTouchEnabled = YES;
-    surface.backgroundColor = [UIColor colorWithWhite:0.06 alpha:1];
-    surface.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-    surface.accessibilityIdentifier = @"stream-controls-area";
-    surface.accessibilityLabel = NSLocalizedStringFromTable(@"stream.controls", @"StreamTarget", nil);
-    UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(16, 12, 240, 52)];
-    title.text = surface.accessibilityLabel;
-    title.textColor = UIColor.secondaryLabelColor;
-    title.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
-    title.adjustsFontForContentSizeCategory = YES;
-    title.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-    [surface addSubview:title];
+    __weak typeof(self) weakSelf = self;
+    surface.interactionBegan = ^{
+        [weakSelf startInteractionTimer];
+    };
+    [surface setSeparateTitle:NSLocalizedStringFromTable(@"stream.controls", @"StreamTarget", nil)];
+    _controlsOverlayView = surface;
+    [onScreenControls setView:surface];
     return surface;
 }
 
+- (void)setSeparateControlsMode:(BOOL)separate {
+    if (_controlsOverlayView.separateMode != separate) {
+        [self cancelTouchInput];
+    }
+    _controlsOverlayView.separateMode = separate;
+    _separateControlsView = separate ? _controlsOverlayView : nil;
+}
+
 - (void)setSeparateControlsView:(UIView *)view {
+    if (view == _controlsOverlayView) {
+        [self setSeparateControlsMode:YES];
+        return;
+    }
+    if (view == nil && _controlsOverlayView != nil) {
+        [self setSeparateControlsMode:NO];
+        return;
+    }
     if (_separateControlsView != view) [self cancelTouchInput];
     _separateControlsView = view;
-    [onScreenControls setView:view ?: self];
+    onScreenControls.separateControlsSurface = (view != nil);
+    [onScreenControls setView:view ?: (_controlsOverlayView ?: self)];
+}
+
+- (BOOL)ownsOnScreenControlTouch:(UITouch *)touch {
+    if (touch == nil) {
+        return NO;
+    }
+    if ([onScreenControls ownsTouch:touch]) {
+        return YES;
+    }
+    UIView *overlay = _controlsOverlayView ?: _separateControlsView;
+    if (overlay != nil && [touch respondsToSelector:@selector(view)]) {
+        UIView *touchView = touch.view;
+        if (touchView != nil && [touchView isDescendantOfView:overlay]) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+- (BOOL)shouldOnScreenControlsClaimTouch:(UITouch *)touch {
+    return [onScreenControls shouldClaimTouch:touch];
+}
+
+- (BOOL)hasActiveOnScreenControlTouches {
+    return [onScreenControls hasActiveTouches];
+}
+
+- (NSSet<UITouch *> *)nonControlTouchesFromSet:(NSSet<UITouch *> *)touches {
+    if (touches.count == 0) {
+        return touches;
+    }
+    NSMutableSet<UITouch *> *filtered = nil;
+    for (UITouch *touch in touches) {
+        if ([self ownsOnScreenControlTouch:touch]) {
+            if (filtered == nil) {
+                filtered = [touches mutableCopy];
+            }
+            [filtered removeObject:touch];
+        }
+    }
+    return filtered ?: touches;
+}
+
+- (NSSet<UITouch *> *)nonControlTouchesFromEvent:(UIEvent *)event {
+    return [self nonControlTouchesFromSet:[event allTouches]];
 }
 
 - (void)cancelControlTouches { [onScreenControls cancelTouches]; }
@@ -317,7 +351,7 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
         [self cancelTouchInput];
         _lastTouchBounds = self.bounds;
     }
-    if (_separateControlsView == nil) [onScreenControls layoutControls];
+    if (_controlsOverlayView == nil && _separateControlsView == nil) [onScreenControls layoutControls];
     if (self.videoLayoutChanged) self.videoLayoutChanged();
 }
 #endif
@@ -498,34 +532,39 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
     }
 #endif
     
-    #if !TARGET_OS_TV
+#if !TARGET_OS_TV
     if ([self ignoreCancelledTouchSequence:touches ending:NO]) return;
-    if (_separateControlsView != nil || ![onScreenControls handleTouchDownEvent:touches]) {
-#else
-    if (![onScreenControls handleTouchDownEvent:touches]) {
-#endif
+    NSSet<UITouch *> *streamTouches = touches;
+    if (_controlsOverlayView == nil && _separateControlsView == nil) {
+        [onScreenControls handleTouchDownEvent:touches];
+    }
+    streamTouches = [self nonControlTouchesFromSet:touches];
+    if (streamTouches.count > 0) {
         // We still inform the touch handler even if we're going trigger the
         // keyboard activation gesture. This is important to ensure the touch
         // handler has a consistent view of touch events to correctly suppress
         // activation of one or two finger gestures when a three finger gesture
         // is triggered.
-#if !TARGET_OS_TV
-        if (_touchMode == TouchModeNative || [[event allTouches] count] < 3) {
-            UITouch *touch = [touches anyObject];
+        NSSet<UITouch *> *nonControlAllTouches = [self nonControlTouchesFromEvent:event];
+        NSUInteger nonControlCount = nonControlAllTouches.count;
+        if (_touchMode == TouchModeNative || nonControlCount < 3) {
+            UITouch *touch = [streamTouches anyObject];
             if (touch != nil) {
                 _lastInteractionPoint = [touch locationInView:self];
                 _hasLastInteractionPoint = YES;
             }
         }
-        [_activeTouchInput unionSet:touches];
-#endif
-        [touchHandler touchesBegan:touches withEvent:event];
-        
-#if !TARGET_OS_TV
-        if (_touchMode != TouchModeNative && [[event allTouches] count] == 3) {
+        [_activeTouchInput unionSet:streamTouches];
+        [touchHandler touchesBegan:streamTouches withEvent:event];
+
+        if (_touchMode != TouchModeNative && nonControlCount == 3) {
             if (self.keyboardVisible) [self hideKeyboard]; else [self showKeyboard];
         }
+    }
 #else
+    if (![onScreenControls handleTouchDownEvent:touches]) {
+        [touchHandler touchesBegan:touches withEvent:event];
+
         if ([[event allTouches] count] == 3) {
             if (isInputingText) {
                 [keyInputField resignFirstResponder]; isInputingText = NO;
@@ -533,8 +572,8 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
                 keyInputField.text = @"0"; [keyInputField becomeFirstResponder]; isInputingText = YES;
             }
         }
-#endif
     }
+#endif
 }
 
 #if !TARGET_OS_TV
@@ -685,14 +724,20 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
     if ([self ignoreCancelledTouchSequence:touches ending:NO]) return;
 #endif
     hasUserInteracted = YES;
-    
-    #if !TARGET_OS_TV
-    if (_separateControlsView != nil || ![onScreenControls handleTouchMovedEvent:touches]) {
+
+#if !TARGET_OS_TV
+    if (_controlsOverlayView == nil && _separateControlsView == nil) {
+        [onScreenControls handleTouchMovedEvent:touches];
+    }
+    NSSet<UITouch *> *streamTouches = [self nonControlTouchesFromSet:touches];
+    if (streamTouches.count > 0) {
+        [touchHandler touchesMoved:streamTouches withEvent:event];
+    }
 #else
     if (![onScreenControls handleTouchMovedEvent:touches]) {
-#endif
         [touchHandler touchesMoved:touches withEvent:event];
     }
+#endif
 }
 
 - (void)pressesBegan:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
@@ -761,21 +806,34 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
     }
 #endif
     
-    #if !TARGET_OS_TV
-    if (_separateControlsView != nil || ![onScreenControls handleTouchUpEvent:touches]) {
+#if !TARGET_OS_TV
+    NSSet<UITouch *> *streamTouches = [self nonControlTouchesFromSet:touches];
+    if (_controlsOverlayView == nil && _separateControlsView == nil) {
+        [onScreenControls handleTouchUpEvent:touches];
+    }
+    if (streamTouches.count > 0) {
+        [touchHandler touchesEnded:streamTouches withEvent:event];
+    }
 #else
     if (![onScreenControls handleTouchUpEvent:touches]) {
-#endif
         [touchHandler touchesEnded:touches withEvent:event];
     }
+#endif
 }
 
 - (void)touchesCancelled:(NSSet *)touches withEvent:(UIEvent *)event {
 #if !TARGET_OS_TV
+    NSSet<UITouch *> *streamTouches = [self nonControlTouchesFromSet:touches];
+    [onScreenControls handleTouchCancelledEvent:touches];
     [_activeTouchInput minusSet:touches];
     if ([self ignoreCancelledTouchSequence:touches ending:YES]) return;
-#endif
+    if (streamTouches.count > 0) {
+        [touchHandler touchesCancelled:streamTouches withEvent:event];
+    }
+#else
+    [onScreenControls handleTouchCancelledEvent:touches];
     [touchHandler touchesCancelled:touches withEvent:event];
+#endif
     [self handleMouseButtonEvent:BUTTON_ACTION_RELEASE
                       forTouches:touches
                        withEvent:event];

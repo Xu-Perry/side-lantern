@@ -192,6 +192,15 @@ static float L3_Y;
     [self layoutControls];
 }
 
+- (void)setSeparateControlsSurface:(BOOL)separateControlsSurface {
+    if (_separateControlsSurface == separateControlsSurface) {
+        return;
+    }
+    _separateControlsSurface = separateControlsSurface;
+    _lastBounds = CGRectNull;
+    [self layoutControls];
+}
+
 - (void)layoutControls {
     CGRect bounds = _view.bounds;
     UIEdgeInsets insets = _view.safeAreaInsets;
@@ -200,13 +209,13 @@ static float L3_Y;
     _lastBounds = bounds;
     _lastInsets = insets;
     _controlArea = UIEdgeInsetsInsetRect(bounds, insets);
-    if (![_view isKindOfClass:StreamView.class]) {
+    if (_separateControlsSurface) {
         // Keep the settings entry clear of the shoulder buttons in the
         // separate controls region.
         _controlArea.origin.y += 64;
         _controlArea.size.height = MAX(0, _controlArea.size.height - 64);
     }
-    if (_iPad && [_view isKindOfClass:StreamView.class]) {
+    if (_iPad && !_separateControlsSurface) {
         _controlArea.origin.y += _controlArea.size.height / 2;
         _controlArea.size.height /= 2;
     }
@@ -607,75 +616,224 @@ static float L3_Y;
     [_r3Button removeFromSuperlayer];
 }
 
+- (BOOL)hitTestLayer:(CALayer *)layer atPoint:(CGPoint)point padding:(CGFloat)padding {
+    if (layer.superlayer == nil || CGRectIsEmpty(layer.frame)) {
+        return NO;
+    }
+    CGRect hitFrame = CGRectInset(layer.frame, -padding, -padding);
+    return CGRectContainsPoint(hitFrame, point);
+}
+
+- (BOOL)hitTestLeftStickAtPoint:(CGPoint)point {
+    if (_leftStickBackground.superlayer == nil && _leftStick.superlayer == nil) {
+        return NO;
+    }
+    CGRect leftFrame = CGRectIsEmpty(_leftStickBackground.frame) ? _leftStick.frame : _leftStickBackground.frame;
+    if (CGRectIsEmpty(leftFrame)) {
+        return NO;
+    }
+    CGRect expanded = CGRectInset(leftFrame, -DEAD_ZONE_PADDING, -DEAD_ZONE_PADDING);
+    if (!CGRectContainsPoint(expanded, point)) {
+        return NO;
+    }
+    if (_rightStickBackground.superlayer != nil && !CGRectIsEmpty(_rightStickBackground.frame)) {
+        CGRect rightExpanded = CGRectInset(_rightStickBackground.frame, -DEAD_ZONE_PADDING, -DEAD_ZONE_PADDING);
+        if (CGRectContainsPoint(rightExpanded, point)) {
+            CGFloat leftDist = hypot(point.x - LS_CENTER_X, point.y - LS_CENTER_Y);
+            CGFloat rightDist = hypot(point.x - RS_CENTER_X, point.y - RS_CENTER_Y);
+            return leftDist <= rightDist;
+        }
+    }
+    return YES;
+}
+
+- (BOOL)hitTestRightStickAtPoint:(CGPoint)point {
+    if (_rightStickBackground.superlayer == nil && _rightStick.superlayer == nil) {
+        return NO;
+    }
+    CGRect rightFrame = CGRectIsEmpty(_rightStickBackground.frame) ? _rightStick.frame : _rightStickBackground.frame;
+    if (CGRectIsEmpty(rightFrame)) {
+        return NO;
+    }
+    CGRect expanded = CGRectInset(rightFrame, -DEAD_ZONE_PADDING, -DEAD_ZONE_PADDING);
+    if (!CGRectContainsPoint(expanded, point)) {
+        return NO;
+    }
+    if (_leftStickBackground.superlayer != nil && !CGRectIsEmpty(_leftStickBackground.frame)) {
+        CGRect leftExpanded = CGRectInset(_leftStickBackground.frame, -DEAD_ZONE_PADDING, -DEAD_ZONE_PADDING);
+        if (CGRectContainsPoint(leftExpanded, point)) {
+            CGFloat leftDist = hypot(point.x - LS_CENTER_X, point.y - LS_CENTER_Y);
+            CGFloat rightDist = hypot(point.x - RS_CENTER_X, point.y - RS_CENTER_Y);
+            return rightDist < leftDist;
+        }
+    }
+    return YES;
+}
+
+- (BOOL)updateLeftStickForPoint:(CGPoint)touchLocation {
+    float halfOuter = STICK_OUTER_SIZE / 2.0f;
+    if (halfOuter <= 0.0f) {
+        return NO;
+    }
+    float lsMaxX = LS_CENTER_X + halfOuter;
+    float lsMaxY = LS_CENTER_Y + halfOuter;
+    float lsMinX = LS_CENTER_X - halfOuter;
+    float lsMinY = LS_CENTER_Y - halfOuter;
+    float xLoc = MIN(MAX(touchLocation.x, lsMinX), lsMaxX);
+    float yLoc = MIN(MAX(touchLocation.y, lsMinY), lsMaxY);
+
+    _leftStick.frame = CGRectMake(xLoc - STICK_INNER_SIZE / 2.0f, yLoc - STICK_INNER_SIZE / 2.0f, STICK_INNER_SIZE, STICK_INNER_SIZE);
+
+    float xStickVal = (xLoc - LS_CENTER_X) / halfOuter;
+    float yStickVal = (yLoc - LS_CENTER_Y) / halfOuter;
+
+    if (fabsf(xStickVal) < STICK_DEAD_ZONE) xStickVal = 0;
+    if (fabsf(yStickVal) < STICK_DEAD_ZONE) yStickVal = 0;
+
+    [_controllerSupport updateLeftStick:_controller x:0x7FFE * xStickVal y:0x7FFE * -yStickVal];
+    return YES;
+}
+
+- (BOOL)updateRightStickForPoint:(CGPoint)touchLocation {
+    float halfOuter = STICK_OUTER_SIZE / 2.0f;
+    if (halfOuter <= 0.0f) {
+        return NO;
+    }
+    float rsMaxX = RS_CENTER_X + halfOuter;
+    float rsMaxY = RS_CENTER_Y + halfOuter;
+    float rsMinX = RS_CENTER_X - halfOuter;
+    float rsMinY = RS_CENTER_Y - halfOuter;
+    float xLoc = MIN(MAX(touchLocation.x, rsMinX), rsMaxX);
+    float yLoc = MIN(MAX(touchLocation.y, rsMinY), rsMaxY);
+
+    _rightStick.frame = CGRectMake(xLoc - STICK_INNER_SIZE / 2.0f, yLoc - STICK_INNER_SIZE / 2.0f, STICK_INNER_SIZE, STICK_INNER_SIZE);
+
+    float xStickVal = (xLoc - RS_CENTER_X) / halfOuter;
+    float yStickVal = (yLoc - RS_CENTER_Y) / halfOuter;
+
+    if (fabsf(xStickVal) < STICK_DEAD_ZONE) xStickVal = 0;
+    if (fabsf(yStickVal) < STICK_DEAD_ZONE) yStickVal = 0;
+
+    [_controllerSupport updateRightStick:_controller x:0x7FFE * xStickVal y:0x7FFE * -yStickVal];
+    return YES;
+}
+
+- (BOOL)ownsTouch:(UITouch *)touch {
+    if (touch == nil) {
+        return NO;
+    }
+    return touch == _aTouch ||
+        touch == _bTouch ||
+        touch == _xTouch ||
+        touch == _yTouch ||
+        touch == _dpadTouch ||
+        touch == _lsTouch ||
+        touch == _rsTouch ||
+        touch == _startTouch ||
+        touch == _selectTouch ||
+        touch == _r1Touch ||
+        touch == _r2Touch ||
+        touch == _r3Touch ||
+        touch == _l1Touch ||
+        touch == _l2Touch ||
+        touch == _l3Touch ||
+        [_deadTouches containsObject:touch];
+}
+
+- (BOOL)hasActiveTouches {
+    return _aTouch != nil ||
+        _bTouch != nil ||
+        _xTouch != nil ||
+        _yTouch != nil ||
+        _dpadTouch != nil ||
+        _lsTouch != nil ||
+        _rsTouch != nil ||
+        _startTouch != nil ||
+        _selectTouch != nil ||
+        _r1Touch != nil ||
+        _r2Touch != nil ||
+        _r3Touch != nil ||
+        _l1Touch != nil ||
+        _l2Touch != nil ||
+        _l3Touch != nil ||
+        _deadTouches.count > 0;
+}
+
+- (BOOL)shouldClaimPoint:(CGPoint)point {
+    if (!_visible || _level == OnScreenControlsLevelOff || _view == nil) {
+        return NO;
+    }
+    CALayer *buttonLayers[] = {
+        _aButton, _bButton, _xButton, _yButton,
+        _upButton, _downButton, _leftButton, _rightButton,
+        _startButton, _selectButton,
+        _l1Button, _r1Button, _l2Button, _r2Button,
+        _l3Button, _r3Button
+    };
+    for (NSUInteger i = 0; i < sizeof(buttonLayers) / sizeof(*buttonLayers); i++) {
+        if ([self hitTestLayer:buttonLayers[i] atPoint:point padding:DEAD_ZONE_PADDING]) {
+            return YES;
+        }
+    }
+    if ([self hitTestLeftStickAtPoint:point] || [self hitTestRightStickAtPoint:point]) {
+        return YES;
+    }
+    return [self isPointInDeadZone:point];
+}
+
+- (BOOL)shouldClaimTouch:(UITouch *)touch {
+    if (touch == nil || _view == nil) {
+        return NO;
+    }
+    if ([self ownsTouch:touch]) {
+        return YES;
+    }
+    if (!_visible || _level == OnScreenControlsLevelOff) {
+        return NO;
+    }
+    CGPoint location = [touch locationInView:_view];
+    return [self shouldClaimPoint:location];
+}
+
 - (BOOL) handleTouchMovedEvent:touches {
     BOOL updated = false;
     BOOL buttonTouch = false;
-    float rsMaxX = RS_CENTER_X + STICK_OUTER_SIZE / 2;
-    float rsMaxY = RS_CENTER_Y + STICK_OUTER_SIZE / 2;
-    float rsMinX = RS_CENTER_X - STICK_OUTER_SIZE / 2;
-    float rsMinY = RS_CENTER_Y - STICK_OUTER_SIZE / 2;
-    float lsMaxX = LS_CENTER_X + STICK_OUTER_SIZE / 2;
-    float lsMaxY = LS_CENTER_Y + STICK_OUTER_SIZE / 2;
-    float lsMinX = LS_CENTER_X - STICK_OUTER_SIZE / 2;
-    float lsMinY = LS_CENTER_Y - STICK_OUTER_SIZE / 2;
-    
+
     for (UITouch* touch in touches) {
         CGPoint touchLocation = [touch locationInView:_view];
-        float xLoc = touchLocation.x;
-        float yLoc = touchLocation.y;
         if (touch == _lsTouch) {
-            if (xLoc > lsMaxX) xLoc = lsMaxX;
-            if (xLoc < lsMinX) xLoc = lsMinX;
-            if (yLoc > lsMaxY) yLoc = lsMaxY;
-            if (yLoc < lsMinY) yLoc = lsMinY;
-            
-            _leftStick.frame = CGRectMake(xLoc - STICK_INNER_SIZE / 2, yLoc - STICK_INNER_SIZE / 2, STICK_INNER_SIZE, STICK_INNER_SIZE);
-            
-            float xStickVal = (xLoc - LS_CENTER_X) / (lsMaxX - LS_CENTER_X);
-            float yStickVal = (yLoc - LS_CENTER_Y) / (lsMaxY - LS_CENTER_Y);
-            
-            if (fabsf(xStickVal) < STICK_DEAD_ZONE) xStickVal = 0;
-            if (fabsf(yStickVal) < STICK_DEAD_ZONE) yStickVal = 0;
-            
-            [_controllerSupport updateLeftStick:_controller x:0x7FFE * xStickVal y:0x7FFE * -yStickVal];
-            
-            updated = true;
+            if ([self updateLeftStickForPoint:touchLocation]) {
+                updated = true;
+            } else {
+                buttonTouch = true;
+            }
         } else if (touch == _rsTouch) {
-            if (xLoc > rsMaxX) xLoc = rsMaxX;
-            if (xLoc < rsMinX) xLoc = rsMinX;
-            if (yLoc > rsMaxY) yLoc = rsMaxY;
-            if (yLoc < rsMinY) yLoc = rsMinY;
-            
-            _rightStick.frame = CGRectMake(xLoc - STICK_INNER_SIZE / 2, yLoc - STICK_INNER_SIZE / 2, STICK_INNER_SIZE, STICK_INNER_SIZE);
-            
-            float xStickVal = (xLoc - RS_CENTER_X) / (rsMaxX - RS_CENTER_X);
-            float yStickVal = (yLoc - RS_CENTER_Y) / (rsMaxY - RS_CENTER_Y);
-            
-            if (fabsf(xStickVal) < STICK_DEAD_ZONE) xStickVal = 0;
-            if (fabsf(yStickVal) < STICK_DEAD_ZONE) yStickVal = 0;
-            
-            [_controllerSupport updateRightStick:_controller x:0x7FFE * xStickVal y:0x7FFE * -yStickVal];
-            
-            updated = true;
+            if ([self updateRightStickForPoint:touchLocation]) {
+                updated = true;
+            } else {
+                buttonTouch = true;
+            }
         } else if (touch == _dpadTouch) {
             [_controllerSupport clearButtonFlag:_controller
                                           flags:UP_FLAG | DOWN_FLAG | LEFT_FLAG | RIGHT_FLAG];
-            
+
             // Allow the user to slide their finger to another d-pad button
-            if ([_upButton.presentationLayer hitTest:touchLocation]) {
+            if ([self hitTestLayer:_upButton atPoint:touchLocation padding:0]) {
                 [_controllerSupport setButtonFlag:_controller flags:UP_FLAG];
                 updated = true;
-            } else if ([_downButton.presentationLayer hitTest:touchLocation]) {
+            } else if ([self hitTestLayer:_downButton atPoint:touchLocation padding:0]) {
                 [_controllerSupport setButtonFlag:_controller flags:DOWN_FLAG];
                 updated = true;
-            } else if ([_leftButton.presentationLayer hitTest:touchLocation]) {
+            } else if ([self hitTestLayer:_leftButton atPoint:touchLocation padding:0]) {
                 [_controllerSupport setButtonFlag:_controller flags:LEFT_FLAG];
                 updated = true;
-            } else if ([_rightButton.presentationLayer hitTest:touchLocation]) {
+            } else if ([self hitTestLayer:_rightButton atPoint:touchLocation padding:0]) {
                 [_controllerSupport setButtonFlag:_controller flags:RIGHT_FLAG];
                 updated = true;
+            } else {
+                updated = true;
             }
-            
+
             buttonTouch = true;
         } else if (touch == _aTouch) {
             buttonTouch = true;
@@ -703,7 +861,7 @@ static float L3_Y;
             buttonTouch = true;
         }
         if ([_deadTouches containsObject:touch]) {
-            updated = true;
+            buttonTouch = true;
         }
     }
     if (updated) {
@@ -714,122 +872,233 @@ static float L3_Y;
 
 - (BOOL)handleTouchDownEvent:touches {
     BOOL updated = false;
-    BOOL stickTouch = false;
+    BOOL anyHandled = false;
     for (UITouch* touch in touches) {
+        BOOL touchHandled = false;
         CGPoint touchLocation = [touch locationInView:_view];
-        
-        if (_aButton.superlayer != nil && [_aButton.presentationLayer hitTest:touchLocation]) {
-            [_controllerSupport setButtonFlag:_controller flags:A_FLAG];
-            _aTouch = touch;
-            updated = true;
-        } else if (_bButton.superlayer != nil && [_bButton.presentationLayer hitTest:touchLocation]) {
-            [_controllerSupport setButtonFlag:_controller flags:B_FLAG];
-            _bTouch = touch;
-            updated = true;
-        } else if (_xButton.superlayer != nil && [_xButton.presentationLayer hitTest:touchLocation]) {
-            [_controllerSupport setButtonFlag:_controller flags:X_FLAG];
-            _xTouch = touch;
-            updated = true;
-        } else if (_yButton.superlayer != nil && [_yButton.presentationLayer hitTest:touchLocation]) {
-            [_controllerSupport setButtonFlag:_controller flags:Y_FLAG];
-            _yTouch = touch;
-            updated = true;
-        } else if (_upButton.superlayer != nil && [_upButton.presentationLayer hitTest:touchLocation]) {
-            [_controllerSupport setButtonFlag:_controller flags:UP_FLAG];
-            _dpadTouch = touch;
-            updated = true;
-        } else if (_downButton.superlayer != nil && [_downButton.presentationLayer hitTest:touchLocation]) {
-            [_controllerSupport setButtonFlag:_controller flags:DOWN_FLAG];
-            _dpadTouch = touch;
-            updated = true;
-        } else if (_leftButton.superlayer != nil && [_leftButton.presentationLayer hitTest:touchLocation]) {
-            [_controllerSupport setButtonFlag:_controller flags:LEFT_FLAG];
-            _dpadTouch = touch;
-            updated = true;
-        } else if (_rightButton.superlayer != nil && [_rightButton.presentationLayer hitTest:touchLocation]) {
-            [_controllerSupport setButtonFlag:_controller flags:RIGHT_FLAG];
-            _dpadTouch = touch;
-            updated = true;
-        } else if (_startButton.superlayer != nil && [_startButton.presentationLayer hitTest:touchLocation]) {
-            [_controllerSupport setButtonFlag:_controller flags:PLAY_FLAG];
-            _startTouch = touch;
-            updated = true;
-        } else if (_selectButton.superlayer != nil && [_selectButton.presentationLayer hitTest:touchLocation]) {
-            [_controllerSupport setButtonFlag:_controller flags:BACK_FLAG];
-            _selectTouch = touch;
-            updated = true;
-        } else if (_l1Button.superlayer != nil && [_l1Button.presentationLayer hitTest:touchLocation]) {
-            [_controllerSupport setButtonFlag:_controller flags:LB_FLAG];
-            _l1Touch = touch;
-            updated = true;
-        } else if (_r1Button.superlayer != nil && [_r1Button.presentationLayer hitTest:touchLocation]) {
-            [_controllerSupport setButtonFlag:_controller flags:RB_FLAG];
-            _r1Touch = touch;
-            updated = true;
-        } else if (_l2Button.superlayer != nil && [_l2Button.presentationLayer hitTest:touchLocation]) {
-            [_controllerSupport updateLeftTrigger:_controller left:0xFF];
-            _l2Touch = touch;
-            updated = true;
-        } else if (_r2Button.superlayer != nil && [_r2Button.presentationLayer hitTest:touchLocation]) {
-            [_controllerSupport updateRightTrigger:_controller right:0xFF];
-            _r2Touch = touch;
-            updated = true;
-        } else if (_l3Button.superlayer != nil && [_l3Button.presentationLayer hitTest:touchLocation]) {
-            if (l3Set) {
-                [_controllerSupport clearButtonFlag:_controller flags:LS_CLK_FLAG];
-                _l3Button.borderWidth = 0.0f;
+
+        if ([self hitTestLayer:_aButton atPoint:touchLocation padding:0]) {
+            if (_aTouch == nil) {
+                [_controllerSupport setButtonFlag:_controller flags:A_FLAG];
+                _aTouch = touch;
+                updated = true;
             } else {
-                [_controllerSupport setButtonFlag:_controller flags:LS_CLK_FLAG];
-                _l3Button.borderWidth = 2.0f;
+                [_deadTouches addObject:touch];
             }
-            l3Set = !l3Set;
-            _l3Touch = touch;
-            updated = true;
-        } else if (_r3Button.superlayer != nil && [_r3Button.presentationLayer hitTest:touchLocation]) {
-            if (r3Set) {
-                [_controllerSupport clearButtonFlag:_controller flags:RS_CLK_FLAG];
-                _r3Button.borderWidth = 0.0f;
+            touchHandled = true;
+        } else if ([self hitTestLayer:_bButton atPoint:touchLocation padding:0]) {
+            if (_bTouch == nil) {
+                [_controllerSupport setButtonFlag:_controller flags:B_FLAG];
+                _bTouch = touch;
+                updated = true;
             } else {
-                [_controllerSupport setButtonFlag:_controller flags:RS_CLK_FLAG];
-                _r3Button.borderWidth = 2.0f;
+                [_deadTouches addObject:touch];
             }
-            r3Set = !r3Set;
-            _r3Touch = touch;
-            updated = true;
-        } else if (_leftStick.superlayer != nil && [_leftStick.presentationLayer hitTest:touchLocation]) {
-            if (l3TouchStart != nil) {
-                // Find elapsed time and convert to milliseconds
-                // Use (-) modifier to conversion since receiver is earlier than now
-                double l3TouchTime = [l3TouchStart timeIntervalSinceNow] * -1000.0;
-                if (l3TouchTime < STICK_CLICK_RATE) {
+            touchHandled = true;
+        } else if ([self hitTestLayer:_xButton atPoint:touchLocation padding:0]) {
+            if (_xTouch == nil) {
+                [_controllerSupport setButtonFlag:_controller flags:X_FLAG];
+                _xTouch = touch;
+                updated = true;
+            } else {
+                [_deadTouches addObject:touch];
+            }
+            touchHandled = true;
+        } else if ([self hitTestLayer:_yButton atPoint:touchLocation padding:0]) {
+            if (_yTouch == nil) {
+                [_controllerSupport setButtonFlag:_controller flags:Y_FLAG];
+                _yTouch = touch;
+                updated = true;
+            } else {
+                [_deadTouches addObject:touch];
+            }
+            touchHandled = true;
+        } else if ([self hitTestLayer:_upButton atPoint:touchLocation padding:0]) {
+            if (_dpadTouch == nil) {
+                [_controllerSupport setButtonFlag:_controller flags:UP_FLAG];
+                _dpadTouch = touch;
+                updated = true;
+            } else {
+                [_deadTouches addObject:touch];
+            }
+            touchHandled = true;
+        } else if ([self hitTestLayer:_downButton atPoint:touchLocation padding:0]) {
+            if (_dpadTouch == nil) {
+                [_controllerSupport setButtonFlag:_controller flags:DOWN_FLAG];
+                _dpadTouch = touch;
+                updated = true;
+            } else {
+                [_deadTouches addObject:touch];
+            }
+            touchHandled = true;
+        } else if ([self hitTestLayer:_leftButton atPoint:touchLocation padding:0]) {
+            if (_dpadTouch == nil) {
+                [_controllerSupport setButtonFlag:_controller flags:LEFT_FLAG];
+                _dpadTouch = touch;
+                updated = true;
+            } else {
+                [_deadTouches addObject:touch];
+            }
+            touchHandled = true;
+        } else if ([self hitTestLayer:_rightButton atPoint:touchLocation padding:0]) {
+            if (_dpadTouch == nil) {
+                [_controllerSupport setButtonFlag:_controller flags:RIGHT_FLAG];
+                _dpadTouch = touch;
+                updated = true;
+            } else {
+                [_deadTouches addObject:touch];
+            }
+            touchHandled = true;
+        } else if ([self hitTestLayer:_startButton atPoint:touchLocation padding:0]) {
+            if (_startTouch == nil) {
+                [_controllerSupport setButtonFlag:_controller flags:PLAY_FLAG];
+                _startTouch = touch;
+                updated = true;
+            } else {
+                [_deadTouches addObject:touch];
+            }
+            touchHandled = true;
+        } else if ([self hitTestLayer:_selectButton atPoint:touchLocation padding:0]) {
+            if (_selectTouch == nil) {
+                [_controllerSupport setButtonFlag:_controller flags:BACK_FLAG];
+                _selectTouch = touch;
+                updated = true;
+            } else {
+                [_deadTouches addObject:touch];
+            }
+            touchHandled = true;
+        } else if ([self hitTestLayer:_l1Button atPoint:touchLocation padding:0]) {
+            if (_l1Touch == nil) {
+                [_controllerSupport setButtonFlag:_controller flags:LB_FLAG];
+                _l1Touch = touch;
+                updated = true;
+            } else {
+                [_deadTouches addObject:touch];
+            }
+            touchHandled = true;
+        } else if ([self hitTestLayer:_r1Button atPoint:touchLocation padding:0]) {
+            if (_r1Touch == nil) {
+                [_controllerSupport setButtonFlag:_controller flags:RB_FLAG];
+                _r1Touch = touch;
+                updated = true;
+            } else {
+                [_deadTouches addObject:touch];
+            }
+            touchHandled = true;
+        } else if ([self hitTestLayer:_l2Button atPoint:touchLocation padding:0]) {
+            if (_l2Touch == nil) {
+                [_controllerSupport updateLeftTrigger:_controller left:0xFF];
+                _l2Touch = touch;
+                updated = true;
+            } else {
+                [_deadTouches addObject:touch];
+            }
+            touchHandled = true;
+        } else if ([self hitTestLayer:_r2Button atPoint:touchLocation padding:0]) {
+            if (_r2Touch == nil) {
+                [_controllerSupport updateRightTrigger:_controller right:0xFF];
+                _r2Touch = touch;
+                updated = true;
+            } else {
+                [_deadTouches addObject:touch];
+            }
+            touchHandled = true;
+        } else if ([self hitTestLayer:_l3Button atPoint:touchLocation padding:0]) {
+            if (_l3Touch == nil) {
+                if (l3Set) {
+                    [_controllerSupport clearButtonFlag:_controller flags:LS_CLK_FLAG];
+                    _l3Button.borderWidth = 0.0f;
+                } else {
                     [_controllerSupport setButtonFlag:_controller flags:LS_CLK_FLAG];
-                    updated = true;
+                    _l3Button.borderWidth = 2.0f;
                 }
+                l3Set = !l3Set;
+                _l3Touch = touch;
+                updated = true;
+            } else {
+                [_deadTouches addObject:touch];
             }
-            _lsTouch = touch;
-            stickTouch = true;
-        } else if (_rightStick.superlayer != nil && [_rightStick.presentationLayer hitTest:touchLocation]) {
-            if (r3TouchStart != nil) {
-                // Find elapsed time and convert to milliseconds
-                // Use (-) modifier to conversion since receiver is earlier than now
-                double r3TouchTime = [r3TouchStart timeIntervalSinceNow] * -1000.0;
-                if (r3TouchTime < STICK_CLICK_RATE) {
+            touchHandled = true;
+        } else if ([self hitTestLayer:_r3Button atPoint:touchLocation padding:0]) {
+            if (_r3Touch == nil) {
+                if (r3Set) {
+                    [_controllerSupport clearButtonFlag:_controller flags:RS_CLK_FLAG];
+                    _r3Button.borderWidth = 0.0f;
+                } else {
                     [_controllerSupport setButtonFlag:_controller flags:RS_CLK_FLAG];
+                    _r3Button.borderWidth = 2.0f;
+                }
+                r3Set = !r3Set;
+                _r3Touch = touch;
+                updated = true;
+            } else {
+                [_deadTouches addObject:touch];
+            }
+            touchHandled = true;
+        } else if ([self hitTestLeftStickAtPoint:touchLocation]) {
+            if (_lsTouch == nil) {
+                if (l3TouchStart != nil) {
+                    // Find elapsed time and convert to milliseconds
+                    // Use (-) modifier to conversion since receiver is earlier than now
+                    double l3TouchTime = [l3TouchStart timeIntervalSinceNow] * -1000.0;
+                    if (l3TouchTime < STICK_CLICK_RATE) {
+                        [_controllerSupport setButtonFlag:_controller flags:LS_CLK_FLAG];
+                        updated = true;
+                    }
+                }
+                _lsTouch = touch;
+                if ([self updateLeftStickForPoint:touchLocation]) {
                     updated = true;
                 }
+            } else {
+                [_deadTouches addObject:touch];
             }
-            _rsTouch = touch;
-            stickTouch = true;
+            touchHandled = true;
+        } else if ([self hitTestRightStickAtPoint:touchLocation]) {
+            if (_rsTouch == nil) {
+                if (r3TouchStart != nil) {
+                    // Find elapsed time and convert to milliseconds
+                    // Use (-) modifier to conversion since receiver is earlier than now
+                    double r3TouchTime = [r3TouchStart timeIntervalSinceNow] * -1000.0;
+                    if (r3TouchTime < STICK_CLICK_RATE) {
+                        [_controllerSupport setButtonFlag:_controller flags:RS_CLK_FLAG];
+                        updated = true;
+                    }
+                }
+                _rsTouch = touch;
+                if ([self updateRightStickForPoint:touchLocation]) {
+                    updated = true;
+                }
+            } else {
+                [_deadTouches addObject:touch];
+            }
+            touchHandled = true;
         }
-        if (!updated && !stickTouch && [self isInDeadZone:touch]) {
+        if (!touchHandled && ([self isPointInDeadZone:touchLocation] || [self shouldClaimPoint:touchLocation])) {
             [_deadTouches addObject:touch];
-            updated = true;
+            touchHandled = true;
+        }
+        if (touchHandled) {
+            anyHandled = true;
         }
     }
     if (updated) {
         [_controllerSupport updateFinished:_controller];
     }
-    return updated || stickTouch;
+    return updated || anyHandled;
+}
+
+- (BOOL)handleTouchCancelledEvent:(NSSet *)touches {
+    BOOL hadLeftStick = (_lsTouch != nil && [touches containsObject:_lsTouch]);
+    BOOL hadRightStick = (_rsTouch != nil && [touches containsObject:_rsTouch]);
+    BOOL handled = [self handleTouchUpEvent:touches];
+    if (hadLeftStick) {
+        l3TouchStart = nil;
+    }
+    if (hadRightStick) {
+        r3TouchStart = nil;
+    }
+    return handled;
 }
 
 - (BOOL)handleTouchUpEvent:touches {
@@ -906,135 +1175,270 @@ static float L3_Y;
         }
         if ([_deadTouches containsObject:touch]) {
             [_deadTouches removeObject:touch];
-            updated = true;
+            touched = true;
         }
     }
     if (updated) {
         [_controllerSupport updateFinished:_controller];
     }
-    
+
     return updated || touched;
 }
 
-- (BOOL) isInDeadZone:(UITouch*) touch {
+- (BOOL)isPointInDeadZone:(CGPoint)point {
+    if (!_visible || _level == OnScreenControlsLevelOff || _view == nil) {
+        return NO;
+    }
     // Dynamically evaluate deadzones based on the controls
     // on screen at the time
-    if (_leftButton.superlayer != nil && [self isDpadDeadZone:touch]) {
-        return true;
+    if (_leftButton.superlayer != nil && [self isDpadDeadZoneAtPoint:point]) {
+        return YES;
     }
-    else if (_aButton.superlayer != nil && [self isAbxyDeadZone:touch]) {
-        return true;
+    else if (_aButton.superlayer != nil && [self isAbxyDeadZoneAtPoint:point]) {
+        return YES;
     }
-    else if (_l2Button.superlayer != nil && [self isTriggerDeadZone:touch]) {
-        return true;
+    else if (_l2Button.superlayer != nil && [self isTriggerDeadZoneAtPoint:point]) {
+        return YES;
     }
-    else if (_l1Button.superlayer != nil && [self isBumperDeadZone:touch]) {
-        return true;
+    else if (_l1Button.superlayer != nil && [self isBumperDeadZoneAtPoint:point]) {
+        return YES;
     }
-    else if (_startButton.superlayer != nil && [self isStartSelectDeadZone:touch]) {
-        return true;
+    else if (_startButton.superlayer != nil && [self isStartSelectDeadZoneAtPoint:point]) {
+        return YES;
     }
-    else if (_l3Button.superlayer != nil && [self isL3R3DeadZone:touch]) {
-        return true;
+    else if (_l3Button.superlayer != nil && [self isL3R3DeadZoneAtPoint:point]) {
+        return YES;
     }
-    else if (_leftStickBackground.superlayer != nil && [self isStickDeadZone:touch]) {
-        return true;
+    else if (_leftStickBackground.superlayer != nil && [self isStickDeadZoneAtPoint:point]) {
+        return YES;
     }
-    
-    return false;
+
+    return NO;
+}
+
+- (BOOL) isInDeadZone:(UITouch*) touch {
+    return [self isPointInDeadZone:[touch locationInView:_view]];
+}
+
+- (BOOL) isDpadDeadZoneAtPoint:(CGPoint)point {
+    return [self isDeadZoneAtPoint:point
+                            startX:_view.bounds.origin.x
+                            startY:_upButton.frame.origin.y
+                              endX:_rightButton.frame.origin.x + _rightButton.frame.size.width
+                              endY:_view.bounds.origin.y + _view.bounds.size.height];
 }
 
 - (BOOL) isDpadDeadZone:(UITouch*) touch {
-    return [self isDeadZone:touch
-                     startX:_view.bounds.origin.x
-                     startY:_upButton.frame.origin.y
-                       endX:_rightButton.frame.origin.x + _rightButton.frame.size.width
-                       endY:_view.bounds.origin.y + _view.frame.size.height];
+    return [self isDpadDeadZoneAtPoint:[touch locationInView:_view]];
+}
+
+- (BOOL) isAbxyDeadZoneAtPoint:(CGPoint)point {
+    CGFloat minX = MIN(MIN(_aButton.frame.origin.x, _bButton.frame.origin.x),
+                       MIN(_xButton.frame.origin.x, _yButton.frame.origin.x));
+    CGFloat minY = MIN(MIN(_aButton.frame.origin.y, _bButton.frame.origin.y),
+                       MIN(_xButton.frame.origin.y, _yButton.frame.origin.y));
+    return [self isDeadZoneAtPoint:point
+                            startX:minX
+                            startY:minY
+                              endX:_view.bounds.origin.x + _view.bounds.size.width
+                              endY:_view.bounds.origin.y + _view.bounds.size.height];
 }
 
 - (BOOL) isAbxyDeadZone:(UITouch*) touch {
-    return [self isDeadZone:touch
-                     startX:_xButton.frame.origin.x
-                     startY:_yButton.frame.origin.y
-                       endX:_view.bounds.origin.x + _view.frame.size.width
-                       endY:_view.bounds.origin.y + _view.frame.size.height];
+    return [self isAbxyDeadZoneAtPoint:[touch locationInView:_view]];
+}
+
+- (BOOL) isBumperDeadZoneAtPoint:(CGPoint)point {
+    return [self isDeadZoneAtPoint:point
+                            startX:_view.bounds.origin.x
+                            startY:_l2Button.frame.origin.y + _l2Button.frame.size.height
+                              endX:_l1Button.frame.origin.x + _l1Button.frame.size.width
+                              endY:_upButton.frame.origin.y]
+    || [self isDeadZoneAtPoint:point
+                        startX:_r2Button.frame.origin.x
+                        startY:_r2Button.frame.origin.y + _r2Button.frame.size.height
+                          endX:_view.bounds.origin.x + _view.bounds.size.width
+                          endY:MIN(_xButton.frame.origin.y, _yButton.frame.origin.y)];
 }
 
 - (BOOL) isBumperDeadZone:(UITouch*) touch {
-    return [self isDeadZone:touch
-                     startX:_view.bounds.origin.x
-                     startY:_l2Button.frame.origin.y + _l2Button.frame.size.height
-                       endX:_l1Button.frame.origin.x + _l1Button.frame.size.width
-                       endY:_upButton.frame.origin.y]
-    || [self isDeadZone:touch
-                 startX:_r2Button.frame.origin.x
-                 startY:_r2Button.frame.origin.y + _r2Button.frame.size.height
-                   endX:_view.bounds.origin.x + _view.frame.size.width
-                   endY:_yButton.frame.origin.y];
+    return [self isBumperDeadZoneAtPoint:[touch locationInView:_view]];
+}
+
+- (BOOL) isTriggerDeadZoneAtPoint:(CGPoint)point {
+    return [self isDeadZoneAtPoint:point
+                            startX:_view.bounds.origin.x
+                            startY:_l2Button.frame.origin.y
+                              endX:_l2Button.frame.origin.x + _l2Button.frame.size.width
+                              endY:_view.bounds.origin.y + _view.bounds.size.height]
+    || [self isDeadZoneAtPoint:point
+                        startX:_r2Button.frame.origin.x
+                        startY:_r2Button.frame.origin.y
+                          endX:_view.bounds.origin.x + _view.bounds.size.width
+                          endY:_view.bounds.origin.y + _view.bounds.size.height];
 }
 
 - (BOOL) isTriggerDeadZone:(UITouch*) touch {
-    return [self isDeadZone:touch
-                     startX:_view.bounds.origin.x
-                     startY:_l2Button.frame.origin.y
-                       endX:_l2Button.frame.origin.x + _l2Button.frame.size.width
-                       endY:_view.bounds.origin.y + _view.frame.size.height]
-    || [self isDeadZone:touch
-                 startX:_r2Button.frame.origin.x
-                 startY:_r2Button.frame.origin.y
-                   endX:_view.bounds.origin.x + _view.frame.size.width
-                   endY:_view.bounds.origin.y + _view.frame.size.height];
+    return [self isTriggerDeadZoneAtPoint:[touch locationInView:_view]];
+}
+
+- (BOOL) isL3R3DeadZoneAtPoint:(CGPoint)point {
+    return [self isDeadZoneAtPoint:point
+                            startX:_view.bounds.origin.x
+                            startY:_l3Button.frame.origin.y
+                              endX:_l3Button.frame.origin.x + _l3Button.frame.size.width
+                              endY:_view.bounds.origin.y + _view.bounds.size.height]
+    || [self isDeadZoneAtPoint:point
+                        startX:_r3Button.frame.origin.x
+                        startY:_r3Button.frame.origin.y
+                          endX:_view.bounds.origin.x + _view.bounds.size.width
+                          endY:_view.bounds.origin.y + _view.bounds.size.height];
 }
 
 - (BOOL) isL3R3DeadZone:(UITouch*) touch {
-    return [self isDeadZone:touch
-                     startX:_view.bounds.origin.x
-                     startY:_l3Button.frame.origin.y
-                       endX:_view.bounds.origin.x
-                       endY:_view.bounds.origin.y + _view.frame.size.height]
-    || [self isDeadZone:touch
-                 startX:_r3Button.frame.origin.x
-                 startY:_r3Button.frame.origin.y
-                   endX:_view.bounds.origin.x + _view.frame.size.width
-                   endY:_view.bounds.origin.y + _view.frame.size.height];
+    return [self isL3R3DeadZoneAtPoint:[touch locationInView:_view]];
+}
+
+- (BOOL) isStartSelectDeadZoneAtPoint:(CGPoint)point {
+    return [self isDeadZoneAtPoint:point
+                            startX:_startButton.frame.origin.x
+                            startY:_startButton.frame.origin.y
+                              endX:_view.bounds.origin.x + _view.bounds.size.width
+                              endY:_view.bounds.origin.y + _view.bounds.size.height]
+    || [self isDeadZoneAtPoint:point
+                        startX:_view.bounds.origin.x
+                        startY:_selectButton.frame.origin.y
+                          endX:_selectButton.frame.origin.x + _selectButton.frame.size.width
+                          endY:_view.bounds.origin.y + _view.bounds.size.height];
 }
 
 - (BOOL) isStartSelectDeadZone:(UITouch*) touch {
-    return [self isDeadZone:touch
-                     startX:_startButton.frame.origin.x
-                     startY:_startButton.frame.origin.y
-                       endX:_view.bounds.origin.x + _view.frame.size.width
-                       endY:_view.bounds.origin.y + _view.frame.size.height]
-    || [self isDeadZone:touch
-                 startX:_view.bounds.origin.x
-                 startY:_selectButton.frame.origin.y
-                   endX:_selectButton.frame.origin.x + _selectButton.frame.size.width
-                   endY:_view.bounds.origin.y + _view.frame.size.height];
+    return [self isStartSelectDeadZoneAtPoint:[touch locationInView:_view]];
+}
+
+- (BOOL) isStickDeadZoneAtPoint:(CGPoint)point {
+    return [self isDeadZoneAtPoint:point
+                            startX:_leftStickBackground.frame.origin.x - 15
+                            startY:_leftStickBackground.frame.origin.y - 15
+                              endX:_leftStickBackground.frame.origin.x + _leftStickBackground.frame.size.width + 15
+                              endY:_view.bounds.origin.y + _view.bounds.size.height]
+    || [self isDeadZoneAtPoint:point
+                        startX:_rightStickBackground.frame.origin.x - 15
+                        startY:_rightStickBackground.frame.origin.y - 15
+                          endX:_rightStickBackground.frame.origin.x + _rightStickBackground.frame.size.width + 15
+                          endY:_view.bounds.origin.y + _view.bounds.size.height];
 }
 
 - (BOOL) isStickDeadZone:(UITouch*) touch {
-    return [self isDeadZone:touch
-                     startX:_leftStickBackground.frame.origin.x - 15
-                     startY:_leftStickBackground.frame.origin.y - 15
-                       endX:_leftStickBackground.frame.origin.x + _leftStickBackground.frame.size.width + 15
-                       endY:_view.bounds.origin.y + _view.frame.size.height]
-    || [self isDeadZone:touch
-                 startX:_rightStickBackground.frame.origin.x - 15
-                 startY:_rightStickBackground.frame.origin.y - 15
-                   endX:_rightStickBackground.frame.origin.x + _rightStickBackground.frame.size.width + 15
-                   endY:_view.bounds.origin.y + _view.frame.size.height];
+    return [self isStickDeadZoneAtPoint:[touch locationInView:_view]];
 }
 
-- (BOOL) isDeadZone:(UITouch*) touch startX:(float)deadZoneStartX startY:(float)deadZoneStartY endX:(float)deadZoneEndX endY:(float)deadZoneEndY {
+- (BOOL) isDeadZoneAtPoint:(CGPoint)touchLocation startX:(float)deadZoneStartX startY:(float)deadZoneStartY endX:(float)deadZoneEndX endY:(float)deadZoneEndY {
     deadZoneStartX -= DEAD_ZONE_PADDING;
     deadZoneStartY -= DEAD_ZONE_PADDING;
     deadZoneEndX += DEAD_ZONE_PADDING;
     deadZoneEndY += DEAD_ZONE_PADDING;
-    
-    CGPoint touchLocation = [touch locationInView:_view];
+
     return (touchLocation.x > deadZoneStartX && touchLocation.x < deadZoneEndX
             && touchLocation.y > deadZoneStartY && touchLocation.y < deadZoneEndY);
-    
+}
+
+- (BOOL) isDeadZone:(UITouch*) touch startX:(float)deadZoneStartX startY:(float)deadZoneStartY endX:(float)deadZoneEndX endY:(float)deadZoneEndY {
+    return [self isDeadZoneAtPoint:[touch locationInView:_view]
+                            startX:deadZoneStartX
+                            startY:deadZoneStartY
+                              endX:deadZoneEndX
+                              endY:deadZoneEndY];
 }
 
 @end
+
+#if !TARGET_OS_TV
+@implementation OnScreenControlsOverlayView {
+    UILabel *_titleLabel;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.multipleTouchEnabled = YES;
+        self.backgroundColor = UIColor.clearColor;
+        self.opaque = NO;
+        self.accessibilityIdentifier = @"stream-controls-area";
+
+        _titleLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, 12, 240, 52)];
+        _titleLabel.textColor = UIColor.secondaryLabelColor;
+        _titleLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
+        _titleLabel.adjustsFontForContentSizeCategory = YES;
+        _titleLabel.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+        _titleLabel.hidden = YES;
+        [self addSubview:_titleLabel];
+    }
+    return self;
+}
+
+- (void)setSeparateTitle:(NSString *)title {
+    self.accessibilityLabel = title;
+    _titleLabel.text = title;
+}
+
+- (void)setSeparateMode:(BOOL)separateMode {
+    if (_separateMode == separateMode) {
+        return;
+    }
+    _separateMode = separateMode;
+    self.backgroundColor = separateMode ? [UIColor colorWithWhite:0.06 alpha:1] : UIColor.clearColor;
+    self.opaque = separateMode;
+    self.overrideUserInterfaceStyle = separateMode ? UIUserInterfaceStyleDark : UIUserInterfaceStyleUnspecified;
+    _titleLabel.hidden = !separateMode;
+    self.controls.separateControlsSurface = separateMode;
+    [self setNeedsLayout];
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    [self.controls layoutControls];
+}
+
+- (void)safeAreaInsetsDidChange {
+    [super safeAreaInsetsDidChange];
+    [self.controls layoutControls];
+}
+
+- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
+    if (self.hidden || !self.userInteractionEnabled || self.alpha < 0.01) {
+        return NO;
+    }
+    if (!CGRectContainsPoint(self.bounds, point)) {
+        return NO;
+    }
+    if (self.separateMode) {
+        return YES;
+    }
+    return [self.controls shouldClaimPoint:point];
+}
+
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (self.interactionBegan) {
+        self.interactionBegan();
+    }
+    [self.controls handleTouchDownEvent:touches];
+}
+
+- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (self.interactionBegan) {
+        self.interactionBegan();
+    }
+    [self.controls handleTouchMovedEvent:touches];
+}
+
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [self.controls handleTouchUpEvent:touches];
+}
+
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [self.controls handleTouchCancelledEvent:touches];
+}
+
+@end
+#endif

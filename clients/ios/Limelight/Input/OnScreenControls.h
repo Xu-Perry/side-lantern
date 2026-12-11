@@ -7,6 +7,7 @@
 //
 
 #import <Foundation/Foundation.h>
+#import <UIKit/UIKit.h>
 
 @class ControllerSupport;
 @class StreamConfiguration;
@@ -18,17 +19,24 @@ typedef NS_ENUM(NSInteger, OnScreenControlsLevel) {
     OnScreenControlsLevelAuto,
     OnScreenControlsLevelSimple,
     OnScreenControlsLevelFull,
-    
+
     // Internal levels selected by ControllerSupport
     OnScreenControlsLevelAutoGCGamepad,
     OnScreenControlsLevelAutoGCExtendedGamepad,
     OnScreenControlsLevelAutoGCExtendedGamepadWithStickButtons
 };
 
+@property (nonatomic) BOOL separateControlsSurface;
+
 - (id) initWithView:(UIView*)view controllerSup:(ControllerSupport*)controllerSupport streamConfig:(StreamConfiguration*)streamConfig;
 - (BOOL) handleTouchDownEvent:(NSSet*)touches;
 - (BOOL) handleTouchUpEvent:(NSSet*)touches;
+- (BOOL) handleTouchCancelledEvent:(NSSet*)touches;
 - (BOOL) handleTouchMovedEvent:(NSSet*)touches;
+- (BOOL) shouldClaimPoint:(CGPoint)point;
+- (BOOL) shouldClaimTouch:(UITouch*)touch;
+- (BOOL) ownsTouch:(UITouch*)touch;
+- (BOOL) hasActiveTouches;
 - (void) setLevel:(OnScreenControlsLevel)level;
 - (OnScreenControlsLevel) getLevel;
 - (void) show;
@@ -37,3 +45,14 @@ typedef NS_ENUM(NSInteger, OnScreenControlsLevel) {
 - (void)cancelTouches;
 
 @end
+
+#if !TARGET_OS_TV
+@interface OnScreenControlsOverlayView : UIView
+
+@property (nonatomic, weak) OnScreenControls *controls;
+@property (nonatomic) BOOL separateMode;
+@property (nonatomic, copy) void (^interactionBegan)(void);
+- (void)setSeparateTitle:(NSString *)title;
+
+@end
+#endif

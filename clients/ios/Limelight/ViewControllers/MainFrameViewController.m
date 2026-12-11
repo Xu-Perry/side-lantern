@@ -1520,6 +1520,9 @@ static NSMutableSet* hostList;
     [super viewWillAppear:animated];
 #if !TARGET_OS_TV
     [self setNeedsStatusBarAppearanceUpdate];
+    [self.collectionView.collectionViewLayout invalidateLayout];
+    [self.view setNeedsLayout];
+    [_deviceBrowser.view setNeedsLayout];
 #endif
     
     // We can get here on home press while streaming
@@ -1825,6 +1828,21 @@ static NSMutableSet* hostList;
 #if !TARGET_OS_TV
 - (BOOL)shouldAutorotate {
     return YES;
+}
+
+- (void)viewWillTransitionToSize:(CGSize)size withTransitionCoordinator:(id<UIViewControllerTransitionCoordinator>)coordinator {
+    [super viewWillTransitionToSize:size withTransitionCoordinator:coordinator];
+    [coordinator animateAlongsideTransition:^(id<UIViewControllerTransitionCoordinatorContext> _Nonnull context) {
+        [self.collectionView.collectionViewLayout invalidateLayout];
+        [self.view setNeedsLayout];
+        [self->_deviceBrowser.view setNeedsLayout];
+        [self.view layoutIfNeeded];
+    } completion:^(id<UIViewControllerTransitionCoordinatorContext> _Nonnull context) {
+        [self.collectionView.collectionViewLayout invalidateLayout];
+        [self.view setNeedsLayout];
+        [self->_deviceBrowser.view setNeedsLayout];
+        [self.view layoutIfNeeded];
+    }];
 }
 #endif
 
