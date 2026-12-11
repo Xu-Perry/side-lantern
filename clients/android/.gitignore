@@ -19,6 +19,11 @@ gen/
 # Local configuration file (sdk path, etc)
 local.properties
 
+# Release signing credentials and keystores (never commit)
+keystore.properties
+*.jks
+*.keystore
+
 # Windows thumbnail db
 Thumbs.db
 

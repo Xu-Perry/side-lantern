@@ -1,5 +1,52 @@
 apply plugin: 'com.android.application'
 
+def keystorePropertiesFile = rootProject.file('keystore.properties')
+def keystoreProperties = new Properties()
+if (keystorePropertiesFile.isFile()) {
+    keystorePropertiesFile.withReader('UTF-8') { reader ->
+        keystoreProperties.load(reader)
+    }
+}
+
+def resolveSigningValue = { String envName, String propName, boolean trimValue ->
+    def raw = System.getenv(envName)
+    if (raw == null || raw.isEmpty()) {
+        raw = keystoreProperties.getProperty(propName)
+    }
+    if (raw == null) {
+        return null
+    }
+    return trimValue ? raw.trim() : raw
+}
+
+def releaseSigningStoreFilePath = resolveSigningValue('SIDELANTERN_RELEASE_STORE_FILE', 'storeFile', true)
+def releaseSigningStorePassword = resolveSigningValue('SIDELANTERN_RELEASE_STORE_PASSWORD', 'storePassword', false)
+def releaseSigningKeyAlias = resolveSigningValue('SIDELANTERN_RELEASE_KEY_ALIAS', 'keyAlias', true)
+def releaseSigningKeyPassword = resolveSigningValue('SIDELANTERN_RELEASE_KEY_PASSWORD', 'keyPassword', false)
+
+def releaseSigningStoreFile = (releaseSigningStoreFilePath != null && !releaseSigningStoreFilePath.isEmpty())
+        ? rootProject.file(releaseSigningStoreFilePath)
+        : null
+
+def missingReleaseSigningFields = []
+if (releaseSigningStoreFilePath == null || releaseSigningStoreFilePath.isEmpty()) {
+    missingReleaseSigningFields << 'SIDELANTERN_RELEASE_STORE_FILE / storeFile'
+}
+if (releaseSigningStorePassword == null || releaseSigningStorePassword.isEmpty()) {
+    missingReleaseSigningFields << 'SIDELANTERN_RELEASE_STORE_PASSWORD / storePassword'
+}
+if (releaseSigningKeyAlias == null || releaseSigningKeyAlias.isEmpty()) {
+    missingReleaseSigningFields << 'SIDELANTERN_RELEASE_KEY_ALIAS / keyAlias'
+}
+if (releaseSigningKeyPassword == null || releaseSigningKeyPassword.isEmpty()) {
+    missingReleaseSigningFields << 'SIDELANTERN_RELEASE_KEY_PASSWORD / keyPassword'
+}
+
+def hasAnyReleaseSigningInput = missingReleaseSigningFields.size() < 4
+def releaseSigningStoreExists = releaseSigningStoreFile != null && releaseSigningStoreFile.isFile()
+def hasReleaseSigning = missingReleaseSigningFields.isEmpty() && releaseSigningStoreExists
+def requireReleaseSigning = (System.getenv('SIDELANTERN_REQUIRE_RELEASE_SIGNING') ?: '').trim() == '1'
+
 base {
     archivesName = "SideLantern"
 }
@@ -85,6 +132,36 @@ android {
         }
     }
 
+    signingConfigs {
+        release {
+            if (hasReleaseSigning) {
+                storeFile releaseSigningStoreFile
+                storePassword releaseSigningStorePassword
+                keyAlias releaseSigningKeyAlias
+                keyPassword releaseSigningKeyPassword
+            }
+        }
+    }
+
+    if (!hasReleaseSigning && (requireReleaseSigning || hasAnyReleaseSigningInput)) {
+        def reasons = []
+        if (!missingReleaseSigningFields.isEmpty()) {
+            reasons << "missing properties: ${missingReleaseSigningFields.join(', ')}"
+        }
+        if (releaseSigningStoreFile != null && !releaseSigningStoreExists) {
+            reasons << "keystore file not found at ${releaseSigningStoreFile.absolutePath}"
+        }
+        def message = "Android release signing is not properly configured (${reasons.join('; ')}). " +
+                "Set SIDELANTERN_RELEASE_STORE_FILE, SIDELANTERN_RELEASE_STORE_PASSWORD, " +
+                "SIDELANTERN_RELEASE_KEY_ALIAS, and SIDELANTERN_RELEASE_KEY_PASSWORD or create " +
+                "a gitignored clients/android/keystore.properties file."
+        if (requireReleaseSigning) {
+            throw new GradleException("SIDELANTERN_REQUIRE_RELEASE_SIGNING=1: ${message}")
+        } else {
+            logger.warn("WARNING: ${message} Proceeding with unsigned release build.")
+        }
+    }
+
     buildTypes {
         debug {
             applicationIdSuffix ".debug"
@@ -92,6 +169,9 @@ android {
             resValue "string", "app_label_root", "SideLantern (Root Debug)"
         }
         release {
+            if (hasReleaseSigning) {
+                signingConfig signingConfigs.release
+            }
             resValue "string", "app_label", "SideLantern"
             resValue "string", "app_label_root", "SideLantern (Root)"
 

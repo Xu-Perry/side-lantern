@@ -15,6 +15,8 @@ SIGN_IDENTITY="${SIGN_IDENTITY:-}"
 SKIP_CODESIGN=0
 NOTARIZE_PROFILE=""
 CREATE_DMG=1
+MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-14.0}"
+export MACOSX_DEPLOYMENT_TARGET
 
 usage() {
   cat <<'EOF'
@@ -338,6 +340,29 @@ for binary in "${verify_relocated_list[@]}"; do
   ')
 done
 
+extract_macho_minos() {
+  local target="$1"
+  otool -l "$target" 2>/dev/null | awk '
+    $1 == "cmd" && $2 == "LC_BUILD_VERSION" { mode = "build"; next }
+    $1 == "cmd" && $2 == "LC_VERSION_MIN_MACOSX" { mode = "legacy"; next }
+    $1 == "cmd" { mode = ""; next }
+    mode == "build" && $1 == "minos" { print $2; exit }
+    mode == "legacy" && $1 == "version" { print $2; exit }
+  '
+}
+
+TARGET_MINOS_MAJOR="${MACOSX_DEPLOYMENT_TARGET%%.*}"
+for binary in "${verify_relocated_list[@]}"; do
+  [[ -e "$binary" ]] || continue
+  binary_minos="$(extract_macho_minos "$binary")"
+  if [[ -n "$binary_minos" ]]; then
+    binary_minos_major="${binary_minos%%.*}"
+    if [[ "$binary_minos_major" =~ ^[0-9]+$ && "$TARGET_MINOS_MAJOR" =~ ^[0-9]+$ && "$binary_minos_major" -gt "$TARGET_MINOS_MAJOR" ]]; then
+      echo "Warning: $binary targets macOS $binary_minos (exceeds MACOSX_DEPLOYMENT_TARGET=$MACOSX_DEPLOYMENT_TARGET)" >&2
+    fi
+  fi
+done
+
 echo "Updating Info.plist metadata..."
 PLIST="$APP_BUNDLE/Contents/Info.plist"
 plist_set() {
@@ -360,7 +385,7 @@ plist_set "CFBundleVersion" "string" "$VERSION"
 if [[ -f "$APP_BUNDLE/Contents/Resources/SideLantern.icns" ]]; then
   plist_set "CFBundleIconFile" "string" "SideLantern.icns"
 fi
-plist_set "LSMinimumSystemVersion" "string" "14.0"
+plist_set "LSMinimumSystemVersion" "string" "$MACOSX_DEPLOYMENT_TARGET"
 plist_set "NSScreenCaptureUsageDescription" "string" "SideLantern needs Screen Recording permission to capture your Mac display for Moonlight streaming."
 plist_set "NSAudioCaptureUsageDescription" "string" "SideLantern needs System Audio Capture permission to stream your Mac audio output."
 plist_set "NSMicrophoneUsageDescription" "string" "SideLantern may request Microphone access for audio capture compatibility."
@@ -467,7 +492,11 @@ if [[ "$CREATE_DMG" -eq 1 ]]; then
   mkdir -p "$DMG_STAGE"
   ditto "$APP_BUNDLE" "$DMG_STAGE/SideLantern.app"
   ln -s /Applications "$DMG_STAGE/Applications"
-  hdiutil create -volname "SideLantern" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_PATH" >/dev/null
+  if ! hdiutil create -volname "SideLantern" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_PATH" >/dev/null; then
+    echo "hdiutil create failed; retrying once after 3s..." >&2
+    sleep 3
+    hdiutil create -volname "SideLantern" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_PATH" >/dev/null
+  fi
   if [[ "$SIGN_IDENTITY" != "-" ]]; then
     if [[ "$SIGN_IDENTITY" == "Developer ID Application:"* ]]; then
       codesign --force --timestamp --sign "$SIGN_IDENTITY" "$DMG_PATH"

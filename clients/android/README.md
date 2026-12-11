@@ -37,6 +37,45 @@ This client lives inside the unified [Xu-Perry/side-lantern](https://github.com/
    ```
    Pass `-x fetchTsnetMobileAar` when using a locally built `app/libs/tsnet-mobile.aar`.
 
+### Release Signing
+
+By default, `./gradlew assembleNonRootRelease` builds an unsigned APK when no release signing credentials are configured so local and CI verification builds work out of the box.
+
+To produce a signed release APK with a dedicated release keystore (keep your keystore and passwords private; `keystore.properties`, `*.jks`, and `*.keystore` are gitignored):
+
+1. Generate a release keystore once and back it up securely:
+   ```bash
+   keytool -genkeypair \
+     -v \
+     -storetype PKCS12 \
+     -keystore sidelantern-release.jks \
+     -alias sidelantern \
+     -keyalg RSA \
+     -keysize 4096 \
+     -validity 10000
+   ```
+2. Provide the signing credentials via **either** environment variables (recommended for CI) **or** a local gitignored `clients/android/keystore.properties` file:
+
+   **Option A — Environment variables:**
+   ```bash
+   export SIDELANTERN_RELEASE_STORE_FILE="/path/to/sidelantern-release.jks"
+   export SIDELANTERN_RELEASE_STORE_PASSWORD="<store-password>"
+   export SIDELANTERN_RELEASE_KEY_ALIAS="sidelantern"
+   export SIDELANTERN_RELEASE_KEY_PASSWORD="<key-password>"
+   SIDELANTERN_REQUIRE_RELEASE_SIGNING=1 ./gradlew assembleNonRootRelease
+   ```
+
+   **Option B — Local `clients/android/keystore.properties`:**
+   ```properties
+   storeFile=sidelantern-release.jks
+   storePassword=<store-password>
+   keyAlias=sidelantern
+   keyPassword=<key-password>
+   ```
+   (Relative `storeFile` paths resolve against `clients/android/`. Environment variables take precedence over `keystore.properties`.)
+
+3. Set `SIDELANTERN_REQUIRE_RELEASE_SIGNING=1` in release pipelines so Gradle fails immediately if any signing credential is missing or the keystore file does not exist.
+
 ## Upstream & License
 
 Derived from [moonlight-stream/moonlight-android](https://github.com/moonlight-stream/moonlight-android) and licensed under the **GNU General Public License v3.0**. See [LICENSE.txt](LICENSE.txt).
