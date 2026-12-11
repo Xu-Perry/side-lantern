@@ -137,7 +137,7 @@ const tailscale = (isMac || isWin) && existsSync(tsnetBinary)
   : {
       getState: () => ({
         available: false, enabled: false, hostingEnabled: false, phase: 'stopped', ip: '', dnsName: '',
-        hostname: 'SideLantern', connectionMode: '', authUrl: '', peers: [], activeTarget: null, error: null
+        hostname: 'SideLantern', connectionMode: '', directIpFamily: '', authUrl: '', peers: [], activeTarget: null, error: null
       }),
       load: async () => {},
       setEnabled: async () => { throw new Error('当前环境不支持内置 Tailscale 远程访问。'); },
@@ -515,6 +515,7 @@ async function exportLogs() {
     allowRemoteControl: snapshot.allowRemoteControl,
     tailscalePhase: snapshot.remoteAccess?.phase || 'stopped',
     tailscaleMode: snapshot.remoteAccess?.connectionMode || '',
+    tailscaleDirectIpFamily: snapshot.remoteAccess?.directIpFamily || '',
     playerPhase: snapshot.player?.phase || 'idle',
     clientResolution: snapshot.clientSettings?.resolution,
     clientFps: snapshot.clientSettings?.fps,

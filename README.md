@@ -51,13 +51,13 @@ Embedded Tailscale allows remote streaming across the public Internet without ex
   - The Windows installer automatically creates an inbound allow rule (`SideLantern-Tsnet-In-UDP`) for `side-lantern-tsnet.exe` on **`UDP 41642–41649`**. If you use third-party antivirus/firewalls or an enterprise firewall, allow `UDP 41642–41649` accordingly.
 - **Account, Warmup & Link Status Badges**:
   - Both host and client must be signed into the same Tailnet (or permitted via Tailscale ACLs). New connections may briefly start over DERP and upgrade to `DIRECT` within a few seconds once hole punching completes.
-  - SideLantern displays live link status badges in the UI—**`Direct (IPv6)`**, **`Direct (IPv4)`**, or **`Relay (DERP)`** (`DERP Relay`)—so you can tell immediately whether the stream punched through over IPv6, IPv4, or fell back to a DERP relay.
+  - The desktop UI displays live link status badges—**`Direct (IPv6)`**, **`Direct (IPv4)`**, or **`DERP Relay`**—so you can tell immediately whether the stream punched through over IPv6, IPv4, or fell back to a DERP relay.
 
 ### 2. Public IPv6 P2P Direct (Without Public IPv4)
 - **Public IPv4 is not required for P2P `DIRECT`**. Modern home broadband and 4G/5G cellular networks commonly assign native **public IPv6 unicast** addresses to each device without symmetric NAT.
 - Even when **IPv4 is behind carrier-grade NAT (CGNAT)** on both ends, enabling IPv6 on the home router/ISP (and keeping the router's IPv6 firewall permissive for outbound/stateful UDP hole punching or `UDP 41642–41649`) frequently achieves **`Direct (IPv6)`** P2P directly between host and client.
-- Corporate or campus networks that provide IPv6 or NAT66 egress can also establish **`Direct (IPv6)`** P2P directly to a phone's native 4G/5G public IPv6 endpoint without touching IPv4 NAT.
-- **How to verify**: Check the Tailscale summary card or remote device badge in SideLantern—once connected over IPv6, it shows **`Direct (IPv6)`** (and `tsnet.log` records `mode=direct family=ipv6`).
+- Corporate or campus networks that provide IPv6 or NAT66 egress can typically also establish **`Direct (IPv6)`** P2P directly to a phone's native 4G/5G public IPv6 endpoint without touching IPv4 NAT, provided outbound UDP is permitted (note that symmetric NAT66 combined with a strict inbound-blocking cellular IPv6 firewall may still fall back to DERP).
+- **How to verify**: Check the Tailscale summary card or remote device badge in the desktop app—once connected over IPv6, it shows **`Direct (IPv6)`** (and `tsnet.log` records `mode=direct family=ipv6`).
 
 ### 3. Broadband Upload Bandwidth & Bitrate Ceiling
 - **The bottleneck is the Host's public upload bandwidth**, not its download bandwidth and not the client's download speed.

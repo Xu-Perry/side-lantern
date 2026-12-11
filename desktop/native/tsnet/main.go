@@ -551,6 +551,8 @@ func (h *helper) refreshStatus() {
 		if err := proxy.Start(ctx, srv, basePort, tailscaleBindIPs(st, ev.IP)); err != nil {
 			h.emitError(err)
 			ev.Phase = "error"
+			ev.ConnectionMode = ""
+			ev.DirectIPFamily = ""
 			ev.Message = err.Error()
 		}
 	} else if proxy != nil {
@@ -702,38 +704,40 @@ func statusToEvent(st *ipnstate.Status, fallbackHostname string, hostingEnabled 
 		}
 	}
 
-	hasDirect := false
-	hasDirectIPv4 := false
-	hasDirectIPv6 := false
-	hasRelay := false
-	for _, peer := range st.Peer {
-		if peer == nil || !peer.Active {
-			continue
-		}
-		if curAddr := strings.TrimSpace(peer.CurAddr); curAddr != "" {
-			hasDirect = true
-			switch DirectAddrIPFamily(curAddr) {
-			case "ipv4":
-				hasDirectIPv4 = true
-			case "ipv6":
-				hasDirectIPv6 = true
+	if ev.Phase == "running" {
+		hasDirect := false
+		hasDirectIPv4 := false
+		hasDirectIPv6 := false
+		hasRelay := false
+		for _, peer := range st.Peer {
+			if peer == nil || !peer.Active {
+				continue
 			}
-		} else if strings.TrimSpace(peer.Relay) != "" {
-			hasRelay = true
+			if curAddr := strings.TrimSpace(peer.CurAddr); curAddr != "" {
+				hasDirect = true
+				switch DirectAddrIPFamily(curAddr) {
+				case "ipv4":
+					hasDirectIPv4 = true
+				case "ipv6":
+					hasDirectIPv6 = true
+				}
+			} else if strings.TrimSpace(peer.Relay) != "" {
+				hasRelay = true
+			}
 		}
-	}
-	switch {
-	case hasDirect:
-		ev.ConnectionMode = "direct"
-		if hasDirectIPv6 {
-			ev.DirectIPFamily = "ipv6"
-		} else if hasDirectIPv4 {
-			ev.DirectIPFamily = "ipv4"
+		switch {
+		case hasDirect:
+			ev.ConnectionMode = "direct"
+			if hasDirectIPv6 {
+				ev.DirectIPFamily = "ipv6"
+			} else if hasDirectIPv4 {
+				ev.DirectIPFamily = "ipv4"
+			}
+		case hasRelay:
+			ev.ConnectionMode = "relay"
+		default:
+			ev.ConnectionMode = "idle"
 		}
-	case hasRelay:
-		ev.ConnectionMode = "relay"
-	case ev.Phase == "running":
-		ev.ConnectionMode = "idle"
 	}
 	return ev
 }

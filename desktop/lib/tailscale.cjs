@@ -230,8 +230,8 @@ function createTailscaleController({
       const clearAuth = phase === 'running' || phase === 'stopped';
       if (clearAuth) lastOpenedAuthUrl = '';
       const nextIp = typeof event.ip === 'string' ? event.ip : '';
-      const nextMode = typeof event.connectionMode === 'string' ? event.connectionMode : '';
-      const nextDirectIpFamily = nextMode === 'direct' ? normalizeDirectIpFamily(event.directIpFamily) : '';
+      const nextMode = phase === 'running' && typeof event.connectionMode === 'string' ? event.connectionMode : '';
+      const nextDirectIpFamily = phase === 'running' && nextMode === 'direct' ? normalizeDirectIpFamily(event.directIpFamily) : '';
       const nextHosting = typeof event.hostingEnabled === 'boolean' ? event.hostingEnabled : state.hostingEnabled;
       if (
         phase !== state.phase ||

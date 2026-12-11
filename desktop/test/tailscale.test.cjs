@@ -393,6 +393,21 @@ test('createTailscaleController propagates directIpFamily on state and peers and
   assert.equal(controller.getState().connectionMode, 'relay');
   assert.equal(controller.getState().directIpFamily, '');
 
+  // Non-running phase clears connectionMode and directIpFamily even if present on the event
+  proc.emitEvent({
+    type: 'status',
+    phase: 'error',
+    ip: '100.64.0.10',
+    connectionMode: 'direct',
+    directIpFamily: 'ipv6',
+    hostingEnabled: true,
+    message: 'bind failed'
+  });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(controller.getState().phase, 'error');
+  assert.equal(controller.getState().connectionMode, '');
+  assert.equal(controller.getState().directIpFamily, '');
+
   // Peers preserve directIpFamily only for direct peers and ignore invalid values
   proc.emitEvent({
     type: 'peers',

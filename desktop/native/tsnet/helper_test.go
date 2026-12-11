@@ -611,4 +611,18 @@ func TestExtractPeersAndStatusToEventDirectIPFamily(t *testing.T) {
 	if strings.Contains(string(raw), "directIpFamily") {
 		t.Fatalf("expected directIpFamily to be omitted when empty, got %s", string(raw))
 	}
+
+	// 5. Non-running backend state must never report connectionMode or directIpFamily.
+	stStarting := &ipnstate.Status{
+		BackendState: "Starting",
+		TailscaleIPs: []netip.Addr{netip.MustParseAddr("100.64.0.10")},
+		Peer: map[key.NodePublic]*ipnstate.PeerStatus{
+			key.NewNode().Public(): mkPeer("n-v6-starting", "v6-sl-server", "100.64.0.61", "[240e:3b4::9]:41642", "hkg", true),
+		},
+	}
+	evStarting := statusToEvent(stStarting, "self", true)
+	if evStarting.Phase != "starting" || evStarting.ConnectionMode != "" || evStarting.DirectIPFamily != "" {
+		t.Fatalf("non-running statusToEvent = (phase=%q mode=%q family=%q), want (starting, \"\", \"\")",
+			evStarting.Phase, evStarting.ConnectionMode, evStarting.DirectIPFamily)
+	}
 }

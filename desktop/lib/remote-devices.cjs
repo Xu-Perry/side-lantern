@@ -51,12 +51,16 @@ function mergeRemoteDevices({
     existing.manual = existing.manual || entry.manual;
     if (!existing.platform && entry.platform) existing.platform = entry.platform;
     if (!existing.uniqueId && entry.uniqueId) existing.uniqueId = entry.uniqueId;
-    if (!existing.connectionMode && entry.connectionMode) existing.connectionMode = entry.connectionMode;
-    if (!existing.directIpFamily && entry.directIpFamily) existing.directIpFamily = entry.directIpFamily;
     if (!existing.dnsName && entry.dnsName) existing.dnsName = entry.dnsName;
     if (entry.sideLanternHost) existing.sideLanternHost = true;
     if (entry.route === 'lan' && existing.route === 'manual') existing.route = 'lan';
     if (entry.route === 'tailscale' && existing.route === 'manual') existing.route = 'tailscale';
+    if (existing.route !== 'lan') {
+      if (!existing.connectionMode && entry.connectionMode) existing.connectionMode = entry.connectionMode;
+      if (existing.connectionMode === 'direct' && !existing.directIpFamily && entry.directIpFamily) {
+        existing.directIpFamily = entry.directIpFamily;
+      }
+    }
     if (entry.lastConnectedAt > existing.lastConnectedAt) existing.lastConnectedAt = entry.lastConnectedAt;
   };
 
