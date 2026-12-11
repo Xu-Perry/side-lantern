@@ -67,4 +67,7 @@ venv/
 desktop/native/tsnet/bin/
 desktop/dist/
 
+# Monorepo prebuilt iOS static libraries
+!/clients/ios/libs/**/*.a
+
 test_sunshine.log*
