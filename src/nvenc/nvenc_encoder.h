@@ -70,6 +70,17 @@ namespace nvenc {
      * @return `true` on success, `false` on error.
      */
     virtual bool invalidate_ref_frames(std::uint64_t first_frame, std::uint64_t last_frame) = 0;
+
+    /**
+     * @brief Reconfigure the active encoder target bitrate in place without reopening the session.
+     *
+     * @param bitrate_kbps Target video bitrate in kilobits per second before host ceiling clamping.
+     * @return `true` on success, `false` to fall back to rebuilding the encoder.
+     */
+    virtual bool reconfigure_bitrate(int bitrate_kbps) {
+      (void) bitrate_kbps;
+      return false;
+    }
   };
 
 }  // namespace nvenc

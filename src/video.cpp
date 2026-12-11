@@ -594,6 +594,25 @@ namespace video {
     }
 
     /**
+     * @brief Reconfigure the active NVENC encoder bitrate in place.
+     *
+     * @param bitrate_kbps Target encoder bitrate in kilobits per second.
+     * @return True when NVENC updated its bitrate in place, false to fall back to rebuilding the encoder.
+     */
+    bool reconfigure_bitrate(int bitrate_kbps) override {
+      if (!device || !device->nvenc) {
+        return false;
+      }
+
+      if (!device->nvenc->reconfigure_bitrate(bitrate_kbps)) {
+        return false;
+      }
+
+      force_idr = true;
+      return true;
+    }
+
+    /**
      * @brief Submit the next frame to NVENC and return the encoded payload.
      *
      * @param frame_index Monotonic frame index assigned by the video pipeline.
@@ -1520,6 +1539,86 @@ namespace video {
       return false;
 #endif
     }
+
+    /**
+     * @brief Check whether a manual video update modifies only the target bitrate.
+     *
+     * @param current Active stream video configuration.
+     * @param desired Requested manual video settings.
+     * @return True when width, height, and fps are unchanged.
+     */
+    bool is_bitrate_only_change(const config_t &current, const video_settings_t &desired) {
+      return desired.width == current.width &&
+             desired.height == current.height &&
+             desired.fps == current.framerate;
+    }
+
+    /**
+     * @brief Apply a pending manual video update to the active encode session.
+     *
+     * Attempts an in-place bitrate reconfiguration when width, height, and fps are unchanged,
+     * falling back to full encoder replacement when in-place reconfiguration is unavailable or fails,
+     * or when resolution or frame rate changed.
+     *
+     * @tparam BuildReplacementFn Callable creating a replacement encode session for full rebuilds.
+     * @tparam PrimeReplacementFn Callable priming a replacement session before swapping.
+     * @tparam ReleaseEncoderFn Callable releasing the previous or failed replacement session.
+     * @tparam OnRebuildFn Callable updating loop pacing and input geometry after a full rebuild.
+     * @param session Active encode session, swapped when a full rebuild succeeds.
+     * @param config Active stream configuration, updated when the change is applied.
+     * @param build_replacement Factory invoked when a full encoder rebuild is required.
+     * @param prime_replacement Callback invoked to prime a rebuilt session before swapping.
+     * @param release_encoder Callback invoked to tear down the previous or failed replacement session.
+     * @param on_rebuild Callback invoked after a full rebuild updates geometry or frame rate.
+     * @param requested_idr_frame Set to true when an applied update requires an immediate IDR frame.
+     * @return True when a pending update existed and was applied, false otherwise.
+     */
+    template<typename BuildReplacementFn, typename PrimeReplacementFn, typename ReleaseEncoderFn, typename OnRebuildFn>
+    bool manual_video_reconfigure(
+      std::unique_ptr<encode_session_t> &session,
+      config_t &config,
+      BuildReplacementFn &&build_replacement,
+      PrimeReplacementFn &&prime_replacement,
+      ReleaseEncoderFn &&release_encoder,
+      OnRebuildFn &&on_rebuild,
+      bool &requested_idr_frame
+    ) {
+      if (!config.manual_settings) {
+        return false;
+      }
+      const auto desired = config.manual_settings->pending();
+      if (!desired) {
+        return false;
+      }
+
+      auto updated = config;
+      updated.width = desired->width;
+      updated.height = desired->height;
+      if (updated.framerate != desired->fps) {
+        updated.framerate = desired->fps;
+        updated.framerateX100 = 0;
+      }
+      updated.bitrate = desired->bitrate_kbps;
+
+      if (is_bitrate_only_change(config, *desired) && session && session->reconfigure_bitrate(updated.bitrate)) {
+        config = std::move(updated);
+        requested_idr_frame = true;
+        config.manual_settings->finish(true);
+        return true;
+      }
+
+      auto replacement = build_replacement(updated);
+      const bool applied = replacement && prime_replacement(*replacement);
+      if (applied) {
+        session.swap(replacement);
+        config = std::move(updated);
+        on_rebuild(config);
+        requested_idr_frame = true;
+      }
+      config.manual_settings->finish(applied);
+      release_encoder(std::move(replacement));
+      return applied;
+    }
   }  // namespace
 
   bool supports_manual_video_settings() {
@@ -1590,6 +1689,26 @@ namespace video {
   namespace test_support {
     bool supports_manual_video_settings(const encoder_t &encoder) {
       return encoder_supports_manual_video_settings(encoder);
+    }
+
+    bool apply_manual_video_change(
+      std::unique_ptr<encode_session_t> &session,
+      config_t &config,
+      const std::function<std::unique_ptr<encode_session_t>(const config_t &)> &build_replacement,
+      const std::function<bool(encode_session_t &)> &prime_replacement,
+      const std::function<void(std::unique_ptr<encode_session_t>)> &release_encoder,
+      const std::function<void(const config_t &)> &on_rebuild,
+      bool &requested_idr_frame
+    ) {
+      return manual_video_reconfigure(
+        session,
+        config,
+        build_replacement,
+        prime_replacement,
+        release_encoder,
+        on_rebuild,
+        requested_idr_frame
+      );
     }
 
     std::shared_ptr<const std::string> publish_capture_output(std::string name) {
@@ -2695,28 +2814,21 @@ namespace video {
       bool requested_idr_frame = false;
 
       if (config.manual_settings && !shutdown_event->peek() && !reinit_event.peek()) {
-        if (const auto desired = config.manual_settings->pending()) {
-          auto updated = config;
-          updated.width = desired->width;
-          updated.height = desired->height;
-          if (updated.framerate != desired->fps) {
-            updated.framerate = desired->fps;
-            updated.framerateX100 = 0;
-          }
-          updated.bitrate = desired->bitrate_kbps;
-          auto device = make_encode_device(*disp, encoder, updated);
-          auto replacement = device ? make_encode_session(disp.get(), encoder, updated, disp->width, disp->height, std::move(device)) : nullptr;
-          const bool applied = replacement && prime_encoder(*replacement);
-          if (applied) {
-            session.swap(replacement);
-            config = std::move(updated);
-            max_frametime = frame_wait(config.framerate);
-            mail->event<input::touch_port_t>(mail::touch_port)->raise(make_port(disp.get(), config));
-            requested_idr_frame = true;
-          }
-          config.manual_settings->finish(applied);
-          release_encoder(std::move(replacement));
-        }
+        manual_video_reconfigure(
+          session,
+          config,
+          [&](const config_t &updated) -> std::unique_ptr<encode_session_t> {
+            auto device = make_encode_device(*disp, encoder, updated);
+            return device ? make_encode_session(disp.get(), encoder, updated, disp->width, disp->height, std::move(device)) : nullptr;
+          },
+          prime_encoder,
+          release_encoder,
+          [&](const config_t &applied_config) {
+            max_frametime = frame_wait(applied_config.framerate);
+            mail->event<input::touch_port_t>(mail::touch_port)->raise(make_port(disp.get(), applied_config));
+          },
+          requested_idr_frame
+        );
       }
 
       while (invalidate_ref_frames_events->peek()) {

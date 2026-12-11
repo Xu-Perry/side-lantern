@@ -822,6 +822,31 @@ namespace rtsp_stream {
       }
       return result;
     }
+
+    /**
+     * @brief Attach per-session manual video settings when the client opted in and the encoder supports live updates.
+     *
+     * @param monitor Stream video configuration populated from RTSP ANNOUNCE.
+     * @param manual_video_enabled Whether the client opted in via `sidelantern_manual_video=1`.
+     * @param encoder_supported Whether the active encoder supports live manual video settings.
+     * @param max_bitrate_kbps Host-configured maximum bitrate ceiling in kbps (<= 0 disables clamping).
+     */
+    void attach_manual_video_settings(
+      video::config_t &monitor,
+      bool manual_video_enabled,
+      bool encoder_supported,
+      int max_bitrate_kbps
+    ) {
+      if (!manual_video_enabled || !encoder_supported || monitor.width <= 0 || monitor.height <= 0 || monitor.framerate <= 0) {
+        return;
+      }
+      if (max_bitrate_kbps > 0) {
+        monitor.bitrate = std::min(monitor.bitrate, max_bitrate_kbps);
+      }
+      monitor.manual_settings = std::make_shared<video::manual_video_settings_t>(
+        video::video_settings_t {monitor.width, monitor.height, monitor.framerate, monitor.bitrate}
+      );
+    }
   }  // namespace
 
 #ifdef SUNSHINE_TESTS
@@ -842,6 +867,15 @@ namespace rtsp_stream {
 
     int clamp_packetsize(int requested, int configured_limit, bool via_tailscale) {
       return effective_packetsize(requested, configured_limit, via_tailscale);
+    }
+
+    void configure_manual_video_settings(
+      video::config_t &monitor,
+      bool manual_video_enabled,
+      bool encoder_supported,
+      int max_bitrate_kbps
+    ) {
+      attach_manual_video_settings(monitor, manual_video_enabled, encoder_supported, max_bitrate_kbps);
     }
   }  // namespace test_support
 #endif
@@ -1379,13 +1413,12 @@ namespace rtsp_stream {
     }
 
     config.monitor.required_display_id = session.required_display_id;
-    if (session.manual_video && session.display_claim && video::supports_manual_video_settings() && config.monitor.framerate > 0) {
-      auto &monitor = config.monitor;
-      if (::config::video.max_bitrate > 0) {
-        monitor.bitrate = std::min(monitor.bitrate, ::config::video.max_bitrate);
-      }
-      monitor.manual_settings = std::make_shared<video::manual_video_settings_t>(video::video_settings_t {monitor.width, monitor.height, monitor.framerate, monitor.bitrate});
-    }
+    attach_manual_video_settings(
+      config.monitor,
+      session.manual_video,
+      video::supports_manual_video_settings(),
+      ::config::video.max_bitrate
+    );
     auto stream_session = stream::session::alloc(config, session);
     const auto status = rtsp_server->start_session(stream_session, session, sock.remote_endpoint().address().to_string());
     if (status == 403) {

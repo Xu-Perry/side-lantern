@@ -27,6 +27,8 @@ extern "C" {
 // local includes
 #include <src/config.h>
 #include <src/manual_video_settings.h>
+#include <src/nvenc/nvenc_config.h>
+#include <src/rtsp.h>
 #include <src/video.h>
 
 using namespace std::literals;
@@ -723,3 +725,360 @@ TEST(VideoToolboxEncoderTest, SupportsParallelEncodingForManualVideoSettings) {
   EXPECT_TRUE(video::test_support::supports_manual_video_settings(video::software));
 }
 #endif
+
+namespace {
+  /**
+   * @brief Minimal encode session stub used to verify manual video reconfiguration paths.
+   */
+  class fake_encode_session_t final: public video::encode_session_t {
+  public:
+    /**
+     * @brief Configure whether in-place bitrate reconfiguration should succeed.
+     *
+     * @param allow_in_place True to accept `reconfigure_bitrate()` calls.
+     */
+    explicit fake_encode_session_t(bool allow_in_place):
+        allow_in_place(allow_in_place) {
+    }
+
+    int convert(platf::img_t &) override {
+      return 0;
+    }
+
+    void request_idr_frame() override {
+      ++idr_requests;
+    }
+
+    void request_normal_frame() override {
+      // No-op for unit tests.
+    }
+
+    void invalidate_ref_frames(int64_t, int64_t) override {
+      // No-op for unit tests.
+    }
+
+    bool reconfigure_bitrate(int bitrate_kbps) override {
+      ++reconfigure_calls;
+      last_bitrate_kbps = bitrate_kbps;
+      return allow_in_place;
+    }
+
+    bool allow_in_place = false;  ///< Result returned by reconfigure_bitrate().
+    int reconfigure_calls = 0;  ///< Number of in-place bitrate reconfiguration calls.
+    int last_bitrate_kbps = 0;  ///< Last bitrate requested via reconfigure_bitrate().
+    int idr_requests = 0;  ///< Number of IDR requests received.
+  };
+}  // namespace
+
+TEST(NvencRateControlTest, ClampsBitrateAgainstHostMaxBitrate) {
+  EXPECT_EQ(nvenc::clamp_bitrate_kbps(80000, 0), 80000);
+  EXPECT_EQ(nvenc::clamp_bitrate_kbps(80000, -100), 80000);
+  EXPECT_EQ(nvenc::clamp_bitrate_kbps(80000, 30000), 30000);
+  EXPECT_EQ(nvenc::clamp_bitrate_kbps(15000, 30000), 15000);
+  EXPECT_EQ(nvenc::clamp_bitrate_kbps(-5000, 30000), 0);
+}
+
+TEST(NvencRateControlTest, ComputesAverageBitrateAndCustomVbvBuffer) {
+  const auto clamped = nvenc::compute_rate_control(80000, 30000, 60, 0, true);
+  EXPECT_EQ(clamped.effective_bitrate_kbps, 30000);
+  EXPECT_EQ(clamped.average_bitrate_bps, 30000000U);
+  EXPECT_EQ(clamped.vbv_buffer_size_bits, 500000U);
+
+  const auto with_vbv_boost = nvenc::compute_rate_control(24000, 0, 60, 25, true);
+  EXPECT_EQ(with_vbv_boost.effective_bitrate_kbps, 24000);
+  EXPECT_EQ(with_vbv_boost.average_bitrate_bps, 24000000U);
+  EXPECT_EQ(with_vbv_boost.vbv_buffer_size_bits, 500000U);
+
+  const auto no_custom_vbv = nvenc::compute_rate_control(24000, 0, 60, 25, false);
+  EXPECT_EQ(no_custom_vbv.average_bitrate_bps, 24000000U);
+  EXPECT_EQ(no_custom_vbv.vbv_buffer_size_bits, 0U);
+
+  const auto invalid_fps = nvenc::compute_rate_control(24000, 0, 0, 25, true);
+  EXPECT_EQ(invalid_fps.average_bitrate_bps, 24000000U);
+  EXPECT_EQ(invalid_fps.vbv_buffer_size_bits, 0U);
+
+  const auto huge_bitrate = nvenc::compute_rate_control(std::numeric_limits<int>::max(), 0, 60, 50, true);
+  EXPECT_EQ(huge_bitrate.average_bitrate_bps, std::numeric_limits<std::uint32_t>::max());
+  EXPECT_GT(huge_bitrate.vbv_buffer_size_bits, 0U);
+}
+
+TEST(ManualVideoSessionSetupTest, AllocatesSettingsWithoutDisplayClaimAndClampsInitialBitrate) {
+  video::config_t monitor {};
+  monitor.width = 1920;
+  monitor.height = 1080;
+  monitor.framerate = 60;
+  monitor.bitrate = 80000;
+
+  rtsp_stream::test_support::configure_manual_video_settings(monitor, true, true, 30000);
+  ASSERT_NE(monitor.manual_settings, nullptr);
+  EXPECT_EQ(monitor.bitrate, 30000);
+  const auto snapshot = monitor.manual_settings->snapshot();
+  EXPECT_EQ(snapshot.current, (video::video_settings_t {1920, 1080, 60, 30000}));
+  EXPECT_EQ(snapshot.status, "idle");
+
+  video::config_t uncapped {};
+  uncapped.width = 2560;
+  uncapped.height = 1440;
+  uncapped.framerate = 120;
+  uncapped.bitrate = 50000;
+  rtsp_stream::test_support::configure_manual_video_settings(uncapped, true, true, 0);
+  ASSERT_NE(uncapped.manual_settings, nullptr);
+  EXPECT_EQ(uncapped.bitrate, 50000);
+  EXPECT_EQ(uncapped.manual_settings->snapshot().current.bitrate_kbps, 50000);
+}
+
+TEST(ManualVideoSessionSetupTest, SkipsAllocationWhenOptOutUnsupportedOrInvalidGeometry) {
+  const auto run_case = [](bool opt_in, bool supported, int width, int height, int fps) {
+    video::config_t monitor {};
+    monitor.width = width;
+    monitor.height = height;
+    monitor.framerate = fps;
+    monitor.bitrate = 20000;
+    rtsp_stream::test_support::configure_manual_video_settings(monitor, opt_in, supported, 10000);
+    EXPECT_EQ(monitor.manual_settings, nullptr);
+    EXPECT_EQ(monitor.bitrate, 20000);
+  };
+
+  run_case(false, true, 1920, 1080, 60);
+  run_case(true, false, 1920, 1080, 60);
+  run_case(true, true, 0, 1080, 60);
+  run_case(true, true, 1920, 0, 60);
+  run_case(true, true, 1920, 1080, 0);
+}
+
+TEST(ManualVideoReconfigureTest, ReconfiguresBitrateInPlaceWithoutRebuildingEncoder) {
+  video::config_t config {};
+  config.width = 1920;
+  config.height = 1080;
+  config.framerate = 60;
+  config.framerateX100 = 5994;
+  config.bitrate = 60000;
+  config.manual_settings = std::make_shared<video::manual_video_settings_t>(video::video_settings_t {1920, 1080, 60, 60000});
+  ASSERT_TRUE(config.manual_settings->request({1920, 1080, 60, 15000}));
+
+  auto raw_session = std::make_unique<fake_encode_session_t>(true);
+  auto *session_ptr = raw_session.get();
+  std::unique_ptr<video::encode_session_t> session = std::move(raw_session);
+
+  int build_calls = 0;
+  int prime_calls = 0;
+  int release_calls = 0;
+  int rebuild_notifications = 0;
+  bool requested_idr = false;
+
+  const bool applied = video::test_support::apply_manual_video_change(
+    session,
+    config,
+    [&](const video::config_t &) -> std::unique_ptr<video::encode_session_t> {
+      ++build_calls;
+      return std::make_unique<fake_encode_session_t>(false);
+    },
+    [&](video::encode_session_t &) {
+      ++prime_calls;
+      return true;
+    },
+    [&](std::unique_ptr<video::encode_session_t>) {
+      ++release_calls;
+    },
+    [&](const video::config_t &) {
+      ++rebuild_notifications;
+    },
+    requested_idr
+  );
+
+  EXPECT_TRUE(applied);
+  EXPECT_EQ(session.get(), session_ptr);
+  EXPECT_EQ(session_ptr->reconfigure_calls, 1);
+  EXPECT_EQ(session_ptr->last_bitrate_kbps, 15000);
+  EXPECT_EQ(build_calls, 0);
+  EXPECT_EQ(prime_calls, 0);
+  EXPECT_EQ(release_calls, 0);
+  EXPECT_EQ(rebuild_notifications, 0);
+  EXPECT_TRUE(requested_idr);
+  EXPECT_EQ(config.bitrate, 15000);
+  EXPECT_EQ(config.framerateX100, 5994);
+  EXPECT_EQ(config.manual_settings->snapshot().current, (video::video_settings_t {1920, 1080, 60, 15000}));
+  EXPECT_EQ(config.manual_settings->snapshot().status, "applied");
+}
+
+TEST(ManualVideoReconfigureTest, FallsBackToFullRebuildWhenInPlaceReconfigureFails) {
+  video::config_t config {};
+  config.width = 1920;
+  config.height = 1080;
+  config.framerate = 60;
+  config.bitrate = 60000;
+  config.manual_settings = std::make_shared<video::manual_video_settings_t>(video::video_settings_t {1920, 1080, 60, 60000});
+  ASSERT_TRUE(config.manual_settings->request({1920, 1080, 60, 20000}));
+
+  auto initial = std::make_unique<fake_encode_session_t>(false);
+  auto *initial_ptr = initial.get();
+  std::unique_ptr<video::encode_session_t> session = std::move(initial);
+  video::encode_session_t *replacement_ptr = nullptr;
+  video::encode_session_t *released_ptr = nullptr;
+  int rebuild_notifications = 0;
+  bool requested_idr = false;
+
+  const bool applied = video::test_support::apply_manual_video_change(
+    session,
+    config,
+    [&](const video::config_t &updated) -> std::unique_ptr<video::encode_session_t> {
+      EXPECT_EQ(updated.bitrate, 20000);
+      auto next = std::make_unique<fake_encode_session_t>(true);
+      replacement_ptr = next.get();
+      return next;
+    },
+    [&](video::encode_session_t &candidate) {
+      EXPECT_EQ(&candidate, replacement_ptr);
+      return true;
+    },
+    [&](std::unique_ptr<video::encode_session_t> previous) {
+      released_ptr = previous.get();
+    },
+    [&](const video::config_t &applied_config) {
+      ++rebuild_notifications;
+      EXPECT_EQ(applied_config.bitrate, 20000);
+    },
+    requested_idr
+  );
+
+  EXPECT_TRUE(applied);
+  EXPECT_EQ(session.get(), replacement_ptr);
+  EXPECT_EQ(released_ptr, initial_ptr);
+  EXPECT_EQ(rebuild_notifications, 1);
+  EXPECT_TRUE(requested_idr);
+  EXPECT_EQ(config.bitrate, 20000);
+  EXPECT_EQ(config.manual_settings->snapshot().current.bitrate_kbps, 20000);
+  EXPECT_EQ(config.manual_settings->snapshot().status, "applied");
+}
+
+TEST(ManualVideoReconfigureTest, PreservesSessionAndMarksRejectedWhenFallbackPrimeFails) {
+  video::config_t config {};
+  config.width = 1920;
+  config.height = 1080;
+  config.framerate = 60;
+  config.bitrate = 60000;
+  config.manual_settings = std::make_shared<video::manual_video_settings_t>(video::video_settings_t {1920, 1080, 60, 60000});
+  ASSERT_TRUE(config.manual_settings->request({1920, 1080, 60, 20000}));
+
+  auto initial = std::make_unique<fake_encode_session_t>(false);
+  auto *initial_ptr = initial.get();
+  std::unique_ptr<video::encode_session_t> session = std::move(initial);
+  video::encode_session_t *failed_replacement_ptr = nullptr;
+  video::encode_session_t *released_ptr = nullptr;
+  int rebuild_notifications = 0;
+  bool requested_idr = false;
+
+  const bool applied = video::test_support::apply_manual_video_change(
+    session,
+    config,
+    [&](const video::config_t &) -> std::unique_ptr<video::encode_session_t> {
+      auto next = std::make_unique<fake_encode_session_t>(true);
+      failed_replacement_ptr = next.get();
+      return next;
+    },
+    [&](video::encode_session_t &) {
+      return false;
+    },
+    [&](std::unique_ptr<video::encode_session_t> discarded) {
+      released_ptr = discarded.get();
+    },
+    [&](const video::config_t &) {
+      ++rebuild_notifications;
+    },
+    requested_idr
+  );
+
+  EXPECT_FALSE(applied);
+  EXPECT_EQ(session.get(), initial_ptr);
+  EXPECT_EQ(released_ptr, failed_replacement_ptr);
+  EXPECT_EQ(rebuild_notifications, 0);
+  EXPECT_FALSE(requested_idr);
+  EXPECT_EQ(config.bitrate, 60000);
+  EXPECT_EQ(config.manual_settings->snapshot().current.bitrate_kbps, 60000);
+  EXPECT_EQ(config.manual_settings->snapshot().status, "rejected");
+}
+
+TEST(ManualVideoReconfigureTest, RebuildsEncoderDirectlyWhenResolutionOrFpsChanges) {
+  video::config_t config {};
+  config.width = 1920;
+  config.height = 1080;
+  config.framerate = 60;
+  config.framerateX100 = 5994;
+  config.bitrate = 30000;
+  config.manual_settings = std::make_shared<video::manual_video_settings_t>(video::video_settings_t {1920, 1080, 60, 30000});
+  ASSERT_TRUE(config.manual_settings->request({1280, 720, 30, 12000}));
+
+  auto initial = std::make_unique<fake_encode_session_t>(true);
+  int initial_reconfigure_calls = 0;
+  std::unique_ptr<video::encode_session_t> session = std::move(initial);
+  video::encode_session_t *replacement_ptr = nullptr;
+  bool requested_idr = false;
+  int rebuild_notifications = 0;
+
+  const bool applied = video::test_support::apply_manual_video_change(
+    session,
+    config,
+    [&](const video::config_t &updated) -> std::unique_ptr<video::encode_session_t> {
+      EXPECT_EQ(updated.width, 1280);
+      EXPECT_EQ(updated.height, 720);
+      EXPECT_EQ(updated.framerate, 30);
+      EXPECT_EQ(updated.framerateX100, 0);
+      EXPECT_EQ(updated.bitrate, 12000);
+      auto next = std::make_unique<fake_encode_session_t>(true);
+      replacement_ptr = next.get();
+      return next;
+    },
+    [&](video::encode_session_t &) {
+      return true;
+    },
+    [&](std::unique_ptr<video::encode_session_t> previous) {
+      if (auto *fake = dynamic_cast<fake_encode_session_t *>(previous.get())) {
+        initial_reconfigure_calls = fake->reconfigure_calls;
+      }
+    },
+    [&](const video::config_t &) {
+      ++rebuild_notifications;
+    },
+    requested_idr
+  );
+
+  EXPECT_TRUE(applied);
+  EXPECT_EQ(initial_reconfigure_calls, 0);
+  EXPECT_EQ(session.get(), replacement_ptr);
+  EXPECT_EQ(rebuild_notifications, 1);
+  EXPECT_TRUE(requested_idr);
+  EXPECT_EQ(config.width, 1280);
+  EXPECT_EQ(config.height, 720);
+  EXPECT_EQ(config.framerate, 30);
+  EXPECT_EQ(config.framerateX100, 0);
+  EXPECT_EQ(config.bitrate, 12000);
+  EXPECT_EQ(config.manual_settings->snapshot().current, (video::video_settings_t {1280, 720, 30, 12000}));
+  EXPECT_EQ(config.manual_settings->snapshot().status, "applied");
+}
+
+TEST(ManualVideoReconfigureTest, ReturnsFalseWhenNoPendingChange) {
+  video::config_t config {};
+  std::unique_ptr<video::encode_session_t> session = std::make_unique<fake_encode_session_t>(true);
+  bool requested_idr = false;
+  auto noop_build = [](const video::config_t &) -> std::unique_ptr<video::encode_session_t> {
+    ADD_FAILURE() << "Unexpected encoder rebuild";
+    return nullptr;
+  };
+  auto noop_prime = [](video::encode_session_t &) {
+    ADD_FAILURE() << "Unexpected encoder prime";
+    return false;
+  };
+  auto noop_release = [](std::unique_ptr<video::encode_session_t>) {
+    ADD_FAILURE() << "Unexpected encoder release";
+  };
+  auto noop_rebuild = [](const video::config_t &) {
+    ADD_FAILURE() << "Unexpected rebuild callback";
+  };
+
+  EXPECT_FALSE(video::test_support::apply_manual_video_change(session, config, noop_build, noop_prime, noop_release, noop_rebuild, requested_idr));
+  EXPECT_FALSE(requested_idr);
+
+  config.manual_settings = std::make_shared<video::manual_video_settings_t>(video::video_settings_t {1920, 1080, 60, 20000});
+  EXPECT_FALSE(video::test_support::apply_manual_video_change(session, config, noop_build, noop_prime, noop_release, noop_rebuild, requested_idr));
+  EXPECT_FALSE(requested_idr);
+}
