@@ -10,8 +10,41 @@
 #import "OnScreenControls.h"
 
 NSString * const kSideLanternTouchModeKey = @"SideLantern.TouchMode";
+NSString * const kSideLanternRemoteBitrateKey = @"SideLantern.RemoteBitrateKbps";
+NSInteger const kSideLanternMinBitrateKbps = 500;
+NSInteger const kSideLanternMaxBitrateKbps = 150000;
+NSInteger const kSideLanternDefaultRemoteBitrateKbps = 15000;
 
 @implementation TemporarySettings
+
++ (NSInteger)clampedBitrate:(NSInteger)bitrate {
+    if (bitrate < kSideLanternMinBitrateKbps) {
+        return kSideLanternMinBitrateKbps;
+    }
+    if (bitrate > kSideLanternMaxBitrateKbps) {
+        return kSideLanternMaxBitrateKbps;
+    }
+    return bitrate;
+}
+
++ (NSInteger)defaultRemoteBitrateForLANBitrate:(NSInteger)lanBitrate {
+    if (lanBitrate <= 0) {
+        return kSideLanternDefaultRemoteBitrateKbps;
+    }
+    return [self clampedBitrate:MIN(lanBitrate, kSideLanternDefaultRemoteBitrateKbps)];
+}
+
++ (BOOL)hasExplicitRemoteBitrateInUserDefaults:(NSUserDefaults *)defaults {
+    id saved = [defaults objectForKey:kSideLanternRemoteBitrateKey];
+    return [saved isKindOfClass:[NSNumber class]] && [(NSNumber *)saved integerValue] > 0;
+}
+
++ (NSInteger)resolvedRemoteBitrateFromUserDefaults:(NSUserDefaults *)defaults lanBitrate:(NSInteger)lanBitrate {
+    if ([self hasExplicitRemoteBitrateInUserDefaults:defaults]) {
+        return [self clampedBitrate:[[defaults objectForKey:kSideLanternRemoteBitrateKey] integerValue]];
+    }
+    return [self defaultRemoteBitrateForLANBitrate:lanBitrate];
+}
 
 - (id) initFromSettings:(Settings*)settings {
     self = [self init];
@@ -97,8 +130,20 @@ NSString * const kSideLanternTouchModeKey = @"SideLantern.TouchMode";
     self.absoluteTouchMode = (self.touchMode == TouchModeAbsolute);
     self.statsOverlay = settings.statsOverlay;
 #endif
+#if TARGET_OS_TV
+    // tvOS has no Remote bitrate UI; preserve the user's configured bitrate unless explicitly overridden.
+    if ([TemporarySettings hasExplicitRemoteBitrateInUserDefaults:[NSUserDefaults standardUserDefaults]]) {
+        self.remoteBitrate = @([TemporarySettings resolvedRemoteBitrateFromUserDefaults:[NSUserDefaults standardUserDefaults]
+                                                                             lanBitrate:self.bitrate.integerValue]);
+    } else {
+        self.remoteBitrate = self.bitrate;
+    }
+#else
+    self.remoteBitrate = @([TemporarySettings resolvedRemoteBitrateFromUserDefaults:[NSUserDefaults standardUserDefaults]
+                                                                         lanBitrate:self.bitrate.integerValue]);
+#endif
     self.uniqueId = settings.uniqueId;
-    
+
     return self;
 }
 

@@ -32,4 +32,5 @@ typedef NS_OPTIONS(NSUInteger, ManualVideoFields) {
 @end
 
 NSURLRequest *ManualVideoRequest(NSURL *baseURL, NSString *sessionIdentifier, ManualVideoSettings *settings);
+NSURLRequest *ManualVideoRequestWithTimeout(NSURL *baseURL, NSString *sessionIdentifier, ManualVideoSettings *settings, NSTimeInterval timeout);
 NSString *ManualVideoErrorText(NSString *reason);

@@ -38,6 +38,8 @@
 
 - (TemporarySettings*) getSettings;
 - (void)saveVideoWidth:(NSNumber *)width height:(NSNumber *)height framerate:(NSNumber *)framerate bitrate:(NSNumber *)bitrate;
+- (void)saveRemoteBitrate:(NSInteger)remoteBitrate;
+- (void)saveVideoBitrate:(NSInteger)bitrate forRemoteRoute:(BOOL)isRemote;
 - (void)saveLiveControls:(NSNumber *)controls statistics:(NSNumber *)statistics;
 - (void)saveAbsoluteTouchMode:(BOOL)absoluteTouchMode;
 - (void)saveTouchMode:(TouchMode)touchMode;

@@ -17,6 +17,7 @@
 @property NSString* appName;
 @property (nonatomic, copy) NSString *sideLanternMode;
 @property (nonatomic) BOOL manualVideoEnabled;
+@property (nonatomic) BOOL remoteRoute;
 @property (nonatomic, strong) TemporaryHost *settingsHost;
 @property NSString* rtspSessionUrl;
 @property int serverCodecModeSupport;

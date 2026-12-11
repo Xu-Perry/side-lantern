@@ -1,5 +1,6 @@
 #import "TailscaleManager.h"
 #import "TemporaryHost.h"
+#import "Utils.h"
 #import <UIKit/UIKit.h>
 #if !TARGET_OS_TV
 #import <Network/Network.h>
@@ -308,6 +309,10 @@ static NSString *TailscaleNormalizedHostName(NSString * _Nullable name) {
     }
 }
 
+- (BOOL)isLoopbackTargetForUUID:(nullable NSString *)uuid {
+    return [self isProxyingHostUUID:uuid];
+}
+
 - (BOOL)isProxiedLoopbackAddress:(nullable NSString *)addressPortString {
     if (!TailscaleIsLoopbackAddress(addressPortString)) {
         return NO;
@@ -317,6 +322,44 @@ static NSString *TailscaleNormalizedHostName(NSString * _Nullable name) {
                _state.phase == TailscalePhaseRunning &&
                !_isRecovering;
     }
+}
+
+- (BOOL)isRemoteRouteForAddress:(nullable NSString *)addressPortString
+                       hostUUID:(nullable NSString *)hostUUID
+                      vpnActive:(BOOL)vpnActive {
+    BOOL onLinkLAN = [Utils isAddressOnLocalEnInterface:addressPortString];
+    return [self isRemoteRouteForAddress:addressPortString
+                                hostUUID:hostUUID
+                               vpnActive:vpnActive
+                               onLinkLAN:onLinkLAN];
+}
+
+- (BOOL)isRemoteRouteForAddress:(nullable NSString *)addressPortString
+                       hostUUID:(nullable NSString *)hostUUID
+                      vpnActive:(BOOL)vpnActive
+                      onLinkLAN:(BOOL)onLinkLAN {
+    if (TailscaleIsCGNATAddress(addressPortString)) {
+        return YES;
+    }
+    if ([self isProxiedLoopbackAddress:addressPortString]) {
+        return YES;
+    }
+    if (TailscaleIsLoopbackAddress(addressPortString) && [self isLoopbackTargetForUUID:hostUUID]) {
+        return YES;
+    }
+    if (addressPortString.length == 0 && [self isLoopbackTargetForUUID:hostUUID]) {
+        return YES;
+    }
+    if (vpnActive && !onLinkLAN) {
+        return YES;
+    }
+    if (!onLinkLAN && !TailscaleIsPrivateLANAddress(addressPortString) && !TailscaleIsLoopbackAddress(addressPortString)) {
+        TailscaleHostRoute route = [self hostRouteForUUID:hostUUID];
+        if (route == TailscaleHostRouteTailscaleDirect || route == TailscaleHostRouteTailscaleRelay) {
+            return YES;
+        }
+    }
+    return NO;
 }
 
 #pragma mark - Host Bindings & Route Tracking

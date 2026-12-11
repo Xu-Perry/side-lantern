@@ -26,6 +26,8 @@
 "settings.host_resolution" = "串流分辨率：%ld × %ld";
 "settings.framerate" = "帧率";
 "settings.bitrate_format" = "码率：%.1f Mbps";
+"settings.lan_bitrate_format" = "局域网码率：%.1f Mbps";
+"settings.remote_bitrate_format" = "远程（Tailscale）码率：%.1f Mbps";
 "settings.touch" = "触控模式";
 "settings.controls" = "屏幕控制器";
 "settings.optimize" = "优化游戏设置";

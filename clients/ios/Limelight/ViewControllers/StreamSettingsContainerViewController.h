@@ -13,6 +13,7 @@
 @property (nonatomic, copy) void (^exitStreamHandler)(void);
 @property (nonatomic, copy) void (^videoSettingsChanged)(ManualVideoSettings *settings, ManualVideoFields fields);
 @property (nonatomic) BOOL onScreenControlsAvailable;
+@property (nonatomic) BOOL remoteRoute;
 @property (nonatomic) BOOL keyboardVisible;
 @property (nonatomic) BOOL bottomSheetMode;
 @property (nonatomic, copy) void (^keyboardToggleHandler)(void);
@@ -26,4 +27,10 @@
 - (void)animateDismissalWithCompletion:(void (^)(void))completion;
 - (void)saveSettings;
 - (void)updateManualVideoSettings:(ManualVideoSettings *)settings available:(BOOL)available updating:(BOOL)updating message:(NSString *)message;
+- (void)updateManualVideoSettings:(ManualVideoSettings *)settings
+                        available:(BOOL)available
+                         updating:(BOOL)updating
+                          message:(NSString *)message
+                          isError:(BOOL)isError
+           confirmedBitrateBudget:(NSInteger)confirmedBitrateBudget;
 @end

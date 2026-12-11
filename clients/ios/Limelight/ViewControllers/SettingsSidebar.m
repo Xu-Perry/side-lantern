@@ -30,6 +30,7 @@
     if (_parent == nil || !streaming) return;
     _container = [[StreamSettingsContainerViewController alloc] initWithStoryboard:_overlayParent.storyboard host:host];
     _container.onScreenControlsAvailable = self.onScreenControlsAvailable;
+    _container.remoteRoute = self.remoteRoute;
     _container.keyboardVisible = self.keyboardVisible;
     _container.bottomSheetMode = self.bottomSheetMode;
     __weak typeof(self) weakSelf = self;
@@ -112,7 +113,26 @@
     _container.onScreenControlsAvailable = onScreenControlsAvailable;
 }
 
+- (void)setRemoteRoute:(BOOL)remoteRoute {
+    _remoteRoute = remoteRoute;
+    _container.remoteRoute = remoteRoute;
+}
+
 - (void)updateManualVideoSettings:(ManualVideoSettings *)settings available:(BOOL)available updating:(BOOL)updating message:(NSString *)message {
-    [_container updateManualVideoSettings:settings available:available updating:updating message:message];
+    [self updateManualVideoSettings:settings available:available updating:updating message:message isError:NO confirmedBitrateBudget:0];
+}
+
+- (void)updateManualVideoSettings:(ManualVideoSettings *)settings
+                        available:(BOOL)available
+                         updating:(BOOL)updating
+                          message:(NSString *)message
+                          isError:(BOOL)isError
+           confirmedBitrateBudget:(NSInteger)confirmedBitrateBudget {
+    [_container updateManualVideoSettings:settings
+                                available:available
+                                 updating:updating
+                                  message:message
+                                  isError:isError
+                   confirmedBitrateBudget:confirmedBitrateBudget];
 }
 @end
