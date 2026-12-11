@@ -24,8 +24,9 @@ namespace stream {
 }
 
 namespace video {
+  struct config_t;
   class manual_video_settings_t;
-}
+}  // namespace video
 
 namespace platf {
   class deinit_t;
@@ -222,6 +223,21 @@ namespace rtsp_stream {
      * @return Effective RTP packet size in bytes.
      */
     int clamp_packetsize(int requested, int configured_limit, bool via_tailscale);
+
+    /**
+     * @brief Attach per-session manual video settings when the client opted in and the encoder supports live updates.
+     *
+     * @param monitor Stream video configuration populated from RTSP ANNOUNCE.
+     * @param manual_video_enabled Whether the client opted in via `sidelantern_manual_video=1`.
+     * @param encoder_supported Whether the active encoder supports live manual video settings.
+     * @param max_bitrate_kbps Host-configured maximum bitrate ceiling in kbps (<= 0 disables clamping).
+     */
+    void configure_manual_video_settings(
+      video::config_t &monitor,
+      bool manual_video_enabled,
+      bool encoder_supported,
+      int max_bitrate_kbps
+    );
   }  // namespace test_support
 #endif
 }  // namespace rtsp_stream

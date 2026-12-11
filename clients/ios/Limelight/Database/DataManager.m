@@ -119,6 +119,20 @@
     }];
 }
 
+- (void)saveRemoteBitrate:(NSInteger)remoteBitrate {
+    NSInteger clamped = [TemporarySettings clampedBitrate:remoteBitrate];
+    [[NSUserDefaults standardUserDefaults] setInteger:clamped forKey:kSideLanternRemoteBitrateKey];
+}
+
+- (void)saveVideoBitrate:(NSInteger)bitrate forRemoteRoute:(BOOL)isRemote {
+    NSInteger clamped = [TemporarySettings clampedBitrate:bitrate];
+    if (isRemote) {
+        [self saveRemoteBitrate:clamped];
+    } else {
+        [self saveVideoWidth:nil height:nil framerate:nil bitrate:@(clamped)];
+    }
+}
+
 - (void)saveLiveControls:(NSNumber *)controls statistics:(NSNumber *)statistics {
     [_managedObjectContext performBlockAndWait:^{
         Settings *settings = [self retrieveSettings];

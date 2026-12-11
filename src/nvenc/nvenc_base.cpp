@@ -272,12 +272,20 @@ namespace NVENC_NAMESPACE {
     }
 
     enc_config.rcParams.enableAQ = config.adaptive_quantization;
-    enc_config.rcParams.averageBitRate = client_config.bitrate * 1000;
-    if (get_encoder_cap(encode_guid, NV_ENC_CAPS_SUPPORT_CUSTOM_VBV_BUF_SIZE)) {
-      enc_config.rcParams.vbvBufferSize = client_config.bitrate * 1000 / client_config.framerate;
-      if (config.vbv_percentage_increase > 0) {
-        enc_config.rcParams.vbvBufferSize += enc_config.rcParams.vbvBufferSize * config.vbv_percentage_increase / 100;
-      }
+    const bool custom_vbv_supported = get_encoder_cap(encode_guid, NV_ENC_CAPS_SUPPORT_CUSTOM_VBV_BUF_SIZE) != 0;
+    encoder_params.framerate = client_config.framerate;
+    encoder_params.vbv_percentage_increase = config.vbv_percentage_increase;
+    encoder_params.custom_vbv_buf_size = custom_vbv_supported;
+    const auto rc = ::nvenc::compute_rate_control(
+      client_config.bitrate,
+      ::config::video.max_bitrate,
+      client_config.framerate,
+      config.vbv_percentage_increase,
+      custom_vbv_supported
+    );
+    enc_config.rcParams.averageBitRate = rc.average_bitrate_bps;
+    if (custom_vbv_supported) {
+      enc_config.rcParams.vbvBufferSize = rc.vbv_buffer_size_bits;
     }
   }
 
@@ -671,9 +679,16 @@ namespace NVENC_NAMESPACE {
       return false;
     }
 
-    auto frame_size_format = stat_trackers::two_digits_after_decimal();
-    BOOST_LOG(debug) << "NvEnc: requested encoded frame size "
-                     << frame_size_format % (client_config.bitrate / 8. / client_config.framerate) << " kB";
+    active_init_params = init_params;
+    active_enc_config = enc_config;
+    active_init_params.encodeConfig = &active_enc_config;
+
+    const int effective_bitrate_kbps = ::nvenc::clamp_bitrate_kbps(client_config.bitrate, ::config::video.max_bitrate);
+    if (client_config.framerate > 0) {
+      auto frame_size_format = stat_trackers::two_digits_after_decimal();
+      BOOST_LOG(debug) << "NvEnc: requested encoded frame size "
+                       << frame_size_format % (effective_bitrate_kbps / 8. / client_config.framerate) << " kB";
+    }
     log_created_encoder(init_params, enc_config, config, client_config, buffer_format);
 
     encoder_state = {};
@@ -710,6 +725,8 @@ namespace NVENC_NAMESPACE {
 
     encoder_state = {};
     encoder_params = {};
+    active_init_params = {};
+    active_enc_config = {};
   }
 
   ::nvenc::nvenc_encoded_frame nvenc_base::encode_frame(uint64_t frame_index, bool force_idr) {
@@ -830,6 +847,54 @@ namespace NVENC_NAMESPACE {
       }
     }
 
+    return true;
+  }
+
+  bool nvenc_base::reconfigure_bitrate(int bitrate_kbps) {
+    if (!encoder || !nvenc || !nvenc->nvEncReconfigureEncoder || bitrate_kbps <= 0 || active_init_params.version == 0) {
+      return false;
+    }
+
+    const auto rc = ::nvenc::compute_rate_control(
+      bitrate_kbps,
+      ::config::video.max_bitrate,
+      encoder_params.framerate,
+      encoder_params.vbv_percentage_increase,
+      encoder_params.custom_vbv_buf_size
+    );
+    if (rc.average_bitrate_bps == 0) {
+      return false;
+    }
+
+    NV_ENC_CONFIG updated_enc_config = active_enc_config;
+    updated_enc_config.version = NV_ENC_CONFIG_VER;
+    updated_enc_config.rcParams.averageBitRate = rc.average_bitrate_bps;
+    if (encoder_params.custom_vbv_buf_size) {
+      updated_enc_config.rcParams.vbvBufferSize = rc.vbv_buffer_size_bits;
+      if (updated_enc_config.rcParams.vbvInitialDelay > rc.vbv_buffer_size_bits) {
+        updated_enc_config.rcParams.vbvInitialDelay = rc.vbv_buffer_size_bits;
+      }
+    }
+
+    NV_ENC_RECONFIGURE_PARAMS reconfigure_params = {.version = NV_ENC_RECONFIGURE_PARAMS_VER};
+    reconfigure_params.reInitEncodeParams = active_init_params;
+    reconfigure_params.reInitEncodeParams.version = NV_ENC_INITIALIZE_PARAMS_VER;
+    reconfigure_params.reInitEncodeParams.encodeConfig = &updated_enc_config;
+    reconfigure_params.forceIDR = 1;
+
+    auto status = nvenc->nvEncReconfigureEncoder(encoder, &reconfigure_params);
+    if (status == NV_ENC_ERR_INVALID_PARAM || status == NV_ENC_ERR_UNSUPPORTED_PARAM) {
+      reconfigure_params.resetEncoder = 1;
+      status = nvenc->nvEncReconfigureEncoder(encoder, &reconfigure_params);
+    }
+    if (nvenc_failed(status)) {
+      BOOST_LOG(warning) << "NvEnc: NvEncReconfigureEncoder() failed: " << last_nvenc_error_string;
+      return false;
+    }
+
+    active_enc_config = updated_enc_config;
+    active_init_params.encodeConfig = &active_enc_config;
+    BOOST_LOG(info) << "NvEnc: reconfigured bitrate in place to " << rc.effective_bitrate_kbps << " kbps";
     return true;
   }
 

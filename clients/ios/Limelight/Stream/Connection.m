@@ -458,8 +458,9 @@ void ClSetControllerLED(uint16_t controllerNumber, uint8_t r, uint8_t g, uint8_t
 #if !TARGET_OS_TV
     isEmbeddedTailscaleProxy = [TailscaleManager.sharedManager isProxiedLoopbackAddress:config.host];
 #endif
-    if ([Utils isActiveNetworkVPN] || isEmbeddedTailscaleProxy) {
-        // Force remote streaming mode and 1024B packet size when over VPN or embedded Tailscale (1280B MTU)
+    BOOL isVpnRemote = [Utils isActiveNetworkVPN] && ![Utils isAddressOnLocalEnInterface:config.host];
+    if (config.remoteRoute || isVpnRemote || isEmbeddedTailscaleProxy) {
+        // Force remote streaming mode and 1024B packet size when over VPN or Tailscale (1280B MTU)
         _streamConfig.streamingRemotely = STREAM_CFG_REMOTE;
         _streamConfig.packetSize = 1024;
     }

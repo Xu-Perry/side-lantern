@@ -11,6 +11,8 @@ typedef void (^ManualVideoSchedule)(NSTimeInterval delay, void (^operation)(void
 @property (nonatomic, readonly) BOOL available;
 @property (nonatomic, readonly) ManualVideoResponse *response;
 @property (nonatomic, readonly) ManualVideoFields appliedFields;
+@property (nonatomic, readonly) NSInteger appliedBitrateBudget;
+@property (nonatomic) NSTimeInterval operationTimeout;
 @property (nonatomic, readonly) NSString *statusText;
 @property (nonatomic, copy) void (^stateChanged)(ManualVideoController *controller);
 - (instancetype)initWithTransport:(ManualVideoTransport)transport schedule:(ManualVideoSchedule)schedule;

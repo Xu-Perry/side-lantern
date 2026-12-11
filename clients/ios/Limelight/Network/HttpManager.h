@@ -14,6 +14,8 @@
 
 @interface HttpManager : NSObject <NSURLSessionDelegate, NSURLSessionTaskDelegate>
 
+@property (nonatomic) BOOL remoteRoute;
+
 - (id) initWithHost:(TemporaryHost*) host;
 - (id) initWithAddress:(NSString*) hostAddressPortString httpsPort:(unsigned short) httpsPort serverCert:(NSData*) serverCert;
 - (void) setServerCert:(NSData*) serverCert;

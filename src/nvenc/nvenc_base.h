@@ -92,6 +92,14 @@ namespace NVENC_NAMESPACE {
      */
     bool invalidate_ref_frames(uint64_t first_frame, uint64_t last_frame) override;
 
+    /**
+     * @brief Reconfigure the active encoder target bitrate in place via `NvEncReconfigureEncoder()`.
+     *
+     * @param bitrate_kbps Target video bitrate in kilobits per second before host ceiling clamping.
+     * @return `true` on success, `false` when in-place reconfiguration is unavailable or rejected by the driver.
+     */
+    bool reconfigure_bitrate(int bitrate_kbps) override;
+
   protected:
     /**
      * @brief Required. Used for loading NvEnc library and setting `nvenc` variable with `NvEncodeAPICreateInstance()`.
@@ -140,12 +148,15 @@ namespace NVENC_NAMESPACE {
     encoder_session_t *encoder = nullptr;  ///< Opaque NVENC encoder session handle returned by the driver.
 
     struct {
-      uint32_t width = 0;
-      uint32_t height = 0;
-      NV_ENC_BUFFER_FORMAT buffer_format = NV_ENC_BUFFER_FORMAT_UNDEFINED;
-      uint32_t ref_frames_in_dpb = 0;
-      bool rfi = false;
-    } encoder_params;  ///< Current encoder dimensions, pixel format, and reference-frame settings.
+      uint32_t width = 0;  ///< Encoded frame width in pixels.
+      uint32_t height = 0;  ///< Encoded frame height in pixels.
+      NV_ENC_BUFFER_FORMAT buffer_format = NV_ENC_BUFFER_FORMAT_UNDEFINED;  ///< NVENC input buffer pixel format.
+      uint32_t ref_frames_in_dpb = 0;  ///< Reference frames retained in the DPB.
+      bool rfi = false;  ///< Whether reference-frame invalidation is enabled.
+      int framerate = 0;  ///< Target frame rate in frames per second used for VBV sizing.
+      int vbv_percentage_increase = 0;  ///< Configured percentage increase over single-frame VBV size.
+      bool custom_vbv_buf_size = false;  ///< Whether the GPU supports custom VBV buffer sizing.
+    } encoder_params;  ///< Current encoder dimensions, pixel format, rate-control, and reference-frame settings.
 
     std::string last_nvenc_error_string;  ///< Last NVENC error string.
 
@@ -345,6 +356,8 @@ namespace NVENC_NAMESPACE {
     ) const;
 
     NV_ENC_OUTPUT_PTR output_bitstream = nullptr;
+    NV_ENC_INITIALIZE_PARAMS active_init_params = {};  ///< Cached initialization parameters for in-place reconfiguration.
+    NV_ENC_CONFIG active_enc_config = {};  ///< Cached encoder configuration for in-place reconfiguration.
 
     struct {
       uint64_t last_encoded_frame_index = 0;

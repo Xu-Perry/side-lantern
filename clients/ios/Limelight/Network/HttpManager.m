@@ -23,7 +23,10 @@
 
 #define SHORT_TIMEOUT_SEC 2
 #define NORMAL_TIMEOUT_SEC 5
+#define MANUAL_VIDEO_LAN_TIMEOUT_SEC 10
 #define DERP_PROXY_TIMEOUT_SEC 12
+#define STREAM_MODES_REMOTE_TIMEOUT_SEC 25
+#define MANUAL_VIDEO_REMOTE_TIMEOUT_SEC 30
 #define LONG_TIMEOUT_SEC 60
 #define EXTRA_LONG_TIMEOUT_SEC 180
 
@@ -193,15 +196,45 @@
     }
 }
 
+- (BOOL)isRemoteTransport {
+    if (self.remoteRoute || [Utils isTailscaleCGNATAddress:_urlSafeHostName]) {
+        return YES;
+    }
+    BOOL onLinkLAN = [Utils isAddressOnLocalEnInterface:_urlSafeHostName];
+    if ([Utils isActiveNetworkVPN] && !onLinkLAN) {
+        return YES;
+    }
+#if !TARGET_OS_TV
+    if ([TailscaleManager.sharedManager isProxiedLoopbackAddress:_urlSafeHostName]) {
+        return YES;
+    }
+    if (_host != nil && TailscaleIsLoopbackAddress(_urlSafeHostName) &&
+        [TailscaleManager.sharedManager isLoopbackTargetForUUID:_host.uuid]) {
+        return YES;
+    }
+    if (_urlSafeHostName.length > 0 &&
+        !onLinkLAN &&
+        !TailscaleIsLoopbackAddress(_urlSafeHostName) &&
+        !TailscaleIsPrivateLANAddress(_urlSafeHostName)) {
+        return YES;
+    }
+#endif
+    return NO;
+}
+
 - (NSURLRequest*) createRequestFromString:(NSString*) urlString timeout:(int)timeout {
     NSURL* url = [[NSURL alloc] initWithString:urlString];
     NSMutableURLRequest* request = [NSMutableURLRequest requestWithURL:url];
     int effectiveTimeout = timeout;
+    BOOL needsDerpFloor = [Utils isTailscaleCGNATAddress:_urlSafeHostName];
 #if !TARGET_OS_TV
-    if ([TailscaleManager.sharedManager isProxiedLoopbackAddress:_urlSafeHostName] && effectiveTimeout < DERP_PROXY_TIMEOUT_SEC) {
-        effectiveTimeout = DERP_PROXY_TIMEOUT_SEC;
+    if (!needsDerpFloor) {
+        needsDerpFloor = [TailscaleManager.sharedManager isProxiedLoopbackAddress:_urlSafeHostName];
     }
 #endif
+    if (needsDerpFloor && effectiveTimeout < DERP_PROXY_TIMEOUT_SEC) {
+        effectiveTimeout = DERP_PROXY_TIMEOUT_SEC;
+    }
     [request setTimeoutInterval:effectiveTimeout];
     return request;
 }
@@ -258,7 +291,8 @@
         return nil;
     }
     NSString *url = [NSString stringWithFormat:@"%@/sidelantern/v1/stream-modes", _baseHTTPSURL];
-    return [self createRequestFromString:url timeout:NORMAL_TIMEOUT_SEC];
+    int timeout = [self isRemoteTransport] ? STREAM_MODES_REMOTE_TIMEOUT_SEC : NORMAL_TIMEOUT_SEC;
+    return [self createRequestFromString:url timeout:timeout];
 }
 
 - (NSURL *)fileTransferBaseURL {
@@ -284,7 +318,8 @@
 
 - (NSURLRequest *)newManualVideoRequestForSession:(NSString *)sessionIdentifier settings:(ManualVideoSettings *)settings {
     if (_serverCert == nil || ![self ensureHttpsUrlPopulated:NO]) return nil;
-    return ManualVideoRequest([NSURL URLWithString:_baseHTTPSURL], sessionIdentifier, settings);
+    NSTimeInterval timeout = [self isRemoteTransport] ? MANUAL_VIDEO_REMOTE_TIMEOUT_SEC : MANUAL_VIDEO_LAN_TIMEOUT_SEC;
+    return ManualVideoRequestWithTimeout([NSURL URLWithString:_baseHTTPSURL], sessionIdentifier, settings, timeout);
 }
 
 - (NSURLRequest *)newServerInfoRequest:(bool)fastFail {

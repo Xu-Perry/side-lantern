@@ -63,6 +63,12 @@
     <string name="sl_settings_resolution">分辨率</string>
     <string name="sl_settings_framerate">帧率</string>
     <string name="sl_settings_bitrate_format">码率：%1$.1f Mbps</string>
+    <string name="sl_settings_lan_bitrate_title">局域网码率</string>
+    <string name="sl_settings_lan_bitrate_summary">在局域网内串流时使用的视频码率。</string>
+    <string name="sl_settings_remote_bitrate_title">远程（Tailscale）码率</string>
+    <string name="sl_settings_remote_bitrate_summary">通过 Tailscale、VPN 或远程网络串流时使用的视频码率。</string>
+    <string name="sl_settings_lan_bitrate_format">局域网码率：%1$.1f Mbps</string>
+    <string name="sl_settings_remote_bitrate_format">远程（Tailscale）码率：%1$.1f Mbps</string>
     <string name="sl_settings_touch">触控模式</string>
     <string name="sl_settings_controls">屏幕控制器</string>
     <string name="sl_settings_statistics">串流统计</string>

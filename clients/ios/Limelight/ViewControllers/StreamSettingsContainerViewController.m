@@ -488,6 +488,7 @@ static void SetPanelFramePreservingTransform(UIView *panel, CGRect frame) {
 
     _settings = [_settingsStoryboard instantiateViewControllerWithIdentifier:@"settingsFrame"];
     _settings.streaming = YES;
+    _settings.remoteRoute = self.remoteRoute;
     _settings.onScreenControlsAvailable = self.onScreenControlsAvailable;
     _settings.changeHandler = ^{ if (weakSelf.settingsChanged) weakSelf.settingsChanged(); };
     _settings.customizeGamepadLayoutHandler = ^{ if (weakSelf.customizeGamepadLayoutHandler) weakSelf.customizeGamepadLayoutHandler(); };
@@ -706,8 +707,27 @@ static void SetPanelFramePreservingTransform(UIView *panel, CGRect frame) {
     _settings.onScreenControlsAvailable = onScreenControlsAvailable;
 }
 
+- (void)setRemoteRoute:(BOOL)remoteRoute {
+    _remoteRoute = remoteRoute;
+    _settings.remoteRoute = remoteRoute;
+}
+
 - (void)updateManualVideoSettings:(ManualVideoSettings *)settings available:(BOOL)available updating:(BOOL)updating message:(NSString *)message {
-    [_settings updateManualVideoSettings:settings available:available updating:updating message:message];
+    [self updateManualVideoSettings:settings available:available updating:updating message:message isError:NO confirmedBitrateBudget:0];
+}
+
+- (void)updateManualVideoSettings:(ManualVideoSettings *)settings
+                        available:(BOOL)available
+                         updating:(BOOL)updating
+                          message:(NSString *)message
+                          isError:(BOOL)isError
+           confirmedBitrateBudget:(NSInteger)confirmedBitrateBudget {
+    [_settings updateManualVideoSettings:settings
+                               available:available
+                                updating:updating
+                                 message:message
+                                 isError:isError
+                  confirmedBitrateBudget:confirmedBitrateBudget];
 }
 
 - (void)dismissSettings {

@@ -26,6 +26,8 @@ typedef NS_ENUM(int, State) {
 + (NSData*) hexToBytes:(NSString*) hex;
 + (void) addHelpOptionToDialog:(UIAlertController*)dialog;
 + (BOOL) isActiveNetworkVPN;
++ (BOOL) isTailscaleCGNATAddress:(NSString*)addressPort;
++ (BOOL) isAddressOnLocalEnInterface:(NSString*)addressPort;
 + (BOOL) parseAddressPortString:(NSString*)addressPort address:(NSRange*)address port:(NSRange*)port;
 + (NSString*) addressPortStringToAddress:(NSString*)addressPort;
 + (unsigned short) addressPortStringToPort:(NSString*)addressPort;

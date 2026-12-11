@@ -16,6 +16,7 @@ import com.limelight.nvstream.http.NvApp;
 import com.limelight.nvstream.http.NvHTTP;
 import com.limelight.nvstream.http.StreamModesResponse;
 import com.limelight.nvstream.jni.MoonBridge;
+import com.limelight.tailscale.TailscaleManager;
 
 import org.xmlpull.v1.XmlPullParserException;
 
@@ -71,6 +72,13 @@ public class ServerHelper {
         intent.putExtra(Game.EXTRA_UNIQUEID, managerBinder.getUniqueId());
         intent.putExtra(Game.EXTRA_PC_UUID, computer.uuid);
         intent.putExtra(Game.EXTRA_PC_NAME, computer.name);
+        boolean isRemoteRoute = NetHelper.isRemoteRoute(
+                parent,
+                computer.activeAddress.address,
+                false,
+                TailscaleManager.isActiveLoopbackTarget(computer.activeAddress),
+                TailscaleManager.isLoopbackTargetForUuid(computer.uuid));
+        intent.putExtra(Game.EXTRA_IS_REMOTE_ROUTE, isRemoteRoute);
         if (sideLanternMode != null) {
             intent.putExtra(Game.EXTRA_SIDELANTERN_MODE, sideLanternMode);
         }

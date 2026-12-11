@@ -29,7 +29,12 @@ public class PreferenceConfiguration {
     static final String RESOLUTION_PREF_STRING = "list_resolution";
     static final String FPS_PREF_STRING = "list_fps";
     static final String BITRATE_PREF_STRING = "seekbar_bitrate_kbps";
+    static final String REMOTE_BITRATE_PREF_STRING = "seekbar_remote_bitrate_kbps";
     private static final String BITRATE_PREF_OLD_STRING = "seekbar_bitrate";
+
+    public static final int MIN_BITRATE_KBPS = 500;
+    public static final int MAX_BITRATE_KBPS = 150000;
+    public static final int DEFAULT_REMOTE_BITRATE_CAP_KBPS = 15000;
     private static final String STRETCH_PREF_STRING = "checkbox_stretch_video";
     private static final String SOPS_PREF_STRING = "checkbox_enable_sops";
     private static final String DISABLE_TOASTS_PREF_STRING = "checkbox_disable_warnings";
@@ -129,6 +134,7 @@ public class PreferenceConfiguration {
 
     public int width, height, fps;
     public int bitrate;
+    public int remoteBitrate;
     public FormatOption videoFormat;
     public int deadzonePercentage;
     public int oscOpacity;
@@ -420,11 +426,53 @@ public class PreferenceConfiguration {
         }
     }
 
+    public static int clampBitrateKbps(int bitrateKbps) {
+        return Math.max(MIN_BITRATE_KBPS, Math.min(MAX_BITRATE_KBPS, bitrateKbps));
+    }
+
+    public static int getDefaultRemoteBitrate(int lanBitrateKbps) {
+        int base = lanBitrateKbps > 0 ? lanBitrateKbps : DEFAULT_REMOTE_BITRATE_CAP_KBPS;
+        return clampBitrateKbps(Math.min(base, DEFAULT_REMOTE_BITRATE_CAP_KBPS));
+    }
+
+    public static int readLanBitrate(SharedPreferences prefs) {
+        int stored = prefs.getInt(BITRATE_PREF_STRING, prefs.getInt(BITRATE_PREF_OLD_STRING, 0) * 1000);
+        if (stored <= 0) {
+            return getDefaultBitrate(
+                    prefs.getString(RESOLUTION_PREF_STRING, DEFAULT_RESOLUTION),
+                    prefs.getString(FPS_PREF_STRING, DEFAULT_FPS));
+        }
+        return clampBitrateKbps(stored);
+    }
+
+    public static int readRemoteBitrate(SharedPreferences prefs, int lanBitrateKbps) {
+        int stored = prefs.getInt(REMOTE_BITRATE_PREF_STRING, 0);
+        if (stored <= 0) {
+            return getDefaultRemoteBitrate(lanBitrateKbps);
+        }
+        return clampBitrateKbps(stored);
+    }
+
+    public static int ensureRemoteBitrateSeeded(SharedPreferences prefs, int lanBitrateKbps) {
+        int stored = prefs.getInt(REMOTE_BITRATE_PREF_STRING, 0);
+        if (stored <= 0) {
+            int seeded = getDefaultRemoteBitrate(lanBitrateKbps);
+            prefs.edit().putInt(REMOTE_BITRATE_PREF_STRING, seeded).apply();
+            return seeded;
+        }
+        return clampBitrateKbps(stored);
+    }
+
     public static void resetStreamingSettings(Context context) {
         // We consider resolution, FPS, bitrate, HDR, and video format as "streaming settings" here
         SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
+        resetStreamingSettings(prefs);
+    }
+
+    public static void resetStreamingSettings(SharedPreferences prefs) {
         prefs.edit()
                 .remove(BITRATE_PREF_STRING)
+                .remove(REMOTE_BITRATE_PREF_STRING)
                 .remove(BITRATE_PREF_OLD_STRING)
                 .remove(LEGACY_RES_FPS_PREF_STRING)
                 .remove(RESOLUTION_PREF_STRING)
@@ -549,10 +597,8 @@ public class PreferenceConfiguration {
         }
 
         // This must happen after the preferences migration to ensure the preferences are populated
-        config.bitrate = prefs.getInt(BITRATE_PREF_STRING, prefs.getInt(BITRATE_PREF_OLD_STRING, 0) * 1000);
-        if (config.bitrate == 0) {
-            config.bitrate = getDefaultBitrate(context);
-        }
+        config.bitrate = readLanBitrate(prefs);
+        config.remoteBitrate = readRemoteBitrate(prefs, config.bitrate);
 
         String audioConfig = prefs.getString(AUDIO_CONFIG_PREF_STRING, DEFAULT_AUDIO_CONFIG);
         if (audioConfig.equals("71")) {
@@ -619,7 +665,15 @@ public class PreferenceConfiguration {
     }
 
     public static void saveLiveVideoSettings(Context context, Integer width, Integer height, Integer fps, Integer bitrateKbps) {
+        saveLiveVideoSettings(context, width, height, fps, bitrateKbps, false);
+    }
+
+    public static void saveLiveVideoSettings(Context context, Integer width, Integer height, Integer fps, Integer bitrateKbps, boolean isRemote) {
         SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
+        saveLiveVideoSettings(prefs, width, height, fps, bitrateKbps, isRemote);
+    }
+
+    public static void saveLiveVideoSettings(SharedPreferences prefs, Integer width, Integer height, Integer fps, Integer bitrateKbps, boolean isRemote) {
         SharedPreferences.Editor editor = prefs.edit();
         if (width != null && height != null && width > 0 && height > 0) {
             editor.putString(RESOLUTION_PREF_STRING, width + "x" + height);
@@ -628,7 +682,9 @@ public class PreferenceConfiguration {
             editor.putString(FPS_PREF_STRING, Integer.toString(fps));
         }
         if (bitrateKbps != null && bitrateKbps > 0) {
-            editor.putInt(BITRATE_PREF_STRING, bitrateKbps);
+            editor.putInt(
+                    isRemote ? REMOTE_BITRATE_PREF_STRING : BITRATE_PREF_STRING,
+                    clampBitrateKbps(bitrateKbps));
         }
         editor.apply();
     }

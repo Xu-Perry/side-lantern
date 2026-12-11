@@ -413,6 +413,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
 #if !TARGET_OS_TV
     _settingsSidebar = [[SettingsSidebar alloc] initWithParent:_workspace.operationsController overlayParent:self];
     _settingsSidebar.onScreenControlsAvailable = (_settings.touchMode == TouchModeRelative);
+    _settingsSidebar.remoteRoute = self.streamConfig.remoteRoute;
     __weak typeof(self) weakSelf = self;
     _workspace.layoutChanged = ^{
         StreamFrameViewController *controller = weakSelf;
@@ -456,7 +457,6 @@ static BOOL StreamHasTextResponder(UIView *view) {
     _settingsSidebar.videoSettingsChanged = ^(ManualVideoSettings *settings, ManualVideoFields fields) {
         StreamFrameViewController *controller = weakSelf;
         if (!controller) return;
-        if (fields & ManualVideoBitrate) controller.streamConfig.bitRate = (int)settings.bitrate;
         [controller->_manualVideoController requestSettings:settings fields:fields bitrateBudget:settings.bitrate];
     };
     _settingsSidebar.visibilityChanged = ^(BOOL visible) {
@@ -638,6 +638,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
     if (!_settingsSidebar.visible && _streamView.keyboardVisible) [_streamView hideKeyboard];
     [_streamView cancelTouchInput];
     _settingsSidebar.bottomSheetMode = [self usesBottomSheetSettings];
+    _settingsSidebar.remoteRoute = self.streamConfig.remoteRoute;
     [_settingsSidebar showForHost:self.streamConfig.settingsHost frame:[self streamSidebarFrame] streaming:YES];
     [self updateManualVideoUI];
     if (_settingsSidebar.visible) [_manualVideoController refresh];
@@ -903,8 +904,12 @@ static BOOL StreamHasTextResponder(UIView *view) {
 }
 
 - (void)startManualVideo {
-    if (!self.streamConfig.manualVideoEnabled) return;
+    if (!self.streamConfig.manualVideoEnabled) {
+        [self updateManualVideoUI];
+        return;
+    }
     HttpManager *manager = [[HttpManager alloc] initWithAddress:self.streamConfig.host httpsPort:self.streamConfig.httpsPort serverCert:self.streamConfig.serverCert];
+    manager.remoteRoute = self.streamConfig.remoteRoute;
     _manualVideoController = [[ManualVideoController alloc] initWithTransport:^(NSString *identifier, ManualVideoSettings *settings, void (^completion)(ManualVideoResponse *)) {
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             ManualVideoResponse *response = [[ManualVideoResponse alloc] init];
@@ -913,12 +918,18 @@ static BOOL StreamHasTextResponder(UIView *view) {
             dispatch_async(dispatch_get_main_queue(), ^{ completion(response); });
         });
     } schedule:nil];
+    _manualVideoController.operationTimeout = self.streamConfig.remoteRoute ? 35 : 20;
     __weak typeof(self) weakSelf = self;
     _manualVideoController.stateChanged = ^(ManualVideoController *controller) {
         StreamFrameViewController *stream = weakSelf;
         if (stream == nil) return;
         ManualVideoSettings *settings = controller.response.settings;
         if (controller.response.validSession) {
+            if ((controller.appliedFields & ManualVideoBitrate) && controller.appliedBitrateBudget > 0) {
+                stream.streamConfig.bitRate = (int)controller.appliedBitrateBudget;
+                [[[DataManager alloc] init] saveVideoBitrate:controller.appliedBitrateBudget
+                                              forRemoteRoute:stream.streamConfig.remoteRoute];
+            }
             [stream->_streamMan updateVideoFrameRate:(int)settings.frameRate bitrate:stream.streamConfig.bitRate];
             ManualVideoFields fields = controller.appliedFields & ~ManualVideoBitrate;
             if (fields) [[[DataManager alloc] init] saveVideoWidth:fields & ManualVideoResolution ? @(settings.width) : nil
@@ -928,19 +939,35 @@ static BOOL StreamHasTextResponder(UIView *view) {
         }
         [stream updateManualVideoUI];
     };
-    [_manualVideoController refreshWithBitrateBudget:self.streamConfig.bitRate
+    [_manualVideoController refreshWithBitrateBudget:MAX(500, self.streamConfig.bitRate)
         audioChannels:CHANNEL_COUNT_FROM_AUDIO_CONFIGURATION(self.streamConfig.audioConfiguration)];
 }
 
 - (void)updateManualVideoUI {
     NSString *message = nil;
-    if (_manualVideoController.state == ManualVideoApplying) message = NSLocalizedStringFromTable(@"manual.compact.applying", @"StreamTarget", nil);
-    else if (_manualVideoController.state == ManualVideoFailed) message = NSLocalizedStringFromTable(@"manual.compact.failed", @"StreamTarget", nil);
-    else if (_manualVideoController.state == ManualVideoUnavailable && _manualVideoController.response.validSession)
-        message = NSLocalizedStringFromTable(@"manual.compact.unconfirmed", @"StreamTarget", nil);
+    BOOL isError = NO;
+    if (_manualVideoController == nil) {
+        if (_connectionStarted && !self.streamConfig.manualVideoEnabled) {
+            message = ManualVideoErrorText(@"unavailable");
+        }
+    }
+    else if (_manualVideoController.state == ManualVideoLoading || _manualVideoController.state == ManualVideoApplying) {
+        message = _manualVideoController.statusText;
+    }
+    else if (_manualVideoController.state == ManualVideoFailed) {
+        message = _manualVideoController.statusText;
+        isError = YES;
+    }
+    else if (_manualVideoController.state == ManualVideoUnavailable) {
+        message = _manualVideoController.statusText;
+        isError = _manualVideoController.response.validSession;
+    }
     [_settingsSidebar updateManualVideoSettings:_manualVideoController.response.settings
-        available:_manualVideoController.available updating:_manualVideoController.state == ManualVideoApplying
-        message:message];
+                                      available:_manualVideoController.available
+                                       updating:_manualVideoController.state == ManualVideoApplying
+                                        message:message
+                                        isError:isError
+                         confirmedBitrateBudget:self.streamConfig.bitRate];
 }
 #endif
 
