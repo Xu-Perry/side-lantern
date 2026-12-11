@@ -120,6 +120,13 @@ static void CheckSchemaRoundTripAndFallback(void) {
 
     VirtualGamepadLayout *decoded = [VirtualGamepadLayout layoutFromJSONString:json];
     Require([decoded isEqual:layout], @"Decoded v1 JSON layout must equal original layout");
+    Require(decoded.hash == layout.hash, @"Equal VirtualGamepadLayout instances must have equal -hash");
+    Require(decoded.landscapeProfile.hash == layout.landscapeProfile.hash, @"Equal VirtualGamepadProfile instances must have equal -hash");
+    Require([decoded.landscapeProfile elementForKey:kVirtualGamepadElementA].hash ==
+            [layout.landscapeProfile elementForKey:kVirtualGamepadElementA].hash,
+            @"Equal VirtualGamepadElementLayout instances must have equal -hash");
+    NSSet *layoutSet = [NSSet setWithObjects:layout, decoded, [layout copy], nil];
+    Require(layoutSet.count == 1, @"Equal VirtualGamepadLayout instances must deduplicate in NSSet");
     Require(decoded.version == 1, @"Expected schema version 1");
 
     VirtualGamepadElementLayout *decodedLandA = [decoded.landscapeProfile elementForKey:kVirtualGamepadElementA];
@@ -265,7 +272,47 @@ static void CheckPresetsAndSafeAreaClamping(void) {
     Require(normOut.x > 0.0 && normOut.x < 0.5 && normOut.y > 0.5 && normOut.y < 1.0,
             @"Normalized center for out-of-bounds drag point must stay clamped away from clipping edges");
 
-    puts("PR2 Check 2 passed: all 4 presets in Landscape & Portrait and safe-area clamping.");
+    // Pairwise non-overlap assertions across iPhone SE, iPhone Pro, and iPad (Portrait & Landscape)
+    struct {
+        const char *name;
+        CGRect bounds;
+        VirtualGamepadOrientation orient;
+    } viewports[] = {
+        { "iPhone SE Landscape",  CGRectMake(0, 0, 667, 355),   VirtualGamepadOrientationLandscape },
+        { "iPhone Pro Landscape", CGRectMake(59, 0, 726, 369),  VirtualGamepadOrientationLandscape },
+        { "iPad Landscape",       CGRectMake(0, 0, 1180, 780),  VirtualGamepadOrientationLandscape },
+        { "iPhone SE Portrait",   CGRectMake(0, 20, 375, 647),  VirtualGamepadOrientationPortrait },
+        { "iPhone Pro Portrait",  CGRectMake(0, 59, 393, 759),  VirtualGamepadOrientationPortrait },
+        { "iPad Portrait",        CGRectMake(0, 24, 820, 1140), VirtualGamepadOrientationPortrait },
+    };
+    NSArray<NSString *> *allKeys = [VirtualGamepadLayout allElementKeys];
+    NSArray<NSString *> *restorableKeys = @[kVirtualGamepadElementL3, kVirtualGamepadElementR3, kVirtualGamepadElementGuide];
+    for (NSUInteger p = 0; p < sizeof(presets) / sizeof(*presets); p++) {
+        for (NSUInteger v = 0; v < sizeof(viewports) / sizeof(*viewports); v++) {
+            VirtualGamepadProfile *prof = [VirtualGamepadLayout presetProfile:presets[p] forOrientation:viewports[v].orient];
+            CGRect safe = viewports[v].bounds;
+            for (NSUInteger i = 0; i < allKeys.count; i++) {
+                NSString *k1 = allKeys[i];
+                VirtualGamepadElementLayout *e1 = [prof elementForKey:k1];
+                CGRect f1 = [VirtualGamepadLayout frameForElement:e1 key:k1 inSafeBounds:safe];
+                for (NSUInteger j = i + 1; j < allKeys.count; j++) {
+                    NSString *k2 = allKeys[j];
+                    VirtualGamepadElementLayout *e2 = [prof elementForKey:k2];
+                    BOOL bothVisible = e1.visible && e2.visible;
+                    BOOL restoreCheck = (presets[p] != VirtualGamepadPresetMinimal) &&
+                        ((e1.visible && [restorableKeys containsObject:k2]) ||
+                         (e2.visible && [restorableKeys containsObject:k1]));
+                    if (!bothVisible && !restoreCheck) continue;
+                    CGRect f2 = [VirtualGamepadLayout frameForElement:e2 key:k2 inSafeBounds:safe];
+                    Require(!CGRectIntersectsRect(f1, f2),
+                            [NSString stringWithFormat:@"Overlap in preset %ld on %s between %@ (%@) and %@ (%@)",
+                             (long)presets[p], viewports[v].name, k1, NSStringFromCGRect(f1), k2, NSStringFromCGRect(f2)]);
+                }
+            }
+        }
+    }
+
+    puts("PR2 Check 2 passed: all 4 presets in Landscape & Portrait, zero pairwise overlaps across SE/Pro/iPad, and safe-area clamping.");
 }
 
 static void CheckRuntimeControlsHiddenExclusionAndEditor(void) {
@@ -402,21 +449,155 @@ static void CheckRuntimeControlsHiddenExclusionAndEditor(void) {
         Require(NearEqual([oscLand frameForElementKey:kVirtualGamepadElementA].size.width, portAFrame.size.width, 0.5),
                 @"Auto-switched portrait layout should match portrait instance geometry");
 
-        // 3. Verify In-Stream Layout Editor lifecycle, gesture suspension, editing interactions, Cancel & Save
+        // 2b. Verify l3Set / r3Set toggle flags survive stick release and clear cleanly on cancelTouches (Important #2)
+        VirtualGamepadLayout *fpsLayout = [VirtualGamepadLayout defaultLayout];
+        [fpsLayout applyPreset:VirtualGamepadPresetFPSAction forOrientation:osc.activeOrientation];
+        [osc applyLayout:fpsLayout];
+        CGRect l3Frame = [osc frameForElementKey:kVirtualGamepadElementL3];
+        CGRect r3Frame = [osc frameForElementKey:kVirtualGamepadElementR3];
+        CGRect lsFpsFrame = [osc frameForElementKey:kVirtualGamepadElementLS];
+        CGRect rsFpsFrame = [osc frameForElementKey:kVirtualGamepadElementRS];
+        Require(!CGRectIsEmpty(l3Frame) && !CGRectIsEmpty(r3Frame) &&
+                !CGRectIsEmpty(lsFpsFrame) && !CGRectIsEmpty(rsFpsFrame),
+                @"FPS/Action preset must render L3, R3, LS, and RS simultaneously");
+
+        id oscControllerObj = [(id)osc valueForKey:@"_controller"];
+        CALayer *l3Layer = [(id)osc valueForKey:@"_l3Button"];
+        CALayer *r3Layer = [(id)osc valueForKey:@"_r3Button"];
+
+        // Toggle L3 & R3 ON
+        LayoutMockTouch *l3Tap = [LayoutMockTouch new];
+        l3Tap.view = overlay;
+        l3Tap.point = CGPointMake(CGRectGetMidX(l3Frame), CGRectGetMidY(l3Frame));
+        [osc handleTouchDownEvent:[NSSet setWithObject:l3Tap]];
+        [osc handleTouchUpEvent:[NSSet setWithObject:l3Tap]];
+
+        LayoutMockTouch *r3Tap = [LayoutMockTouch new];
+        r3Tap.view = overlay;
+        r3Tap.point = CGPointMake(CGRectGetMidX(r3Frame), CGRectGetMidY(r3Frame));
+        [osc handleTouchDownEvent:[NSSet setWithObject:r3Tap]];
+        [osc handleTouchUpEvent:[NSSet setWithObject:r3Tap]];
+
+        int flagsAfterToggle = [[oscControllerObj valueForKey:@"lastButtonFlags"] intValue];
+        Require((flagsAfterToggle & 0x0040) != 0 && (flagsAfterToggle & 0x0080) != 0,
+                @"Toggling L3 and R3 must set LS_CLK_FLAG (0x40) and RS_CLK_FLAG (0x80)");
+        Require(l3Layer.borderWidth > 0.5f && r3Layer.borderWidth > 0.5f,
+                @"Toggled L3 and R3 must display green active border");
+
+        // Touch & release LS and RS sticks -> MUST preserve LS_CLK_FLAG / RS_CLK_FLAG while l3Set / r3Set are active!
+        LayoutMockTouch *lsStickTouch = [LayoutMockTouch new];
+        lsStickTouch.view = overlay;
+        lsStickTouch.point = CGPointMake(CGRectGetMidX(lsFpsFrame) + 12.0, CGRectGetMidY(lsFpsFrame));
+        [osc handleTouchDownEvent:[NSSet setWithObject:lsStickTouch]];
+        [osc handleTouchUpEvent:[NSSet setWithObject:lsStickTouch]];
+
+        LayoutMockTouch *rsStickTouch = [LayoutMockTouch new];
+        rsStickTouch.view = overlay;
+        rsStickTouch.point = CGPointMake(CGRectGetMidX(rsFpsFrame) - 12.0, CGRectGetMidY(rsFpsFrame));
+        [osc handleTouchDownEvent:[NSSet setWithObject:rsStickTouch]];
+        [osc handleTouchUpEvent:[NSSet setWithObject:rsStickTouch]];
+
+        int flagsAfterStickRelease = [[oscControllerObj valueForKey:@"lastButtonFlags"] intValue];
+        Require((flagsAfterStickRelease & 0x0040) != 0 && (flagsAfterStickRelease & 0x0080) != 0,
+                @"Releasing LS/RS stick must NOT clear LS_CLK_FLAG / RS_CLK_FLAG while l3Set / r3Set toggles are active");
+        Require(l3Layer.borderWidth > 0.5f && r3Layer.borderWidth > 0.5f,
+                @"L3/R3 active border must remain synced after stick release");
+
+        // cancelTouches must clear both toggle flags and visual borders cleanly
+        [osc cancelTouches];
+        int flagsAfterCancel = [[oscControllerObj valueForKey:@"lastButtonFlags"] intValue];
+        Require((flagsAfterCancel & (0x0040 | 0x0080)) == 0 &&
+                l3Layer.borderWidth == 0.0f && r3Layer.borderWidth == 0.0f,
+                @"cancelTouches must clear L3/R3 flags and active borders cleanly");
+
+        // 3. Verify In-Stream Layout Editor lifecycle, input suspension, responsive layout, slider stability, Cancel & Save
         [[VirtualGamepadLayoutStore sharedStore] saveLayout:[VirtualGamepadLayout defaultLayout]];
         [osc reloadLayout];
+
+        // Ensure _streamView is firstResponder and interactive before editing (Important #1)
+        [(UIView *)stream becomeFirstResponder];
+        Require(stream.userInteractionEnabled && scrollView.userInteractionEnabled,
+                @"StreamView and ScrollView should be userInteractionEnabled before editing");
 
         [controller beginEditingGamepadLayout];
         [controller.view layoutIfNeeded];
         OnScreenControlsEditorView *editor = [(id)controller valueForKey:@"_layoutEditorView"];
         Require(controller.isEditingGamepadLayout && editor != nil && editor.superview == controller.view,
                 @"beginEditingGamepadLayout must mount OnScreenControlsEditorView");
+        Require(!stream.userInteractionEnabled && !scrollView.userInteractionEnabled && !stream.isFirstResponder,
+                @"Editor mode must suspend _streamView/_scrollView interaction and resign firstResponder");
         Require(overlay.hidden && floatButton.hidden,
                 @"Editor mode must hide live OSC overlay and floating settings button");
         Require(!scrollView.scrollEnabled && !scrollView.panGestureRecognizer.enabled && !scrollView.pinchGestureRecognizer.enabled,
                 @"Editor mode must suspend scroll/pan/pinch zoom gestures");
         Require(![controller gestureRecognizerShouldBegin:exitSwipe],
                 @"Editor mode must suspend left-edge exit swipe gesture");
+
+        // Verify slider drag stability (Important #5) and clean restore chip accessibility (Minor #3 & #4)
+        [editor selectElementKey:kVirtualGamepadElementA];
+        UIStackView *hiddenChipsStack = [(id)editor valueForKey:@"_hiddenChipsStack"];
+        UISlider *scaleSlider = [(id)editor valueForKey:@"_scaleSlider"];
+        UISlider *opacitySlider = [(id)editor valueForKey:@"_opacitySlider"];
+        UISegmentedControl *opacityScope = [(id)editor valueForKey:@"_opacityScopeControl"];
+        Require(hiddenChipsStack.arrangedSubviews.count > 0, @"Default layout should show hidden restore chips (L3/R3/Guide)");
+        UIButton *firstChipBefore = (UIButton *)hiddenChipsStack.arrangedSubviews.firstObject;
+        Require(firstChipBefore.accessibilityHint == nil, @"Restore chip must not abuse accessibilityHint for internal key storage");
+        Require(opacitySlider.accessibilityLabel.length > 0, @"Opacity slider must wire up gamepad.layout.opacity accessibilityLabel");
+
+        opacityScope.selectedSegmentIndex = 1;
+        [opacityScope sendActionsForControlEvents:UIControlEventValueChanged];
+        [editor layoutIfNeeded];
+        CGRect opacitySliderFrameBefore = opacitySlider.frame;
+        for (int tick = 0; tick < 5; tick++) {
+            scaleSlider.value = 1.0f + tick * 0.1f;
+            [scaleSlider sendActionsForControlEvents:UIControlEventValueChanged];
+            opacitySlider.value = 0.4f + tick * 0.1f;
+            [opacitySlider sendActionsForControlEvents:UIControlEventValueChanged];
+        }
+        [editor layoutIfNeeded];
+        Require(hiddenChipsStack.arrangedSubviews.firstObject == firstChipBefore,
+                @"Slider ticks must NOT destroy & recreate hidden restore chip buttons");
+        Require(NearEqual(opacitySlider.frame.origin.x, opacitySliderFrameBefore.origin.x, 0.5) &&
+                NearEqual(opacitySlider.frame.size.width, opacitySliderFrameBefore.size.width, 0.5),
+                @"Opacity slider must NOT shift horizontally mid-drag");
+
+        // Verify responsive inspector: collapse/expand, 320pt Slide Over width, and <230pt foldable height (Important #4 & Minor #6)
+        UIView *inspectorView = [(id)editor valueForKey:@"_inspectorView"];
+        UIButton *saveBtn = [(id)editor valueForKey:@"_saveButton"];
+        UIScrollView *bodyScroll = [(id)editor valueForKey:@"_bodyScrollView"];
+        CGRect savedEditorBounds = editor.frame;
+
+        CGFloat expandedHeight = inspectorView.frame.size.height;
+        editor.inspectorCollapsed = YES;
+        [editor layoutIfNeeded];
+        Require(bodyScroll.hidden && inspectorView.frame.size.height < expandedHeight,
+                @"Collapsing inspector pill must hide body and shrink height");
+        editor.inspectorCollapsed = NO;
+        [editor layoutIfNeeded];
+
+        // 320pt Slide Over width: Save button must NOT be clipped
+        editor.frame = CGRectMake(0, 0, 320, 568);
+        [editor setNeedsLayout];
+        [editor layoutIfNeeded];
+        CGRect saveInInspector = [saveBtn convertRect:saveBtn.bounds toView:inspectorView];
+        Require(CGRectGetMaxX(saveInInspector) <= CGRectGetWidth(inspectorView.bounds) + 0.5 &&
+                CGRectGetMinX(saveInInspector) >= -0.5,
+                @"320pt Slide Over width must not clip the Save button");
+
+        // <230pt foldable operations height: inspector must fit within bounds and enable vertical scrolling
+        editor.frame = CGRectMake(0, 0, 420, 210);
+        [editor setNeedsLayout];
+        [editor layoutIfNeeded];
+        Require(inspectorView.frame.size.height <= 210.0 && bodyScroll.scrollEnabled,
+                @"Foldable <230pt height must cap inspector height and enable vertical body scrolling");
+
+        // separateControlsSurface setter triggers relayout (Minor #6)
+        editor.separateControlsSurface = YES;
+        [editor layoutIfNeeded];
+        editor.separateControlsSurface = NO;
+        editor.frame = savedEditorBounds;
+        [editor setNeedsLayout];
+        [editor layoutIfNeeded];
 
         // Test hide + restore + preset + drag inside editor, then Cancel -> must discard draft!
         [editor selectElementKey:kVirtualGamepadElementA];
@@ -486,15 +667,25 @@ static void CheckRuntimeControlsHiddenExclusionAndEditor(void) {
         Require(editor.activeOrientation == origEditorOrient,
                 @"Restoring editor frame must switch activeOrientation back");
 
-        // Cancel discards draft
+        // Cancel discards draft and restores stream interaction
         [controller cancelEditingGamepadLayout];
         [controller.view layoutIfNeeded];
         Require(!controller.isEditingGamepadLayout && !overlay.hidden,
                 @"Canceling editor must exit edit mode and restore live overlay");
+        Require(stream.userInteractionEnabled && scrollView.userInteractionEnabled,
+                @"Canceling editor must restore _streamView and _scrollView userInteractionEnabled");
         Require([osc isElementVisibleForKey:kVirtualGamepadElementDpad],
                 @"Canceling editor must NOT apply discarded Minimal preset");
 
-        // Re-open editor, apply Compact preset + custom scale, trigger Save -> persists & applies immediately!
+        // Verify OSC level promotion on Save from Simple (2) and Auto (1), while Cancel preserves Simple (Important #3)
+        [data saveLiveControls:@(OnScreenControlsLevelSimple) statistics:nil];
+        [controller applyLiveSettings];
+        Require([stream getCurrentOscState] == OnScreenControlsLevelSimple, @"Precondition: OSC should be Simple");
+        [controller beginEditingGamepadLayout];
+        [controller cancelEditingGamepadLayout];
+        Require([stream getCurrentOscState] == OnScreenControlsLevelSimple,
+                @"Canceling editor under Simple must preserve Simple OSC level");
+
         [controller beginEditingGamepadLayout];
         [controller.view layoutIfNeeded];
         editor = [(id)controller valueForKey:@"_layoutEditorView"];
@@ -509,8 +700,30 @@ static void CheckRuntimeControlsHiddenExclusionAndEditor(void) {
         [controller.view layoutIfNeeded];
         Require(!controller.isEditingGamepadLayout && !overlay.hidden,
                 @"Saving editor must close editor and restore live overlay");
-        Require(![osc isElementVisibleForKey:kVirtualGamepadElementX],
-                @"Saved hidden X control must immediately vanish from live OSC");
+        Require(stream.userInteractionEnabled && scrollView.userInteractionEnabled,
+                @"Saving editor must restore _streamView and _scrollView userInteractionEnabled");
+        id<LayoutCheckDataManager> freshDataAfterSimple = [NSClassFromString(@"DataManager") new];
+        Require([stream getCurrentOscState] == OnScreenControlsLevelFull &&
+                [[[freshDataAfterSimple getSettings] valueForKey:@"onscreenControls"] integerValue] == OnScreenControlsLevelFull,
+                @"Saving custom layout under Simple must promote OSC level to Full so all customized controls appear");
+        Require(![osc isElementVisibleForKey:kVirtualGamepadElementX] &&
+                [osc isElementVisibleForKey:kVirtualGamepadElementLS],
+                @"Promoted Full layout must hide X and display customized LS immediately");
+
+        // Also verify promotion from Auto (1) -> Full (3) on Save
+        [data saveLiveControls:@(OnScreenControlsLevelAuto) statistics:nil];
+        [controller applyLiveSettings];
+        [controller beginEditingGamepadLayout];
+        [controller.view layoutIfNeeded];
+        editor = [(id)controller valueForKey:@"_layoutEditorView"];
+        if (editor.onSave) {
+            editor.onSave([editor.draftLayout copy]);
+        }
+        [controller.view layoutIfNeeded];
+        id<LayoutCheckDataManager> freshDataAfterAuto = [NSClassFromString(@"DataManager") new];
+        Require([stream getCurrentOscState] == OnScreenControlsLevelFull &&
+                [[[freshDataAfterAuto getSettings] valueForKey:@"onscreenControls"] integerValue] == OnScreenControlsLevelFull,
+                @"Saving custom layout under Auto must promote OSC level to Full");
         VirtualGamepadLayout *reloaded = [[VirtualGamepadLayoutStore sharedStore] loadLayout];
         VirtualGamepadProfile *reloadedProf = [reloaded profileForOrientation:osc.activeOrientation];
         Require(![reloadedProf elementForKey:kVirtualGamepadElementX].visible &&

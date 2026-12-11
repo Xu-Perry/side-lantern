@@ -132,17 +132,34 @@ static VirtualGamepadElementLayout *MakeElem(CGFloat cx, CGFloat cy, CGFloat sca
                                                                 visible:_visible];
 }
 
+static long Quantize4(CGFloat v) {
+    return llround((double)v * 10000.0);
+}
+
+static long Quantize3(CGFloat v) {
+    return llround((double)v * 1000.0);
+}
+
 - (BOOL)isEqual:(id)object {
     if (self == object) return YES;
     if (![object isKindOfClass:VirtualGamepadElementLayout.class]) return NO;
     VirtualGamepadElementLayout *other = (VirtualGamepadElementLayout *)object;
     BOOL opacityMatch = (_opacity == nil && other->_opacity == nil) ||
-        (_opacity != nil && other->_opacity != nil && fabs(_opacity.doubleValue - other->_opacity.doubleValue) < 1e-4);
-    return fabs(_cx - other->_cx) < 1e-4 &&
-        fabs(_cy - other->_cy) < 1e-4 &&
-        fabs(_scale - other->_scale) < 1e-4 &&
+        (_opacity != nil && other->_opacity != nil && Quantize3(_opacity.doubleValue) == Quantize3(other->_opacity.doubleValue));
+    return Quantize4(_cx) == Quantize4(other->_cx) &&
+        Quantize4(_cy) == Quantize4(other->_cy) &&
+        Quantize3(_scale) == Quantize3(other->_scale) &&
         _visible == other->_visible &&
         opacityMatch;
+}
+
+- (NSUInteger)hash {
+    NSUInteger h = (NSUInteger)Quantize4(_cx);
+    h = h * 31u + (NSUInteger)Quantize4(_cy);
+    h = h * 31u + (NSUInteger)Quantize3(_scale);
+    h = h * 31u + (_visible ? 1231u : 1237u);
+    h = h * 31u + (_opacity != nil ? (NSUInteger)(Quantize3(_opacity.doubleValue) + 1) : 0u);
+    return h;
 }
 
 - (NSDictionary<NSString *, id> *)toJSONDictionary {
@@ -230,9 +247,20 @@ static VirtualGamepadElementLayout *MakeElem(CGFloat cx, CGFloat cy, CGFloat sca
     if (self == object) return YES;
     if (![object isKindOfClass:VirtualGamepadProfile.class]) return NO;
     VirtualGamepadProfile *other = (VirtualGamepadProfile *)object;
-    return fabs(_globalOpacity - other->_globalOpacity) < 1e-4 &&
+    return Quantize3(_globalOpacity) == Quantize3(other->_globalOpacity) &&
         [_presetIdentifier isEqualToString:other->_presetIdentifier] &&
         [_elements isEqualToDictionary:other->_elements];
+}
+
+- (NSUInteger)hash {
+    NSUInteger h = (NSUInteger)Quantize3(_globalOpacity);
+    h = h * 31u + _presetIdentifier.hash;
+    NSUInteger elementsHash = _elements.count;
+    for (NSString *key in _elements) {
+        elementsHash ^= (key.hash * 31u + _elements[key].hash);
+    }
+    h = h * 31u + elementsHash;
+    return h;
 }
 
 - (NSDictionary<NSString *, id> *)toJSONDictionary {
@@ -344,44 +372,44 @@ static VirtualGamepadElementLayout *MakeElem(CGFloat cx, CGFloat cy, CGFloat sca
             return [[VirtualGamepadProfile alloc] initWithGlobalOpacity:kVirtualGamepadDefaultOpacity
                                                        presetIdentifier:@"default"
                                                                elements:@{
-                kVirtualGamepadElementDpad:   MakeElem(0.13, 0.60, 1.0, YES),
-                kVirtualGamepadElementA:      MakeElem(0.87, 0.715, 1.0, YES),
-                kVirtualGamepadElementB:      MakeElem(0.93, 0.60, 1.0, YES),
-                kVirtualGamepadElementX:      MakeElem(0.81, 0.60, 1.0, YES),
-                kVirtualGamepadElementY:      MakeElem(0.87, 0.485, 1.0, YES),
-                kVirtualGamepadElementLS:     MakeElem(0.30, 0.77, 1.0, YES),
-                kVirtualGamepadElementRS:     MakeElem(0.70, 0.77, 1.0, YES),
-                kVirtualGamepadElementL1:     MakeElem(0.10, 0.30, 1.0, YES),
-                kVirtualGamepadElementR1:     MakeElem(0.90, 0.30, 1.0, YES),
-                kVirtualGamepadElementL2:     MakeElem(0.10, 0.14, 1.0, YES),
-                kVirtualGamepadElementR2:     MakeElem(0.90, 0.14, 1.0, YES),
-                kVirtualGamepadElementL3:     MakeElem(0.23, 0.85, 1.0, NO),
-                kVirtualGamepadElementR3:     MakeElem(0.77, 0.85, 1.0, NO),
-                kVirtualGamepadElementSelect: MakeElem(0.42, 0.91, 1.0, YES),
-                kVirtualGamepadElementStart:  MakeElem(0.58, 0.91, 1.0, YES),
-                kVirtualGamepadElementGuide:  MakeElem(0.50, 0.88, 1.0, NO),
+                kVirtualGamepadElementDpad:   MakeElem(0.13, 0.58, 1.0, YES),
+                kVirtualGamepadElementA:      MakeElem(0.87, 0.70, 1.0, YES),
+                kVirtualGamepadElementB:      MakeElem(0.94, 0.58, 1.0, YES),
+                kVirtualGamepadElementX:      MakeElem(0.80, 0.58, 1.0, YES),
+                kVirtualGamepadElementY:      MakeElem(0.87, 0.46, 1.0, YES),
+                kVirtualGamepadElementLS:     MakeElem(0.30, 0.76, 1.0, YES),
+                kVirtualGamepadElementRS:     MakeElem(0.70, 0.76, 1.0, YES),
+                kVirtualGamepadElementL1:     MakeElem(0.10, 0.29, 1.0, YES),
+                kVirtualGamepadElementR1:     MakeElem(0.90, 0.29, 1.0, YES),
+                kVirtualGamepadElementL2:     MakeElem(0.10, 0.12, 1.0, YES),
+                kVirtualGamepadElementR2:     MakeElem(0.90, 0.12, 1.0, YES),
+                kVirtualGamepadElementL3:     MakeElem(0.24, 0.38, 1.0, NO),
+                kVirtualGamepadElementR3:     MakeElem(0.76, 0.38, 1.0, NO),
+                kVirtualGamepadElementSelect: MakeElem(0.42, 0.92, 1.0, YES),
+                kVirtualGamepadElementStart:  MakeElem(0.58, 0.92, 1.0, YES),
+                kVirtualGamepadElementGuide:  MakeElem(0.50, 0.76, 1.0, NO),
             }];
         }
         case VirtualGamepadPresetCompact: {
             return [[VirtualGamepadProfile alloc] initWithGlobalOpacity:0.72
                                                        presetIdentifier:@"compact"
                                                                elements:@{
-                kVirtualGamepadElementDpad:   MakeElem(0.11, 0.66, 0.84, YES),
+                kVirtualGamepadElementDpad:   MakeElem(0.11, 0.65, 0.84, YES),
                 kVirtualGamepadElementA:      MakeElem(0.89, 0.76, 0.84, YES),
-                kVirtualGamepadElementB:      MakeElem(0.94, 0.66, 0.84, YES),
-                kVirtualGamepadElementX:      MakeElem(0.84, 0.66, 0.84, YES),
-                kVirtualGamepadElementY:      MakeElem(0.89, 0.56, 0.84, YES),
-                kVirtualGamepadElementLS:     MakeElem(0.26, 0.81, 0.84, YES),
-                kVirtualGamepadElementRS:     MakeElem(0.74, 0.81, 0.84, YES),
-                kVirtualGamepadElementL1:     MakeElem(0.08, 0.39, 0.84, YES),
-                kVirtualGamepadElementR1:     MakeElem(0.92, 0.39, 0.84, YES),
-                kVirtualGamepadElementL2:     MakeElem(0.08, 0.23, 0.84, YES),
-                kVirtualGamepadElementR2:     MakeElem(0.92, 0.23, 0.84, YES),
-                kVirtualGamepadElementL3:     MakeElem(0.22, 0.89, 0.84, NO),
-                kVirtualGamepadElementR3:     MakeElem(0.78, 0.89, 0.84, NO),
+                kVirtualGamepadElementB:      MakeElem(0.95, 0.65, 0.84, YES),
+                kVirtualGamepadElementX:      MakeElem(0.83, 0.65, 0.84, YES),
+                kVirtualGamepadElementY:      MakeElem(0.89, 0.54, 0.84, YES),
+                kVirtualGamepadElementLS:     MakeElem(0.27, 0.81, 0.84, YES),
+                kVirtualGamepadElementRS:     MakeElem(0.73, 0.81, 0.84, YES),
+                kVirtualGamepadElementL1:     MakeElem(0.08, 0.38, 0.84, YES),
+                kVirtualGamepadElementR1:     MakeElem(0.92, 0.38, 0.84, YES),
+                kVirtualGamepadElementL2:     MakeElem(0.08, 0.21, 0.84, YES),
+                kVirtualGamepadElementR2:     MakeElem(0.92, 0.21, 0.84, YES),
+                kVirtualGamepadElementL3:     MakeElem(0.24, 0.50, 0.84, NO),
+                kVirtualGamepadElementR3:     MakeElem(0.76, 0.50, 0.84, NO),
                 kVirtualGamepadElementSelect: MakeElem(0.43, 0.93, 0.85, YES),
                 kVirtualGamepadElementStart:  MakeElem(0.57, 0.93, 0.85, YES),
-                kVirtualGamepadElementGuide:  MakeElem(0.50, 0.92, 0.84, NO),
+                kVirtualGamepadElementGuide:  MakeElem(0.50, 0.80, 0.84, NO),
             }];
         }
         case VirtualGamepadPresetFPSAction: {
@@ -390,41 +418,41 @@ static VirtualGamepadElementLayout *MakeElem(CGFloat cx, CGFloat cy, CGFloat sca
                                                                elements:@{
                 kVirtualGamepadElementDpad:   MakeElem(0.11, 0.48, 0.86, YES),
                 kVirtualGamepadElementA:      MakeElem(0.89, 0.62, 0.95, YES),
-                kVirtualGamepadElementB:      MakeElem(0.945, 0.51, 0.95, YES),
-                kVirtualGamepadElementX:      MakeElem(0.835, 0.51, 0.95, YES),
-                kVirtualGamepadElementY:      MakeElem(0.89, 0.40, 0.95, YES),
-                kVirtualGamepadElementLS:     MakeElem(0.22, 0.77, 1.18, YES),
-                kVirtualGamepadElementRS:     MakeElem(0.76, 0.77, 1.22, YES),
-                kVirtualGamepadElementL1:     MakeElem(0.22, 0.16, 1.10, YES),
-                kVirtualGamepadElementR1:     MakeElem(0.78, 0.16, 1.10, YES),
-                kVirtualGamepadElementL2:     MakeElem(0.10, 0.18, 1.15, YES),
-                kVirtualGamepadElementR2:     MakeElem(0.90, 0.18, 1.15, YES),
-                kVirtualGamepadElementL3:     MakeElem(0.36, 0.85, 0.95, YES),
-                kVirtualGamepadElementR3:     MakeElem(0.64, 0.85, 0.95, YES),
-                kVirtualGamepadElementSelect: MakeElem(0.44, 0.92, 0.88, YES),
-                kVirtualGamepadElementStart:  MakeElem(0.56, 0.92, 0.88, YES),
-                kVirtualGamepadElementGuide:  MakeElem(0.50, 0.90, 0.85, NO),
+                kVirtualGamepadElementB:      MakeElem(0.955, 0.50, 0.95, YES),
+                kVirtualGamepadElementX:      MakeElem(0.825, 0.50, 0.95, YES),
+                kVirtualGamepadElementY:      MakeElem(0.89, 0.38, 0.95, YES),
+                kVirtualGamepadElementLS:     MakeElem(0.23, 0.78, 1.15, YES),
+                kVirtualGamepadElementRS:     MakeElem(0.77, 0.78, 1.18, YES),
+                kVirtualGamepadElementL1:     MakeElem(0.22, 0.16, 1.08, YES),
+                kVirtualGamepadElementR1:     MakeElem(0.78, 0.16, 1.08, YES),
+                kVirtualGamepadElementL2:     MakeElem(0.09, 0.17, 1.12, YES),
+                kVirtualGamepadElementR2:     MakeElem(0.91, 0.17, 1.12, YES),
+                kVirtualGamepadElementL3:     MakeElem(0.38, 0.77, 0.92, YES),
+                kVirtualGamepadElementR3:     MakeElem(0.62, 0.77, 0.92, YES),
+                kVirtualGamepadElementSelect: MakeElem(0.43, 0.93, 0.88, YES),
+                kVirtualGamepadElementStart:  MakeElem(0.57, 0.93, 0.88, YES),
+                kVirtualGamepadElementGuide:  MakeElem(0.50, 0.77, 0.85, NO),
             }];
         }
         case VirtualGamepadPresetMinimal: {
             return [[VirtualGamepadProfile alloc] initWithGlobalOpacity:0.75
                                                        presetIdentifier:@"minimal"
                                                                elements:@{
-                kVirtualGamepadElementDpad:   MakeElem(0.13, 0.60, 1.0, NO),
-                kVirtualGamepadElementA:      MakeElem(0.87, 0.715, 1.0, NO),
-                kVirtualGamepadElementB:      MakeElem(0.93, 0.60, 1.0, NO),
-                kVirtualGamepadElementX:      MakeElem(0.81, 0.60, 1.0, NO),
-                kVirtualGamepadElementY:      MakeElem(0.87, 0.485, 1.0, NO),
-                kVirtualGamepadElementLS:     MakeElem(0.30, 0.77, 1.0, NO),
-                kVirtualGamepadElementRS:     MakeElem(0.70, 0.77, 1.0, NO),
-                kVirtualGamepadElementL1:     MakeElem(0.10, 0.30, 1.0, NO),
-                kVirtualGamepadElementR1:     MakeElem(0.90, 0.30, 1.0, NO),
-                kVirtualGamepadElementL2:     MakeElem(0.10, 0.14, 1.0, NO),
-                kVirtualGamepadElementR2:     MakeElem(0.90, 0.14, 1.0, NO),
+                kVirtualGamepadElementDpad:   MakeElem(0.13, 0.58, 1.0, NO),
+                kVirtualGamepadElementA:      MakeElem(0.87, 0.70, 1.0, NO),
+                kVirtualGamepadElementB:      MakeElem(0.94, 0.58, 1.0, NO),
+                kVirtualGamepadElementX:      MakeElem(0.80, 0.58, 1.0, NO),
+                kVirtualGamepadElementY:      MakeElem(0.87, 0.46, 1.0, NO),
+                kVirtualGamepadElementLS:     MakeElem(0.30, 0.76, 1.0, NO),
+                kVirtualGamepadElementRS:     MakeElem(0.70, 0.76, 1.0, NO),
+                kVirtualGamepadElementL1:     MakeElem(0.10, 0.29, 1.0, NO),
+                kVirtualGamepadElementR1:     MakeElem(0.90, 0.29, 1.0, NO),
+                kVirtualGamepadElementL2:     MakeElem(0.10, 0.12, 1.0, NO),
+                kVirtualGamepadElementR2:     MakeElem(0.90, 0.12, 1.0, NO),
                 kVirtualGamepadElementL3:     MakeElem(0.20, 0.86, 1.05, YES),
                 kVirtualGamepadElementR3:     MakeElem(0.80, 0.86, 1.05, YES),
-                kVirtualGamepadElementSelect: MakeElem(0.38, 0.90, 1.0, YES),
-                kVirtualGamepadElementStart:  MakeElem(0.62, 0.90, 1.0, YES),
+                kVirtualGamepadElementSelect: MakeElem(0.37, 0.90, 1.0, YES),
+                kVirtualGamepadElementStart:  MakeElem(0.63, 0.90, 1.0, YES),
                 kVirtualGamepadElementGuide:  MakeElem(0.50, 0.90, 0.95, YES),
             }];
         }
@@ -438,88 +466,88 @@ static VirtualGamepadElementLayout *MakeElem(CGFloat cx, CGFloat cy, CGFloat sca
             return [[VirtualGamepadProfile alloc] initWithGlobalOpacity:kVirtualGamepadDefaultOpacity
                                                        presetIdentifier:@"default"
                                                                elements:@{
-                kVirtualGamepadElementDpad:   MakeElem(0.20, 0.77, 0.95, YES),
-                kVirtualGamepadElementA:      MakeElem(0.80, 0.83, 0.95, YES),
-                kVirtualGamepadElementB:      MakeElem(0.915, 0.77, 0.95, YES),
-                kVirtualGamepadElementX:      MakeElem(0.685, 0.77, 0.95, YES),
-                kVirtualGamepadElementY:      MakeElem(0.80, 0.71, 0.95, YES),
-                kVirtualGamepadElementLS:     MakeElem(0.33, 0.91, 0.92, YES),
-                kVirtualGamepadElementRS:     MakeElem(0.67, 0.91, 0.92, YES),
-                kVirtualGamepadElementL1:     MakeElem(0.12, 0.65, 0.95, YES),
-                kVirtualGamepadElementR1:     MakeElem(0.88, 0.65, 0.95, YES),
-                kVirtualGamepadElementL2:     MakeElem(0.12, 0.56, 0.95, YES),
-                kVirtualGamepadElementR2:     MakeElem(0.88, 0.56, 0.95, YES),
-                kVirtualGamepadElementL3:     MakeElem(0.22, 0.91, 0.92, NO),
-                kVirtualGamepadElementR3:     MakeElem(0.78, 0.91, 0.92, NO),
-                kVirtualGamepadElementSelect: MakeElem(0.38, 0.58, 0.92, YES),
-                kVirtualGamepadElementStart:  MakeElem(0.62, 0.58, 0.92, YES),
-                kVirtualGamepadElementGuide:  MakeElem(0.50, 0.58, 0.90, NO),
+                kVirtualGamepadElementDpad:   MakeElem(0.20, 0.75, 0.92, YES),
+                kVirtualGamepadElementA:      MakeElem(0.80, 0.82, 0.92, YES),
+                kVirtualGamepadElementB:      MakeElem(0.925, 0.75, 0.92, YES),
+                kVirtualGamepadElementX:      MakeElem(0.675, 0.75, 0.92, YES),
+                kVirtualGamepadElementY:      MakeElem(0.80, 0.68, 0.92, YES),
+                kVirtualGamepadElementLS:     MakeElem(0.30, 0.92, 0.90, YES),
+                kVirtualGamepadElementRS:     MakeElem(0.70, 0.92, 0.90, YES),
+                kVirtualGamepadElementL1:     MakeElem(0.12, 0.60, 0.92, YES),
+                kVirtualGamepadElementR1:     MakeElem(0.88, 0.60, 0.92, YES),
+                kVirtualGamepadElementL2:     MakeElem(0.12, 0.51, 0.92, YES),
+                kVirtualGamepadElementR2:     MakeElem(0.88, 0.51, 0.92, YES),
+                kVirtualGamepadElementL3:     MakeElem(0.09, 0.92, 0.85, NO),
+                kVirtualGamepadElementR3:     MakeElem(0.91, 0.92, 0.85, NO),
+                kVirtualGamepadElementSelect: MakeElem(0.37, 0.53, 0.90, YES),
+                kVirtualGamepadElementStart:  MakeElem(0.63, 0.53, 0.90, YES),
+                kVirtualGamepadElementGuide:  MakeElem(0.50, 0.61, 0.85, NO),
             }];
         }
         case VirtualGamepadPresetCompact: {
             return [[VirtualGamepadProfile alloc] initWithGlobalOpacity:0.72
                                                        presetIdentifier:@"compact"
                                                                elements:@{
-                kVirtualGamepadElementDpad:   MakeElem(0.18, 0.80, 0.82, YES),
-                kVirtualGamepadElementA:      MakeElem(0.82, 0.855, 0.82, YES),
-                kVirtualGamepadElementB:      MakeElem(0.92, 0.80, 0.82, YES),
-                kVirtualGamepadElementX:      MakeElem(0.72, 0.80, 0.82, YES),
-                kVirtualGamepadElementY:      MakeElem(0.82, 0.745, 0.82, YES),
-                kVirtualGamepadElementLS:     MakeElem(0.33, 0.92, 0.82, YES),
-                kVirtualGamepadElementRS:     MakeElem(0.67, 0.92, 0.82, YES),
-                kVirtualGamepadElementL1:     MakeElem(0.11, 0.69, 0.82, YES),
-                kVirtualGamepadElementR1:     MakeElem(0.89, 0.69, 0.82, YES),
-                kVirtualGamepadElementL2:     MakeElem(0.11, 0.61, 0.82, YES),
-                kVirtualGamepadElementR2:     MakeElem(0.89, 0.61, 0.82, YES),
-                kVirtualGamepadElementL3:     MakeElem(0.22, 0.92, 0.82, NO),
-                kVirtualGamepadElementR3:     MakeElem(0.78, 0.92, 0.82, NO),
-                kVirtualGamepadElementSelect: MakeElem(0.39, 0.63, 0.82, YES),
-                kVirtualGamepadElementStart:  MakeElem(0.61, 0.63, 0.82, YES),
-                kVirtualGamepadElementGuide:  MakeElem(0.50, 0.63, 0.82, NO),
+                kVirtualGamepadElementDpad:   MakeElem(0.18, 0.78, 0.82, YES),
+                kVirtualGamepadElementA:      MakeElem(0.82, 0.84, 0.82, YES),
+                kVirtualGamepadElementB:      MakeElem(0.93, 0.78, 0.82, YES),
+                kVirtualGamepadElementX:      MakeElem(0.71, 0.78, 0.82, YES),
+                kVirtualGamepadElementY:      MakeElem(0.82, 0.72, 0.82, YES),
+                kVirtualGamepadElementLS:     MakeElem(0.31, 0.93, 0.82, YES),
+                kVirtualGamepadElementRS:     MakeElem(0.69, 0.93, 0.82, YES),
+                kVirtualGamepadElementL1:     MakeElem(0.11, 0.64, 0.82, YES),
+                kVirtualGamepadElementR1:     MakeElem(0.89, 0.64, 0.82, YES),
+                kVirtualGamepadElementL2:     MakeElem(0.11, 0.55, 0.82, YES),
+                kVirtualGamepadElementR2:     MakeElem(0.89, 0.55, 0.82, YES),
+                kVirtualGamepadElementL3:     MakeElem(0.09, 0.93, 0.80, NO),
+                kVirtualGamepadElementR3:     MakeElem(0.91, 0.93, 0.80, NO),
+                kVirtualGamepadElementSelect: MakeElem(0.37, 0.57, 0.82, YES),
+                kVirtualGamepadElementStart:  MakeElem(0.63, 0.57, 0.82, YES),
+                kVirtualGamepadElementGuide:  MakeElem(0.50, 0.64, 0.80, NO),
             }];
         }
         case VirtualGamepadPresetFPSAction: {
             return [[VirtualGamepadProfile alloc] initWithGlobalOpacity:0.80
                                                        presetIdentifier:@"fps_action"
                                                                elements:@{
-                kVirtualGamepadElementDpad:   MakeElem(0.17, 0.72, 0.84, YES),
-                kVirtualGamepadElementA:      MakeElem(0.83, 0.77, 0.90, YES),
-                kVirtualGamepadElementB:      MakeElem(0.93, 0.72, 0.90, YES),
-                kVirtualGamepadElementX:      MakeElem(0.73, 0.72, 0.90, YES),
-                kVirtualGamepadElementY:      MakeElem(0.83, 0.67, 0.90, YES),
-                kVirtualGamepadElementLS:     MakeElem(0.26, 0.89, 1.12, YES),
-                kVirtualGamepadElementRS:     MakeElem(0.74, 0.89, 1.15, YES),
-                kVirtualGamepadElementL1:     MakeElem(0.26, 0.58, 1.05, YES),
-                kVirtualGamepadElementR1:     MakeElem(0.74, 0.58, 1.05, YES),
-                kVirtualGamepadElementL2:     MakeElem(0.11, 0.58, 1.10, YES),
-                kVirtualGamepadElementR2:     MakeElem(0.89, 0.58, 1.10, YES),
-                kVirtualGamepadElementL3:     MakeElem(0.42, 0.82, 0.88, YES),
-                kVirtualGamepadElementR3:     MakeElem(0.58, 0.82, 0.88, YES),
-                kVirtualGamepadElementSelect: MakeElem(0.41, 0.64, 0.85, YES),
-                kVirtualGamepadElementStart:  MakeElem(0.59, 0.64, 0.85, YES),
-                kVirtualGamepadElementGuide:  MakeElem(0.50, 0.64, 0.85, NO),
+                kVirtualGamepadElementDpad:   MakeElem(0.16, 0.71, 0.82, YES),
+                kVirtualGamepadElementA:      MakeElem(0.82, 0.77, 0.84, YES),
+                kVirtualGamepadElementB:      MakeElem(0.935, 0.71, 0.84, YES),
+                kVirtualGamepadElementX:      MakeElem(0.705, 0.71, 0.84, YES),
+                kVirtualGamepadElementY:      MakeElem(0.82, 0.65, 0.84, YES),
+                kVirtualGamepadElementLS:     MakeElem(0.24, 0.90, 1.08, YES),
+                kVirtualGamepadElementRS:     MakeElem(0.76, 0.90, 1.10, YES),
+                kVirtualGamepadElementL1:     MakeElem(0.27, 0.54, 1.00, YES),
+                kVirtualGamepadElementR1:     MakeElem(0.73, 0.54, 1.00, YES),
+                kVirtualGamepadElementL2:     MakeElem(0.11, 0.54, 1.05, YES),
+                kVirtualGamepadElementR2:     MakeElem(0.89, 0.54, 1.05, YES),
+                kVirtualGamepadElementL3:     MakeElem(0.43, 0.79, 0.82, YES),
+                kVirtualGamepadElementR3:     MakeElem(0.57, 0.79, 0.82, YES),
+                kVirtualGamepadElementSelect: MakeElem(0.39, 0.62, 0.82, YES),
+                kVirtualGamepadElementStart:  MakeElem(0.61, 0.62, 0.82, YES),
+                kVirtualGamepadElementGuide:  MakeElem(0.50, 0.70, 0.80, NO),
             }];
         }
         case VirtualGamepadPresetMinimal: {
             return [[VirtualGamepadProfile alloc] initWithGlobalOpacity:0.75
                                                        presetIdentifier:@"minimal"
                                                                elements:@{
-                kVirtualGamepadElementDpad:   MakeElem(0.20, 0.77, 0.95, NO),
-                kVirtualGamepadElementA:      MakeElem(0.80, 0.83, 0.95, NO),
-                kVirtualGamepadElementB:      MakeElem(0.915, 0.77, 0.95, NO),
-                kVirtualGamepadElementX:      MakeElem(0.685, 0.77, 0.95, NO),
-                kVirtualGamepadElementY:      MakeElem(0.80, 0.71, 0.95, NO),
-                kVirtualGamepadElementLS:     MakeElem(0.33, 0.91, 0.92, NO),
-                kVirtualGamepadElementRS:     MakeElem(0.67, 0.91, 0.92, NO),
-                kVirtualGamepadElementL1:     MakeElem(0.12, 0.65, 0.95, NO),
-                kVirtualGamepadElementR1:     MakeElem(0.88, 0.65, 0.95, NO),
-                kVirtualGamepadElementL2:     MakeElem(0.12, 0.56, 0.95, NO),
-                kVirtualGamepadElementR2:     MakeElem(0.88, 0.56, 0.95, NO),
-                kVirtualGamepadElementL3:     MakeElem(0.22, 0.89, 1.0, YES),
-                kVirtualGamepadElementR3:     MakeElem(0.78, 0.89, 1.0, YES),
-                kVirtualGamepadElementSelect: MakeElem(0.36, 0.94, 0.95, YES),
-                kVirtualGamepadElementStart:  MakeElem(0.64, 0.94, 0.95, YES),
-                kVirtualGamepadElementGuide:  MakeElem(0.50, 0.94, 0.92, YES),
+                kVirtualGamepadElementDpad:   MakeElem(0.20, 0.75, 0.92, NO),
+                kVirtualGamepadElementA:      MakeElem(0.80, 0.82, 0.92, NO),
+                kVirtualGamepadElementB:      MakeElem(0.925, 0.75, 0.92, NO),
+                kVirtualGamepadElementX:      MakeElem(0.675, 0.75, 0.92, NO),
+                kVirtualGamepadElementY:      MakeElem(0.80, 0.68, 0.92, NO),
+                kVirtualGamepadElementLS:     MakeElem(0.30, 0.92, 0.90, NO),
+                kVirtualGamepadElementRS:     MakeElem(0.70, 0.92, 0.90, NO),
+                kVirtualGamepadElementL1:     MakeElem(0.12, 0.60, 0.92, NO),
+                kVirtualGamepadElementR1:     MakeElem(0.88, 0.60, 0.92, NO),
+                kVirtualGamepadElementL2:     MakeElem(0.12, 0.51, 0.92, NO),
+                kVirtualGamepadElementR2:     MakeElem(0.88, 0.51, 0.92, NO),
+                kVirtualGamepadElementL3:     MakeElem(0.20, 0.85, 0.95, YES),
+                kVirtualGamepadElementR3:     MakeElem(0.80, 0.85, 0.95, YES),
+                kVirtualGamepadElementSelect: MakeElem(0.31, 0.95, 0.92, YES),
+                kVirtualGamepadElementStart:  MakeElem(0.69, 0.95, 0.92, YES),
+                kVirtualGamepadElementGuide:  MakeElem(0.50, 0.92, 0.90, YES),
             }];
         }
     }
@@ -587,6 +615,13 @@ static VirtualGamepadElementLayout *MakeElem(CGFloat cx, CGFloat cy, CGFloat sca
     return _version == other->_version &&
         [_landscapeProfile isEqual:other->_landscapeProfile] &&
         [_portraitProfile isEqual:other->_portraitProfile];
+}
+
+- (NSUInteger)hash {
+    NSUInteger h = (NSUInteger)_version;
+    h = h * 31u + _landscapeProfile.hash;
+    h = h * 31u + _portraitProfile.hash;
+    return h;
 }
 
 #pragma mark - Safe-Area Geometry

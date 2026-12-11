@@ -1230,7 +1230,9 @@ static const CGFloat kSeparateControlsTopInset = 64.0;
             _leftStick.frame = CGRectMake(_lsCenter.x - _lsInnerSize * 0.5, _lsCenter.y - _lsInnerSize * 0.5, _lsInnerSize, _lsInnerSize);
             [CATransaction commit];
             [_controllerSupport updateLeftStick:_controller x:0 y:0];
-            [_controllerSupport clearButtonFlag:_controller flags:LS_CLK_FLAG];
+            if (!l3Set) {
+                [_controllerSupport clearButtonFlag:_controller flags:LS_CLK_FLAG];
+            }
             l3TouchStart = [NSDate date];
             _lsTouch = nil;
             updated = YES;
@@ -1240,7 +1242,9 @@ static const CGFloat kSeparateControlsTopInset = 64.0;
             _rightStick.frame = CGRectMake(_rsCenter.x - _rsInnerSize * 0.5, _rsCenter.y - _rsInnerSize * 0.5, _rsInnerSize, _rsInnerSize);
             [CATransaction commit];
             [_controllerSupport updateRightStick:_controller x:0 y:0];
-            [_controllerSupport clearButtonFlag:_controller flags:RS_CLK_FLAG];
+            if (!r3Set) {
+                [_controllerSupport clearButtonFlag:_controller flags:RS_CLK_FLAG];
+            }
             r3TouchStart = [NSDate date];
             _rsTouch = nil;
             updated = YES;

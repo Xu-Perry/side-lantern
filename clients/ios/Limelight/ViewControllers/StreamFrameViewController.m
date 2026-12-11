@@ -105,7 +105,10 @@ static BOOL StreamHasTextResponder(UIView *view) {
     ManualVideoController *_manualVideoController;
     OnScreenControlsEditorView *_layoutEditorView;
     BOOL _isEditingGamepadLayout;
-    BOOL _wasOscOffBeforeLayoutEdit;
+    BOOL _shouldPromoteOscToFullOnSave;
+    BOOL _streamViewWasUserInteractionEnabled;
+    BOOL _scrollViewWasUserInteractionEnabled;
+    BOOL _streamViewWasFirstResponder;
     BOOL _separateControls;
     BOOL _connectionStarted;
     BOOL _keyboardPanActive;
@@ -646,7 +649,17 @@ static BOOL StreamHasTextResponder(UIView *view) {
     [_streamView hideKeyboard];
     [_streamView cancelTouchInput];
 
-    _wasOscOffBeforeLayoutEdit = ([_streamView getCurrentOscState] == OnScreenControlsLevelOff);
+    OnScreenControlsLevel currentLevel = [_streamView getCurrentOscState];
+    OnScreenControlsLevel configuredLevel = (OnScreenControlsLevel)[[[[DataManager alloc] init] getSettings].onscreenControls integerValue];
+    _shouldPromoteOscToFullOnSave = (currentLevel != OnScreenControlsLevelFull || configuredLevel < OnScreenControlsLevelFull);
+
+    _streamViewWasUserInteractionEnabled = _streamView.userInteractionEnabled;
+    _scrollViewWasUserInteractionEnabled = _scrollView.userInteractionEnabled;
+    _streamViewWasFirstResponder = _streamView.isFirstResponder;
+    [_streamView resignFirstResponder];
+    _streamView.userInteractionEnabled = NO;
+    _scrollView.userInteractionEnabled = NO;
+
     _isEditingGamepadLayout = YES;
     _controlsSurface.hidden = YES;
     _settingsFloatButton.hidden = YES;
@@ -682,17 +695,25 @@ static BOOL StreamHasTextResponder(UIView *view) {
     _layoutEditorView = nil;
     _controlsSurface.hidden = NO;
 
+    _streamView.userInteractionEnabled = _streamViewWasUserInteractionEnabled;
+    _scrollView.userInteractionEnabled = _scrollViewWasUserInteractionEnabled;
+    BOOL restoreFirstResponder = _streamViewWasFirstResponder;
+    _streamViewWasUserInteractionEnabled = NO;
+    _scrollViewWasUserInteractionEnabled = NO;
+    _streamViewWasFirstResponder = NO;
+
     if (savedLayout != nil) {
         [[VirtualGamepadLayoutStore sharedStore] saveLayout:savedLayout];
-        [_streamView applyVirtualGamepadLayout:savedLayout];
-        if (_wasOscOffBeforeLayoutEdit && _streamView.touchMode == TouchModeRelative) {
+        if (_shouldPromoteOscToFullOnSave && _streamView.touchMode == TouchModeRelative) {
             [[[DataManager alloc] init] saveLiveControls:@(OnScreenControlsLevelFull) statistics:nil];
             [_streamView applyOnScreenControlsLevel:OnScreenControlsLevelFull];
-            [_streamView showOnScreenControls];
         }
     }
-    _wasOscOffBeforeLayoutEdit = NO;
+    _shouldPromoteOscToFullOnSave = NO;
     [self updateScrollViewGestureState];
+    if (restoreFirstResponder && _streamView.window != nil && !_streamView.isFirstResponder) {
+        [_streamView becomeFirstResponder];
+    }
     [self.view setNeedsLayout];
 }
 

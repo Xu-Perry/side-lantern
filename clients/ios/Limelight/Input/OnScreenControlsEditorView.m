@@ -11,6 +11,7 @@
 
 static const CGFloat kEditorSeparateTopInset = 64.0;
 static const CGFloat kEditorTouchExpandPadding = 10.0;
+static const CGFloat kNarrowHeaderWidthThreshold = 360.0;
 
 static NSString *EditorText(NSString *key) {
     return NSLocalizedStringFromTable(key, @"StreamTarget", nil);
@@ -217,9 +218,22 @@ static NSString *DisplayNameForElementKey(NSString *key) {
     NSDictionary<NSString *, NSValue *> *_dragStartCenters;
 
     UIVisualEffectView *_inspectorView;
-    UIStackView *_inspectorStack;
+    UIStackView *_inspectorRootStack;
+    UIStackView *_headerContainerStack;
+    UIStackView *_headerPrimaryRow;
+    UIStackView *_headerSecondaryRow;
+    UIView *_primaryHeaderSpacer;
+    UIView *_secondaryHeaderSpacer;
+    BOOL _narrowHeaderMode;
+    BOOL _headerLayoutConfigured;
+
+    UIScrollView *_bodyScrollView;
+    UIStackView *_bodyStack;
+    NSLayoutConstraint *_bodyScrollHeightConstraint;
+
     UILabel *_profileBadgeLabel;
     UIButton *_presetButton;
+    UIButton *_collapseButton;
     UIButton *_resetButton;
     UIButton *_cancelButton;
     UIButton *_saveButton;
@@ -240,6 +254,8 @@ static NSString *DisplayNameForElementKey(NSString *key) {
     UIView *_hiddenRow;
     UIScrollView *_hiddenChipsScroll;
     UIStackView *_hiddenChipsStack;
+    NSMapTable<UIButton *, NSString *> *_restoreChipKeys;
+    NSArray<NSString *> *_lastHiddenKeys;
 
     BOOL _inspectorManuallyPositioned;
     CGPoint _inspectorManualCenter;
@@ -257,6 +273,7 @@ static NSString *DisplayNameForElementKey(NSString *key) {
         _groupABXYDrag = YES;
         _activeOrientation = VirtualGamepadOrientationLandscape;
         _lastSafeBounds = CGRectNull;
+        _restoreChipKeys = [NSMapTable weakToStrongObjectsMapTable];
 
         self.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.44];
         self.multipleTouchEnabled = NO;
@@ -291,6 +308,24 @@ static NSString *DisplayNameForElementKey(NSString *key) {
         [self buildInspectorView];
     }
     return self;
+}
+
+- (void)setSeparateControlsSurface:(BOOL)separateControlsSurface {
+    if (_separateControlsSurface == separateControlsSurface) {
+        return;
+    }
+    _separateControlsSurface = separateControlsSurface;
+    _lastSafeBounds = CGRectNull;
+    [self setNeedsLayout];
+}
+
+- (void)setInspectorCollapsed:(BOOL)inspectorCollapsed {
+    if (_inspectorCollapsed == inspectorCollapsed) {
+        return;
+    }
+    _inspectorCollapsed = inspectorCollapsed;
+    [self updateCollapseAppearance];
+    [self positionInspectorInSafeBounds:[self safeLayoutBounds]];
 }
 
 - (VirtualGamepadLayout *)draftLayout {
@@ -335,7 +370,7 @@ static NSString *DisplayNameForElementKey(NSString *key) {
         : [UIButtonConfiguration tintedButtonConfiguration];
     config.title = title;
     config.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
-    config.contentInsets = NSDirectionalEdgeInsetsMake(5.0, 9.0, 5.0, 9.0);
+    config.contentInsets = NSDirectionalEdgeInsetsMake(4.0, 8.0, 4.0, 8.0);
     if (filled) {
         config.baseBackgroundColor = tint;
         config.baseForegroundColor = UIColor.blackColor;
@@ -345,7 +380,7 @@ static NSString *DisplayNameForElementKey(NSString *key) {
     }
     config.titleTextAttributesTransformer = ^NSDictionary<NSAttributedStringKey, id> *(NSDictionary<NSAttributedStringKey, id> *attrs) {
         NSMutableDictionary *copy = [attrs mutableCopy];
-        copy[NSFontAttributeName] = [UIFont systemFontOfSize:12.0 weight:UIFontWeightSemibold];
+        copy[NSFontAttributeName] = [UIFont systemFontOfSize:11.5 weight:UIFontWeightSemibold];
         return copy;
     };
     button.configuration = config;
@@ -375,7 +410,7 @@ static NSString *DisplayNameForElementKey(NSString *key) {
     grabberPill.layer.cornerRadius = 2.0;
     [grabberBar addSubview:grabberPill];
     [NSLayoutConstraint activateConstraints:@[
-        [grabberBar.heightAnchor constraintEqualToConstant:12.0],
+        [grabberBar.heightAnchor constraintEqualToConstant:10.0],
         [grabberPill.centerXAnchor constraintEqualToAnchor:grabberBar.centerXAnchor],
         [grabberPill.centerYAnchor constraintEqualToAnchor:grabberBar.centerYAnchor],
         [grabberPill.widthAnchor constraintEqualToConstant:36.0],
@@ -386,7 +421,7 @@ static NSString *DisplayNameForElementKey(NSString *key) {
     pan.delegate = self;
     [_inspectorView addGestureRecognizer:pan];
 
-    // Row 1: Profile badge + Preset + Reset + Cancel + Save
+    // Header elements (arranged dynamically as 1 row >= 360pt or 2 compact rows for 320pt Slide Over)
     _profileBadgeLabel = [[UILabel alloc] init];
     _profileBadgeLabel.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightBold];
     _profileBadgeLabel.textColor = EditorAccentColor();
@@ -396,7 +431,7 @@ static NSString *DisplayNameForElementKey(NSString *key) {
     _profileBadgeLabel.clipsToBounds = YES;
     _profileBadgeLabel.accessibilityIdentifier = @"gamepad-editor-profile-badge";
     [_profileBadgeLabel setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
-    [_profileBadgeLabel.widthAnchor constraintGreaterThanOrEqualToConstant:58.0].active = YES;
+    [_profileBadgeLabel.widthAnchor constraintGreaterThanOrEqualToConstant:52.0].active = YES;
     [_profileBadgeLabel.heightAnchor constraintEqualToConstant:24.0].active = YES;
 
     _presetButton = [self makeCompactButtonWithTitle:EditorText(@"gamepad.layout.presets")
@@ -425,15 +460,39 @@ static NSString *DisplayNameForElementKey(NSString *key) {
                                         identifier:@"gamepad-editor-save"
                                             action:@selector(saveTapped)];
 
-    UIView *headerSpacer = [[UIView alloc] init];
-    [headerSpacer setContentHuggingPriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
+    _collapseButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    UIButtonConfiguration *collapseConfig = [UIButtonConfiguration tintedButtonConfiguration];
+    collapseConfig.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
+    collapseConfig.contentInsets = NSDirectionalEdgeInsetsMake(4.0, 6.0, 4.0, 6.0);
+    collapseConfig.baseForegroundColor = UIColor.whiteColor;
+    collapseConfig.baseBackgroundColor = [UIColor colorWithWhite:1.0 alpha:0.22];
+    collapseConfig.image = [UIImage systemImageNamed:@"chevron.up"];
+    collapseConfig.preferredSymbolConfigurationForImage = [UIImageSymbolConfiguration configurationWithPointSize:11.0 weight:UIImageSymbolWeightBold];
+    _collapseButton.configuration = collapseConfig;
+    _collapseButton.accessibilityIdentifier = @"gamepad-editor-collapse";
+    [_collapseButton setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [_collapseButton addTarget:self action:@selector(toggleCollapseTapped) forControlEvents:UIControlEventTouchUpInside];
 
-    UIStackView *headerRow = [[UIStackView alloc] initWithArrangedSubviews:@[
-        _profileBadgeLabel, _presetButton, headerSpacer, _resetButton, _cancelButton, _saveButton
-    ]];
-    headerRow.axis = UILayoutConstraintAxisHorizontal;
-    headerRow.alignment = UIStackViewAlignmentCenter;
-    headerRow.spacing = 6.0;
+    _primaryHeaderSpacer = [[UIView alloc] init];
+    [_primaryHeaderSpacer setContentHuggingPriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
+    _secondaryHeaderSpacer = [[UIView alloc] init];
+    [_secondaryHeaderSpacer setContentHuggingPriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
+
+    _headerPrimaryRow = [[UIStackView alloc] init];
+    _headerPrimaryRow.axis = UILayoutConstraintAxisHorizontal;
+    _headerPrimaryRow.alignment = UIStackViewAlignmentCenter;
+    _headerPrimaryRow.spacing = 4.0;
+
+    _headerSecondaryRow = [[UIStackView alloc] init];
+    _headerSecondaryRow.axis = UILayoutConstraintAxisHorizontal;
+    _headerSecondaryRow.alignment = UIStackViewAlignmentCenter;
+    _headerSecondaryRow.spacing = 6.0;
+
+    _headerContainerStack = [[UIStackView alloc] initWithArrangedSubviews:@[_headerPrimaryRow, _headerSecondaryRow]];
+    _headerContainerStack.axis = UILayoutConstraintAxisVertical;
+    _headerContainerStack.spacing = 5.0;
+
+    [self applyHeaderLayoutNarrow:NO];
 
     // Hint label shown when no control is selected
     _hintLabel = [[UILabel alloc] init];
@@ -459,13 +518,14 @@ static NSString *DisplayNameForElementKey(NSString *key) {
     _scaleSlider.maximumValue = (float)kVirtualGamepadMaxScale;
     _scaleSlider.tintColor = EditorAccentColor();
     _scaleSlider.accessibilityIdentifier = @"gamepad-editor-scale-slider";
+    _scaleSlider.accessibilityLabel = EditorText(@"gamepad.layout.size");
     [_scaleSlider addTarget:self action:@selector(scaleSliderChanged:) forControlEvents:UIControlEventValueChanged];
 
     _scaleValueLabel = [[UILabel alloc] init];
     _scaleValueLabel.font = [UIFont monospacedDigitSystemFontOfSize:11.0 weight:UIFontWeightSemibold];
     _scaleValueLabel.textColor = UIColor.whiteColor;
     _scaleValueLabel.textAlignment = NSTextAlignmentRight;
-    [_scaleValueLabel.widthAnchor constraintEqualToConstant:36.0].active = YES;
+    [_scaleValueLabel.widthAnchor constraintEqualToConstant:34.0].active = YES;
 
     _groupABXYButton = [self makeCompactButtonWithTitle:EditorText(@"gamepad.layout.group_abxy")
                                                    tint:EditorAccentColor()
@@ -492,13 +552,14 @@ static NSString *DisplayNameForElementKey(NSString *key) {
     selectedContainer.spacing = 6.0;
     _selectedRow = selectedContainer;
 
-    // Row 3: Opacity scope + slider
+    // Row 3: Opacity scope + slider (keep _inheritOpacityButton always in layout so slider never jumps mid-drag)
     _opacityScopeControl = [[UISegmentedControl alloc] initWithItems:@[
         EditorText(@"gamepad.layout.opacity.global"),
         EditorText(@"gamepad.layout.opacity.selected"),
     ]];
     _opacityScopeControl.selectedSegmentIndex = 0;
     _opacityScopeControl.accessibilityIdentifier = @"gamepad-editor-opacity-scope";
+    _opacityScopeControl.accessibilityLabel = EditorText(@"gamepad.layout.opacity");
     [_opacityScopeControl setTitleTextAttributes:@{NSFontAttributeName: [UIFont systemFontOfSize:11.0 weight:UIFontWeightSemibold]}
                                         forState:UIControlStateNormal];
     [_opacityScopeControl addTarget:self action:@selector(opacityScopeChanged:) forControlEvents:UIControlEventValueChanged];
@@ -509,19 +570,23 @@ static NSString *DisplayNameForElementKey(NSString *key) {
     _opacitySlider.maximumValue = (float)kVirtualGamepadMaxOpacity;
     _opacitySlider.tintColor = EditorAccentColor();
     _opacitySlider.accessibilityIdentifier = @"gamepad-editor-opacity-slider";
+    _opacitySlider.accessibilityLabel = EditorText(@"gamepad.layout.opacity");
     [_opacitySlider addTarget:self action:@selector(opacitySliderChanged:) forControlEvents:UIControlEventValueChanged];
 
     _opacityValueLabel = [[UILabel alloc] init];
     _opacityValueLabel.font = [UIFont monospacedDigitSystemFontOfSize:11.0 weight:UIFontWeightSemibold];
     _opacityValueLabel.textColor = UIColor.whiteColor;
     _opacityValueLabel.textAlignment = NSTextAlignmentRight;
-    [_opacityValueLabel.widthAnchor constraintEqualToConstant:36.0].active = YES;
+    [_opacityValueLabel.widthAnchor constraintEqualToConstant:34.0].active = YES;
 
     _inheritOpacityButton = [self makeCompactButtonWithTitle:@"↺"
                                                         tint:UIColor.whiteColor
                                                       filled:NO
                                                   identifier:@"gamepad-editor-opacity-inherit"
                                                       action:@selector(clearPerElementOpacity)];
+    [_inheritOpacityButton.widthAnchor constraintEqualToConstant:28.0].active = YES;
+    _inheritOpacityButton.enabled = NO;
+    _inheritOpacityButton.alpha = 0.28;
 
     UIStackView *opacityRow = [[UIStackView alloc] initWithArrangedSubviews:@[
         _opacityScopeControl, _opacitySlider, _opacityValueLabel, _inheritOpacityButton
@@ -562,19 +627,87 @@ static NSString *DisplayNameForElementKey(NSString *key) {
     hiddenStack.spacing = 6.0;
     _hiddenRow = hiddenStack;
 
-    _inspectorStack = [[UIStackView alloc] initWithArrangedSubviews:@[
-        grabberBar, headerRow, _hintLabel, _selectedRow, opacityRow, _hiddenRow
+    // Scrollable vertical body container for foldable (<230pt) and compact viewports
+    _bodyStack = [[UIStackView alloc] initWithArrangedSubviews:@[
+        _hintLabel, _selectedRow, opacityRow, _hiddenRow
     ]];
-    _inspectorStack.axis = UILayoutConstraintAxisVertical;
-    _inspectorStack.spacing = 8.0;
-    _inspectorStack.translatesAutoresizingMaskIntoConstraints = NO;
-    [_inspectorView.contentView addSubview:_inspectorStack];
+    _bodyStack.axis = UILayoutConstraintAxisVertical;
+    _bodyStack.spacing = 8.0;
+    _bodyStack.translatesAutoresizingMaskIntoConstraints = NO;
+
+    _bodyScrollView = [[UIScrollView alloc] init];
+    _bodyScrollView.translatesAutoresizingMaskIntoConstraints = NO;
+    _bodyScrollView.showsVerticalScrollIndicator = YES;
+    _bodyScrollView.showsHorizontalScrollIndicator = NO;
+    _bodyScrollView.alwaysBounceVertical = NO;
+    _bodyScrollView.accessibilityIdentifier = @"gamepad-editor-body-scroll";
+    [_bodyScrollView addSubview:_bodyStack];
+
+    _bodyScrollHeightConstraint = [_bodyScrollView.heightAnchor constraintEqualToConstant:0.0];
+    _bodyScrollHeightConstraint.priority = UILayoutPriorityRequired;
+
     [NSLayoutConstraint activateConstraints:@[
-        [_inspectorStack.topAnchor constraintEqualToAnchor:_inspectorView.contentView.topAnchor constant:6.0],
-        [_inspectorStack.bottomAnchor constraintEqualToAnchor:_inspectorView.contentView.bottomAnchor constant:-10.0],
-        [_inspectorStack.leadingAnchor constraintEqualToAnchor:_inspectorView.contentView.leadingAnchor constant:12.0],
-        [_inspectorStack.trailingAnchor constraintEqualToAnchor:_inspectorView.contentView.trailingAnchor constant:-12.0],
+        [_bodyStack.topAnchor constraintEqualToAnchor:_bodyScrollView.contentLayoutGuide.topAnchor],
+        [_bodyStack.bottomAnchor constraintEqualToAnchor:_bodyScrollView.contentLayoutGuide.bottomAnchor],
+        [_bodyStack.leadingAnchor constraintEqualToAnchor:_bodyScrollView.contentLayoutGuide.leadingAnchor],
+        [_bodyStack.trailingAnchor constraintEqualToAnchor:_bodyScrollView.contentLayoutGuide.trailingAnchor],
+        [_bodyStack.widthAnchor constraintEqualToAnchor:_bodyScrollView.frameLayoutGuide.widthAnchor],
+        _bodyScrollHeightConstraint,
     ]];
+
+    _inspectorRootStack = [[UIStackView alloc] initWithArrangedSubviews:@[
+        grabberBar, _headerContainerStack, _bodyScrollView
+    ]];
+    _inspectorRootStack.axis = UILayoutConstraintAxisVertical;
+    _inspectorRootStack.spacing = 6.0;
+    _inspectorRootStack.translatesAutoresizingMaskIntoConstraints = NO;
+    [_inspectorView.contentView addSubview:_inspectorRootStack];
+    [NSLayoutConstraint activateConstraints:@[
+        [_inspectorRootStack.topAnchor constraintEqualToAnchor:_inspectorView.contentView.topAnchor constant:6.0],
+        [_inspectorRootStack.bottomAnchor constraintEqualToAnchor:_inspectorView.contentView.bottomAnchor constant:-8.0],
+        [_inspectorRootStack.leadingAnchor constraintEqualToAnchor:_inspectorView.contentView.leadingAnchor constant:10.0],
+        [_inspectorRootStack.trailingAnchor constraintEqualToAnchor:_inspectorView.contentView.trailingAnchor constant:-10.0],
+    ]];
+}
+
+- (void)applyHeaderLayoutNarrow:(BOOL)narrow {
+    if (_headerLayoutConfigured && _narrowHeaderMode == narrow) {
+        return;
+    }
+    _headerLayoutConfigured = YES;
+    _narrowHeaderMode = narrow;
+
+    for (UIView *sub in _headerPrimaryRow.arrangedSubviews.copy) {
+        [_headerPrimaryRow removeArrangedSubview:sub];
+        [sub removeFromSuperview];
+    }
+    for (UIView *sub in _headerSecondaryRow.arrangedSubviews.copy) {
+        [_headerSecondaryRow removeArrangedSubview:sub];
+        [sub removeFromSuperview];
+    }
+
+    if (narrow) {
+        for (UIView *v in @[_profileBadgeLabel, _presetButton, _primaryHeaderSpacer, _collapseButton]) {
+            [_headerPrimaryRow addArrangedSubview:v];
+        }
+        for (UIView *v in @[_resetButton, _secondaryHeaderSpacer, _cancelButton, _saveButton]) {
+            [_headerSecondaryRow addArrangedSubview:v];
+        }
+        _headerSecondaryRow.hidden = NO;
+    } else {
+        for (UIView *v in @[_profileBadgeLabel, _presetButton, _primaryHeaderSpacer,
+                            _resetButton, _cancelButton, _saveButton, _collapseButton]) {
+            [_headerPrimaryRow addArrangedSubview:v];
+        }
+        _headerSecondaryRow.hidden = YES;
+    }
+}
+
+- (void)updateCollapseAppearance {
+    _bodyScrollView.hidden = _inspectorCollapsed;
+    UIButtonConfiguration *cfg = _collapseButton.configuration;
+    cfg.image = [UIImage systemImageNamed:_inspectorCollapsed ? @"chevron.down" : @"chevron.up"];
+    _collapseButton.configuration = cfg;
 }
 
 - (UIMenu *)buildPresetMenu {
@@ -678,6 +811,61 @@ static NSString *DisplayNameForElementKey(NSString *key) {
     }
 }
 
+- (void)updateSliderReadoutsAndInheritButton {
+    VirtualGamepadProfile *profile = [self currentProfile];
+    VirtualGamepadElementLayout *selectedElem = nil;
+    if (_selectedElementKey != nil) {
+        selectedElem = [profile elementForKey:[self layoutKeyForVisualKey:_selectedElementKey]];
+    }
+    if (selectedElem != nil) {
+        _scaleValueLabel.text = [NSString stringWithFormat:@"%.1fx", selectedElem.scale];
+    }
+
+    BOOL editSelectedOpacity = (selectedElem != nil) && (_opacityScopeControl.selectedSegmentIndex == 1);
+    CGFloat activeOpacity = editSelectedOpacity
+        ? [selectedElem effectiveOpacityWithGlobalOpacity:profile.globalOpacity]
+        : profile.globalOpacity;
+    _opacityValueLabel.text = [NSString stringWithFormat:@"%ld%%", (long)llround(activeOpacity * 100.0)];
+
+    BOOL canInherit = editSelectedOpacity && (selectedElem.opacity != nil);
+    _inheritOpacityButton.enabled = canInherit;
+    _inheritOpacityButton.alpha = canInherit ? 1.0 : 0.28;
+}
+
+- (void)rebuildHiddenChipsIfNeeded {
+    VirtualGamepadProfile *profile = [self currentProfile];
+    NSMutableArray<NSString *> *hiddenKeys = [NSMutableArray array];
+    for (NSString *visualKey in [VirtualGamepadLayout allElementKeys]) {
+        NSString *layoutKey = [self layoutKeyForVisualKey:visualKey];
+        VirtualGamepadElementLayout *elem = [profile elementForKey:layoutKey];
+        if (elem != nil && !elem.visible) {
+            [hiddenKeys addObject:visualKey];
+        }
+    }
+    if (_lastHiddenKeys != nil && [_lastHiddenKeys isEqualToArray:hiddenKeys]) {
+        return;
+    }
+    _lastHiddenKeys = [hiddenKeys copy];
+
+    [_restoreChipKeys removeAllObjects];
+    for (UIView *sub in _hiddenChipsStack.arrangedSubviews.copy) {
+        [_hiddenChipsStack removeArrangedSubview:sub];
+        [sub removeFromSuperview];
+    }
+    _hiddenRow.hidden = (hiddenKeys.count == 0);
+    for (NSString *visualKey in hiddenKeys) {
+        NSString *title = [NSString stringWithFormat:@"+ %@", DisplayNameForElementKey(visualKey)];
+        UIButton *chip = [self makeCompactButtonWithTitle:title
+                                                     tint:EditorAccentColor()
+                                                   filled:NO
+                                               identifier:[NSString stringWithFormat:@"gamepad-editor-restore-%@", visualKey]
+                                                   action:@selector(restoreChipTapped:)];
+        chip.accessibilityLabel = title;
+        [_restoreChipKeys setObject:visualKey forKey:chip];
+        [_hiddenChipsStack addArrangedSubview:chip];
+    }
+}
+
 - (void)refreshInspectorUI {
     VirtualGamepadProfile *profile = [self currentProfile];
     _profileBadgeLabel.text = (_activeOrientation == VirtualGamepadOrientationPortrait)
@@ -704,7 +892,6 @@ static NSString *DisplayNameForElementKey(NSString *key) {
     if (hasSelection) {
         _selectedNameLabel.text = DisplayNameForElementKey(_selectedElementKey);
         _scaleSlider.value = (float)selectedElem.scale;
-        _scaleValueLabel.text = [NSString stringWithFormat:@"%.1fx", selectedElem.scale];
 
         BOOL isABXY = [[VirtualGamepadLayout abxyElementKeys] containsObject:_selectedElementKey];
         _groupABXYButton.hidden = !isABXY;
@@ -726,45 +913,50 @@ static NSString *DisplayNameForElementKey(NSString *key) {
         ? [selectedElem effectiveOpacityWithGlobalOpacity:profile.globalOpacity]
         : profile.globalOpacity;
     _opacitySlider.value = (float)activeOpacity;
-    _opacityValueLabel.text = [NSString stringWithFormat:@"%ld%%", (long)llround(activeOpacity * 100.0)];
-    _inheritOpacityButton.hidden = !(editSelectedOpacity && selectedElem.opacity != nil);
 
-    // Rebuild hidden restore chips
-    for (UIView *sub in _hiddenChipsStack.arrangedSubviews.copy) {
-        [_hiddenChipsStack removeArrangedSubview:sub];
-        [sub removeFromSuperview];
-    }
-    NSMutableArray<NSString *> *hiddenKeys = [NSMutableArray array];
-    for (NSString *visualKey in [VirtualGamepadLayout allElementKeys]) {
-        NSString *layoutKey = [self layoutKeyForVisualKey:visualKey];
-        VirtualGamepadElementLayout *elem = [profile elementForKey:layoutKey];
-        if (elem != nil && !elem.visible) {
-            [hiddenKeys addObject:visualKey];
-        }
-    }
-    _hiddenRow.hidden = (hiddenKeys.count == 0);
-    for (NSString *visualKey in hiddenKeys) {
-        NSString *title = [NSString stringWithFormat:@"+ %@", DisplayNameForElementKey(visualKey)];
-        UIButton *chip = [self makeCompactButtonWithTitle:title
-                                                     tint:EditorAccentColor()
-                                                   filled:NO
-                                               identifier:[NSString stringWithFormat:@"gamepad-editor-restore-%@", visualKey]
-                                                   action:@selector(restoreChipTapped:)];
-        chip.accessibilityHint = visualKey;
-        [_hiddenChipsStack addArrangedSubview:chip];
-    }
+    [self updateCollapseAppearance];
+    [self updateSliderReadoutsAndInheritButton];
+    [self rebuildHiddenChipsIfNeeded];
 }
 
 - (void)positionInspectorInSafeBounds:(CGRect)safeBounds {
     if (CGRectIsEmpty(safeBounds)) {
         return;
     }
-    CGFloat maxWidth = MIN(MAX(260.0, safeBounds.size.width - 16.0), 460.0);
-    CGSize fitSize = [_inspectorView systemLayoutSizeFittingSize:CGSizeMake(maxWidth, UILayoutFittingCompressedSize.height)
+    CGFloat availableWidth = MAX(240.0, safeBounds.size.width - 16.0);
+    CGFloat width = MIN(availableWidth, 460.0);
+    if (safeBounds.size.width > 8.0) {
+        width = MIN(width, safeBounds.size.width - 8.0);
+    }
+
+    [self applyHeaderLayoutNarrow:(width < kNarrowHeaderWidthThreshold)];
+
+    CGFloat innerWidth = MAX(180.0, width - 20.0);
+    CGFloat maxTotalHeight = MAX(52.0, safeBounds.size.height - 12.0);
+
+    // Measure header + chrome height first with body height = 0
+    _bodyScrollHeightConstraint.constant = 0.0;
+    CGSize headerOnlySize = [_inspectorView systemLayoutSizeFittingSize:CGSizeMake(width, UILayoutFittingCompressedSize.height)
+                                          withHorizontalFittingPriority:UILayoutPriorityRequired
+                                                verticalFittingPriority:UILayoutPriorityFittingSizeLevel];
+
+    CGFloat bodyHeight = 0.0;
+    if (!_inspectorCollapsed) {
+        CGSize bodyFit = [_bodyStack systemLayoutSizeFittingSize:CGSizeMake(innerWidth, UILayoutFittingCompressedSize.height)
                                    withHorizontalFittingPriority:UILayoutPriorityRequired
                                          verticalFittingPriority:UILayoutPriorityFittingSizeLevel];
-    CGFloat width = MIN(maxWidth, safeBounds.size.width - 8.0);
-    CGFloat height = MIN(fitSize.height, safeBounds.size.height - 16.0);
+        CGFloat maxBodyHeight = MAX(0.0, maxTotalHeight - headerOnlySize.height - 6.0);
+        bodyHeight = MIN(ceil(bodyFit.height), maxBodyHeight);
+        _bodyScrollHeightConstraint.constant = bodyHeight;
+        _bodyScrollView.scrollEnabled = (bodyFit.height > maxBodyHeight + 1.0);
+    } else {
+        _bodyScrollView.scrollEnabled = NO;
+    }
+
+    CGSize finalFit = [_inspectorView systemLayoutSizeFittingSize:CGSizeMake(width, UILayoutFittingCompressedSize.height)
+                                    withHorizontalFittingPriority:UILayoutPriorityRequired
+                                          verticalFittingPriority:UILayoutPriorityFittingSizeLevel];
+    CGFloat height = MIN(ceil(finalFit.height), maxTotalHeight);
 
     CGPoint targetCenter;
     if (_inspectorManuallyPositioned) {
@@ -779,8 +971,8 @@ static NSString *DisplayNameForElementKey(NSString *key) {
         }
         CGFloat x = CGRectGetMidX(safeBounds);
         CGFloat y = placeBottom
-            ? (CGRectGetMaxY(safeBounds) - height * 0.5 - 8.0)
-            : (CGRectGetMinY(safeBounds) + height * 0.5 + 8.0);
+            ? (CGRectGetMaxY(safeBounds) - height * 0.5 - 6.0)
+            : (CGRectGetMinY(safeBounds) + height * 0.5 + 6.0);
         targetCenter = CGPointMake(x, y);
     }
 
@@ -844,6 +1036,10 @@ static NSString *DisplayNameForElementKey(NSString *key) {
     [self positionInspectorInSafeBounds:[self safeLayoutBounds]];
 }
 
+- (void)toggleCollapseTapped {
+    self.inspectorCollapsed = !self.inspectorCollapsed;
+}
+
 - (void)resetTapped {
     [self resetCurrentProfile];
 }
@@ -870,7 +1066,7 @@ static NSString *DisplayNameForElementKey(NSString *key) {
 }
 
 - (void)restoreChipTapped:(UIButton *)sender {
-    NSString *key = sender.accessibilityHint;
+    NSString *key = [_restoreChipKeys objectForKey:sender];
     if (key.length > 0) {
         [self restoreElementKey:key];
     }
@@ -885,7 +1081,7 @@ static NSString *DisplayNameForElementKey(NSString *key) {
     elem.scale = slider.value;
     profile.presetIdentifier = @"custom";
     [self refreshControlNodes];
-    [self refreshInspectorUI];
+    [self updateSliderReadoutsAndInheritButton];
 }
 
 - (void)opacityScopeChanged:(UISegmentedControl *)control {
@@ -907,7 +1103,7 @@ static NSString *DisplayNameForElementKey(NSString *key) {
         profile.presetIdentifier = @"custom";
     }
     [self refreshControlNodes];
-    [self refreshInspectorUI];
+    [self updateSliderReadoutsAndInheritButton];
 }
 
 - (void)clearPerElementOpacity {
@@ -951,7 +1147,6 @@ static NSString *DisplayNameForElementKey(NSString *key) {
 #pragma mark - Direct Touch Selection & Dragging
 
 - (nullable NSString *)hitTestControlKeyAtPoint:(CGPoint)point {
-    // Check exact frames first (reverse order so frontmost node wins), then slightly expanded padding
     NSArray<NSString *> *keys = [VirtualGamepadLayout allElementKeys];
     for (NSInteger i = (NSInteger)keys.count - 1; i >= 0; i--) {
         NSString *key = keys[i];
@@ -1028,7 +1223,6 @@ static NSString *DisplayNameForElementKey(NSString *key) {
     VirtualGamepadProfile *profile = [self currentProfile];
 
     if (_dragStartCenters.count > 1) {
-        // Compute tightest allowed group delta so every visible ABXY button stays inside safeBounds
         CGFloat minDx = -CGFLOAT_MAX, maxDx = CGFLOAT_MAX;
         CGFloat minDy = -CGFLOAT_MAX, maxDy = CGFLOAT_MAX;
         for (NSString *visualKey in _dragStartCenters) {

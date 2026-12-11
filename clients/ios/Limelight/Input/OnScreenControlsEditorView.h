@@ -17,6 +17,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy, readonly, nullable) NSString *selectedElementKey;
 @property (nonatomic) BOOL groupABXYDrag;
 @property (nonatomic) BOOL separateControlsSurface;
+@property (nonatomic, getter=isInspectorCollapsed) BOOL inspectorCollapsed;
 
 @property (nonatomic, copy, nullable) void (^onSave)(VirtualGamepadLayout *layout);
 @property (nonatomic, copy, nullable) void (^onCancel)(void);
