@@ -59,10 +59,10 @@ static NSInteger EncoderBitrateForBudget(NSInteger budget, NSInteger fec, NSInte
             }
         }
         if (_fec < 0) {
-            // A host limit can hide the original FEC adjustment. Use a
-            // conservative allowance based on the negotiated encoder value.
-            _fraction = MIN(1, (double)encoderBitrate / budget);
-            _audioOverhead = channels * 256;
+            // A host limit can hide the original FEC adjustment. Scale from the
+            // negotiated encoder-to-budget ratio without deducting audio and
+            // packet overhead a second time.
+            _fraction = MIN(1.0, (double)encoderBitrate / budget);
         }
     }
     return self;
@@ -70,11 +70,10 @@ static NSInteger EncoderBitrateForBudget(NSInteger budget, NSInteger fec, NSInte
 - (NSInteger)encoderBitrateForBudget:(NSInteger)budget {
     if (budget < 500 || budget > 250000) return 0;
     if (budget == _initialBudget) return _initialEncoderBitrate;
-    if (_fec >= 0) return EncoderBitrateForBudget(budget, _fec, _audioOverhead);
-    NSInteger video = budget * _fraction;
-    video -= MIN(_audioOverhead, video / 5);
-    video -= MIN(500, video / 10);
-    return video;
+    NSInteger video = _fec >= 0
+        ? EncoderBitrateForBudget(budget, _fec, _audioOverhead)
+        : (NSInteger)llround((double)budget * _fraction);
+    return MAX(500, MIN(250000, video));
 }
 @end
 
@@ -140,6 +139,10 @@ static NSNumber *ManualVideoInteger(NSString *text) {
 @end
 
 NSURLRequest *ManualVideoRequest(NSURL *baseURL, NSString *sessionIdentifier, ManualVideoSettings *settings) {
+    return ManualVideoRequestWithTimeout(baseURL, sessionIdentifier, settings, 10);
+}
+
+NSURLRequest *ManualVideoRequestWithTimeout(NSURL *baseURL, NSString *sessionIdentifier, ManualVideoSettings *settings, NSTimeInterval timeout) {
     if (![baseURL.scheme isEqualToString:@"https"] || baseURL.host.length == 0) return nil;
     NSURLComponents *url = [NSURLComponents componentsWithURL:baseURL resolvingAgainstBaseURL:NO];
     url.path = @"/sidelantern/v1/manual-video";
@@ -155,7 +158,8 @@ NSURLRequest *ManualVideoRequest(NSURL *baseURL, NSString *sessionIdentifier, Ma
             [NSURLQueryItem queryItemWithName:@"fps" value:@(settings.frameRate).stringValue],
             [NSURLQueryItem queryItemWithName:@"bitrate_kbps" value:@(settings.bitrate).stringValue]];
     }
-    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url.URL cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:10];
+    NSTimeInterval effectiveTimeout = timeout > 0 ? timeout : 10;
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url.URL cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:effectiveTimeout];
     request.HTTPMethod = settings ? @"POST" : @"GET";
     return request;
 }

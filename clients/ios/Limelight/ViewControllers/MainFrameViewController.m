@@ -964,7 +964,18 @@ static NSMutableSet* hostList;
     }
 #endif
     
-    _streamConfig.bitRate = [streamSettings.bitrate intValue];
+    BOOL isRemoteRoute = [Utils isActiveNetworkVPN];
+#if !TARGET_OS_TV
+    isRemoteRoute = [TailscaleManager.sharedManager isRemoteRouteForAddress:app.host.activeAddress
+                                                                   hostUUID:app.host.uuid
+                                                                  vpnActive:isRemoteRoute];
+#else
+    if (!isRemoteRoute && [Utils isTailscaleCGNATAddress:app.host.activeAddress]) {
+        isRemoteRoute = YES;
+    }
+#endif
+    _streamConfig.remoteRoute = isRemoteRoute;
+    _streamConfig.bitRate = isRemoteRoute ? [streamSettings.remoteBitrate intValue] : [streamSettings.bitrate intValue];
     _streamConfig.optimizeGameSettings = streamSettings.optimizeGames;
     _streamConfig.playAudioOnPC = streamSettings.playAudioOnPC;
     _streamConfig.useFramePacing = streamSettings.useFramePacing;

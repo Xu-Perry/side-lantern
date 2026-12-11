@@ -50,9 +50,13 @@ FOUNDATION_EXPORT NSInteger const TailscaleDefaultBasePort;
 
 - (void)setActiveTargetUuid:(nullable NSString *)uuid;
 - (BOOL)isProxyingHostUUID:(nullable NSString *)uuid;
+- (BOOL)isLoopbackTargetForUUID:(nullable NSString *)uuid;
 - (void)clearTarget;
 - (BOOL)openAuthURLIfAvailable;
 - (BOOL)isProxiedLoopbackAddress:(nullable NSString *)addressPortString;
+- (BOOL)isRemoteRouteForAddress:(nullable NSString *)addressPortString
+                       hostUUID:(nullable NSString *)hostUUID
+                      vpnActive:(BOOL)vpnActive;
 
 @end
 

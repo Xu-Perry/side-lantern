@@ -15,12 +15,17 @@ typedef NS_ENUM(NSInteger, TouchMode) {
 };
 
 extern NSString * const kSideLanternTouchModeKey;
+extern NSString * const kSideLanternRemoteBitrateKey;
+extern NSInteger const kSideLanternMinBitrateKbps;
+extern NSInteger const kSideLanternMaxBitrateKbps;
+extern NSInteger const kSideLanternDefaultRemoteBitrateKbps;
 
 @interface TemporarySettings : NSObject
 
 @property (nonatomic, retain) Settings * parent;
 
 @property (nonatomic, retain) NSNumber * bitrate;
+@property (nonatomic, retain) NSNumber * remoteBitrate;
 @property (nonatomic, retain) NSNumber * framerate;
 @property (nonatomic, retain) NSNumber * height;
 @property (nonatomic, retain) NSNumber * width;
@@ -45,5 +50,8 @@ extern NSString * const kSideLanternTouchModeKey;
 @property (nonatomic) BOOL statsOverlay;
 
 - (id) initFromSettings:(Settings*)settings;
++ (NSInteger)clampedBitrate:(NSInteger)bitrate;
++ (NSInteger)defaultRemoteBitrateForLANBitrate:(NSInteger)lanBitrate;
++ (NSInteger)resolvedRemoteBitrateFromUserDefaults:(NSUserDefaults *)defaults lanBitrate:(NSInteger)lanBitrate;
 
 @end

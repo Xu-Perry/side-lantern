@@ -26,6 +26,8 @@
 "settings.host_resolution" = "Stream resolution: %ld × %ld";
 "settings.framerate" = "Frame Rate";
 "settings.bitrate_format" = "Bitrate: %.1f Mbps";
+"settings.lan_bitrate_format" = "LAN Bitrate: %.1f Mbps";
+"settings.remote_bitrate_format" = "Remote (Tailscale) Bitrate: %.1f Mbps";
 "settings.touch" = "Touch Mode";
 "settings.controls" = "On-Screen Controls";
 "settings.optimize" = "Optimize Game Settings";

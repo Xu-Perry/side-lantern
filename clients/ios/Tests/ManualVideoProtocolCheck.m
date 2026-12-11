@@ -35,9 +35,17 @@ static void CheckOfficialBitrateBudget(void) {
     ManualVideoBitrateBudget *surround = [[ManualVideoBitrateBudget alloc] initWithBudget:80000 encoderBitrate:61964 audioChannels:6];
     assert([surround encoderBitrateForBudget:40000] == 29964);
     assert([highQuality encoderBitrateForBudget:499] == 0);
+    assert([highQuality encoderBitrateForBudget:500] == 500); // Valid minimum budget clamps to host minimum (500 kbps).
+    // Host max_bitrate-capped startup: proportional scaling without double audio+packet overhead deduction.
     ManualVideoBitrateBudget *limited = [[ManualVideoBitrateBudget alloc] initWithBudget:80000 encoderBitrate:50000 audioChannels:2];
     assert([limited encoderBitrateForBudget:80000] == 50000);
-    assert([limited encoderBitrateForBudget:40000] < 25000);
+    assert([limited encoderBitrateForBudget:40000] == 25000);
+    assert([limited encoderBitrateForBudget:1000] == 625);
+    assert([limited encoderBitrateForBudget:500] == 500);
+    ManualVideoBitrateBudget *heavilyLimited = [[ManualVideoBitrateBudget alloc] initWithBudget:100000 encoderBitrate:10000 audioChannels:6];
+    assert([heavilyLimited encoderBitrateForBudget:100000] == 10000);
+    assert([heavilyLimited encoderBitrateForBudget:50000] == 5000);
+    assert([heavilyLimited encoderBitrateForBudget:2000] == 500);
 
     NSInteger savedBudget = 80000;
     for (NSUInteger connection = 0; connection < 2; connection++) {
@@ -46,6 +54,7 @@ static void CheckOfficialBitrateBudget(void) {
         __block ManualVideoSettings *pending = nil;
         __block NSUInteger posts = 0;
         __block ManualVideoFields committed = 0;
+        __block NSInteger committedBudget = 0;
         NSMutableArray *scheduled = [NSMutableArray array];
         ManualVideoController *controller = [[ManualVideoController alloc] initWithTransport:^(NSString *identifier, ManualVideoSettings *settings, void (^done)(ManualVideoResponse *)) {
             if (settings) {
@@ -59,7 +68,10 @@ static void CheckOfficialBitrateBudget(void) {
                 done(Response(200, posts ? @"applied" : @"idle", session, current));
             }
         } schedule:^(NSTimeInterval delay, void (^operation)(void)) { [scheduled addObject:[operation copy]]; }];
-        controller.stateChanged = ^(ManualVideoController *state) { committed |= state.appliedFields; };
+        controller.stateChanged = ^(ManualVideoController *state) {
+            committed |= state.appliedFields;
+            if (state.appliedFields & ManualVideoBitrate) committedBudget = state.appliedBitrateBudget;
+        };
         [controller refreshWithBitrateBudget:savedBudget audioChannels:2];
         assert(posts == 0 && controller.state == ManualVideoReady);
         assert(controller.response.settings.bitrate != savedBudget);
@@ -72,7 +84,7 @@ static void CheckOfficialBitrateBudget(void) {
         assert(posts == 1 && controller.state == ManualVideoApplying && committed == 0);
         Drain(scheduled);
         assert(controller.state == ManualVideoReady && current.bitrate == savedBudget * 8 / 10 - 1012);
-        assert(committed == ManualVideoBitrate);
+        assert(committed == ManualVideoBitrate && committedBudget == savedBudget);
         [controller refresh];
         assert(posts == 1);
         [controller cancel];
@@ -115,6 +127,11 @@ int main(void) {
 
         NSURLRequest *post = ManualVideoRequest([NSURL URLWithString:@"https://[::1]:47984/?uniqueid=legacy"], @"42", original);
         assert([post.HTTPMethod isEqualToString:@"POST"]);
+        assert(post.timeoutInterval == 10);
+        NSURLRequest *remotePost = ManualVideoRequestWithTimeout([NSURL URLWithString:@"https://100.64.1.9:47984"], @"42", original, 30);
+        assert([remotePost.HTTPMethod isEqualToString:@"POST"] && remotePost.timeoutInterval == 30);
+        NSURLRequest *fallbackTimeout = ManualVideoRequestWithTimeout([NSURL URLWithString:@"https://100.64.1.9:47984"], nil, nil, 0);
+        assert([fallbackTimeout.HTTPMethod isEqualToString:@"GET"] && fallbackTimeout.timeoutInterval == 10);
         NSURLComponents *url = [NSURLComponents componentsWithURL:post.URL resolvingAgainstBaseURL:NO];
         assert([url.path isEqualToString:@"/sidelantern/v1/manual-video"]);
         assert(url.queryItems.count == 5);
@@ -228,6 +245,39 @@ int main(void) {
         [timeout refresh]; [timeout requestSettings:Settings(1920,1080,60,5000) fields:ManualVideoBitrate];
         Drain(scheduled);
         assert(timeout.state == ManualVideoUnavailable);
+
+        // Queueing a bitrate change while a sidebar refresh GET is still in flight transitions immediately to ManualVideoApplying.
+        __block void (^pendingRefreshReply)(ManualVideoResponse *);
+        __block NSUInteger queuedPosts = 0;
+        __block NSInteger queuedAppliedBudget = 0;
+        ManualVideoController *busyQueue = [[ManualVideoController alloc] initWithTransport:^(NSString *identifier, ManualVideoSettings *settings, void (^done)(ManualVideoResponse *)) {
+            if (settings) {
+                queuedPosts++;
+                done(Response(202, @"pending", @"42", original));
+            } else if (pendingRefreshReply == nil && queuedPosts == 0) {
+                done(Response(200, @"idle", @"42", Settings(1920, 1080, 60, 10988))); // 15000 * 0.8 - 1012 = 10988
+            } else if (queuedPosts == 0) {
+                pendingRefreshReply = [done copy];
+            } else {
+                done(Response(200, @"applied", @"42", Settings(1920, 1080, 60, 6988))); // 10000 * 0.8 - 1012 = 6988
+            }
+        } schedule:^(NSTimeInterval delay, void (^operation)(void)) { [scheduled addObject:[operation copy]]; }];
+        busyQueue.stateChanged = ^(ManualVideoController *state) {
+            if (state.appliedFields & ManualVideoBitrate) queuedAppliedBudget = state.appliedBitrateBudget;
+        };
+        [busyQueue refreshWithBitrateBudget:15000 audioChannels:2];
+        assert(busyQueue.state == ManualVideoReady);
+        pendingRefreshReply = ^(ManualVideoResponse *r) {}; // sentinel so next GET pauses
+        [busyQueue refresh];
+        assert(busyQueue.state == ManualVideoLoading);
+        [busyQueue requestSettings:Settings(1920, 1080, 60, 10000) fields:ManualVideoBitrate bitrateBudget:10000];
+        assert(busyQueue.state == ManualVideoApplying && queuedPosts == 0);
+        void (^resumeRefresh)(ManualVideoResponse *) = pendingRefreshReply;
+        pendingRefreshReply = nil;
+        resumeRefresh(Response(200, @"idle", @"42", Settings(1920, 1080, 60, 10988)));
+        Drain(scheduled);
+        assert(queuedPosts == 1 && busyQueue.state == ManualVideoReady && queuedAppliedBudget == 10000);
+
         puts("Manual video protocol and update-state checks passed");
     }
     return 0;

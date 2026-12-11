@@ -308,6 +308,10 @@ static NSString *TailscaleNormalizedHostName(NSString * _Nullable name) {
     }
 }
 
+- (BOOL)isLoopbackTargetForUUID:(nullable NSString *)uuid {
+    return [self isProxyingHostUUID:uuid];
+}
+
 - (BOOL)isProxiedLoopbackAddress:(nullable NSString *)addressPortString {
     if (!TailscaleIsLoopbackAddress(addressPortString)) {
         return NO;
@@ -317,6 +321,33 @@ static NSString *TailscaleNormalizedHostName(NSString * _Nullable name) {
                _state.phase == TailscalePhaseRunning &&
                !_isRecovering;
     }
+}
+
+- (BOOL)isRemoteRouteForAddress:(nullable NSString *)addressPortString
+                       hostUUID:(nullable NSString *)hostUUID
+                      vpnActive:(BOOL)vpnActive {
+    if (vpnActive) {
+        return YES;
+    }
+    if (TailscaleIsCGNATAddress(addressPortString)) {
+        return YES;
+    }
+    if ([self isProxiedLoopbackAddress:addressPortString]) {
+        return YES;
+    }
+    if (TailscaleIsLoopbackAddress(addressPortString) && [self isLoopbackTargetForUUID:hostUUID]) {
+        return YES;
+    }
+    if (addressPortString.length == 0 && [self isLoopbackTargetForUUID:hostUUID]) {
+        return YES;
+    }
+    if (!TailscaleIsPrivateLANAddress(addressPortString) && !TailscaleIsLoopbackAddress(addressPortString)) {
+        TailscaleHostRoute route = [self hostRouteForUUID:hostUUID];
+        if (route == TailscaleHostRouteTailscaleDirect || route == TailscaleHostRouteTailscaleRelay) {
+            return YES;
+        }
+    }
+    return NO;
 }
 
 #pragma mark - Host Bindings & Route Tracking

@@ -89,6 +89,23 @@
     return NO;
 }
 
++ (BOOL)isTailscaleCGNATAddress:(NSString *)addressPort {
+    if (addressPort.length == 0) {
+        return NO;
+    }
+    NSString *address = [[self addressPortStringToAddress:addressPort] trim];
+    if (address.length == 0) {
+        return NO;
+    }
+    struct in_addr addr;
+    if (inet_pton(AF_INET, address.UTF8String, &addr) != 1) {
+        return NO;
+    }
+    uint32_t ip = ntohl(addr.s_addr);
+    // 100.64.0.0/10 (RFC 6598 / Tailscale CGNAT)
+    return (ip & 0xFFC00000) == 0x64400000;
+}
+
 #if !TARGET_OS_TV
 + (void) launchUrl:(NSString*)urlString {
     [[UIApplication sharedApplication] openURL:[NSURL URLWithString:urlString] options:@{} completionHandler:nil];

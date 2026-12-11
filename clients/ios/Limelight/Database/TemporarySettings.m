@@ -10,8 +10,40 @@
 #import "OnScreenControls.h"
 
 NSString * const kSideLanternTouchModeKey = @"SideLantern.TouchMode";
+NSString * const kSideLanternRemoteBitrateKey = @"SideLantern.RemoteBitrateKbps";
+NSInteger const kSideLanternMinBitrateKbps = 500;
+NSInteger const kSideLanternMaxBitrateKbps = 150000;
+NSInteger const kSideLanternDefaultRemoteBitrateKbps = 15000;
 
 @implementation TemporarySettings
+
++ (NSInteger)clampedBitrate:(NSInteger)bitrate {
+    if (bitrate < kSideLanternMinBitrateKbps) {
+        return kSideLanternMinBitrateKbps;
+    }
+    if (bitrate > kSideLanternMaxBitrateKbps) {
+        return kSideLanternMaxBitrateKbps;
+    }
+    return bitrate;
+}
+
++ (NSInteger)defaultRemoteBitrateForLANBitrate:(NSInteger)lanBitrate {
+    if (lanBitrate <= 0) {
+        return kSideLanternDefaultRemoteBitrateKbps;
+    }
+    return [self clampedBitrate:MIN(lanBitrate, kSideLanternDefaultRemoteBitrateKbps)];
+}
+
++ (NSInteger)resolvedRemoteBitrateFromUserDefaults:(NSUserDefaults *)defaults lanBitrate:(NSInteger)lanBitrate {
+    id saved = [defaults objectForKey:kSideLanternRemoteBitrateKey];
+    if ([saved isKindOfClass:[NSNumber class]]) {
+        NSInteger value = [(NSNumber *)saved integerValue];
+        if (value > 0) {
+            return [self clampedBitrate:value];
+        }
+    }
+    return [self defaultRemoteBitrateForLANBitrate:lanBitrate];
+}
 
 - (id) initFromSettings:(Settings*)settings {
     self = [self init];
@@ -97,8 +129,10 @@ NSString * const kSideLanternTouchModeKey = @"SideLantern.TouchMode";
     self.absoluteTouchMode = (self.touchMode == TouchModeAbsolute);
     self.statsOverlay = settings.statsOverlay;
 #endif
+    self.remoteBitrate = @([TemporarySettings resolvedRemoteBitrateFromUserDefaults:[NSUserDefaults standardUserDefaults]
+                                                                         lanBitrate:self.bitrate.integerValue]);
     self.uniqueId = settings.uniqueId;
-    
+
     return self;
 }
 
