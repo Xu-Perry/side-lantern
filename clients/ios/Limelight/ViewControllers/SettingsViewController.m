@@ -18,6 +18,8 @@
 @implementation SettingsViewController {
     NSInteger _bitrate;
     NSInteger _remoteBitrate;
+    NSInteger _confirmedBitrate;
+    NSInteger _confirmedRemoteBitrate;
     UILabel *_remoteBitrateLabel;
     UISlider *_remoteBitrateSlider;
     BOOL _activeBitrateDirty;
@@ -118,6 +120,18 @@ static UIColor *SettingsPineAccentColor(void) {
     }
 }
 
+- (NSInteger)confirmedActiveBitrate {
+    return (self.streaming && self.remoteRoute) ? _confirmedRemoteBitrate : _confirmedBitrate;
+}
+
+- (void)setConfirmedActiveBitrate:(NSInteger)bitrate {
+    if (self.streaming && self.remoteRoute) {
+        _confirmedRemoteBitrate = bitrate;
+    } else {
+        _confirmedBitrate = bitrate;
+    }
+}
+
 - (void)setRemoteRoute:(BOOL)remoteRoute {
     if (_remoteRoute == remoteRoute) return;
     _remoteRoute = remoteRoute;
@@ -198,6 +212,8 @@ BOOL isCustomResolution(CGSize res) {
     // Keep the exact saved Moonlight bitrates, including transport overhead.
     _bitrate = currentSettings.bitrate.integerValue;
     _remoteBitrate = currentSettings.remoteBitrate.integerValue;
+    _confirmedBitrate = _bitrate;
+    _confirmedRemoteBitrate = _remoteBitrate;
 
     // Get the size of the screen with and without safe area insets
     UIWindow *window = self.view.window ?: self.parentViewController.view.window ?:
@@ -311,7 +327,8 @@ BOOL isCustomResolution(CGSize res) {
     [self.bitrateSlider setValue:[self getSliderValueForBitrate:[self activeBitrate]] animated:YES];
     [self.bitrateSlider addTarget:self action:@selector(bitrateSliderMoved) forControlEvents:UIControlEventValueChanged];
     [self.bitrateSlider addTarget:self action:@selector(settingValueChanged:) forControlEvents:UIControlEventValueChanged];
-    [self.bitrateSlider addTarget:self action:@selector(bitrateSliderFinished:) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
+    [self.bitrateSlider addTarget:self action:@selector(bitrateSliderFinished:) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside];
+    [self.bitrateSlider addTarget:self action:@selector(bitrateSliderCancelled:) forControlEvents:UIControlEventTouchCancel];
     if (!self.streaming) {
         _remoteBitrateLabel = [[UILabel alloc] init];
         _remoteBitrateLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
@@ -329,7 +346,8 @@ BOOL isCustomResolution(CGSize res) {
         _remoteBitrateSlider.accessibilityIdentifier = @"setting-remote-bitrate";
         [_remoteBitrateSlider addTarget:self action:@selector(remoteBitrateSliderMoved) forControlEvents:UIControlEventValueChanged];
         [_remoteBitrateSlider addTarget:self action:@selector(settingValueChanged:) forControlEvents:UIControlEventValueChanged];
-        [_remoteBitrateSlider addTarget:self action:@selector(bitrateSliderFinished:) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
+        [_remoteBitrateSlider addTarget:self action:@selector(bitrateSliderFinished:) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside];
+        [_remoteBitrateSlider addTarget:self action:@selector(bitrateSliderCancelled:) forControlEvents:UIControlEventTouchCancel];
     }
     [self updateBitrateText];
     [self updateResolutionDisplayViewText];
@@ -689,8 +707,22 @@ BOOL isCustomResolution(CGSize res) {
         [self bitrateSliderMoved];
         _activeBitrateDirty = NO;
     }
-    // A release or cancel event is final even if UIKit still reports tracking during its callbacks.
+    // A release event is final even if UIKit still reports tracking during its callbacks.
     [self commitSettingChange:sender];
+}
+
+- (void)bitrateSliderCancelled:(UISlider *)sender {
+    if (_editingCustomResolution) return;
+    if (sender == _remoteBitrateSlider) {
+        _remoteBitrate = _confirmedRemoteBitrate;
+        [_remoteBitrateSlider setValue:[self getSliderValueForBitrate:_remoteBitrate] animated:NO];
+        [self updateBitrateText];
+        return;
+    }
+    _activeBitrateDirty = NO;
+    [self setActiveBitrate:[self confirmedActiveBitrate]];
+    [self.bitrateSlider setValue:[self getSliderValueForBitrate:[self activeBitrate]] animated:NO];
+    [self updateBitrateText];
 }
 
 - (void)commitSettingChange:(UIControl *)sender {
@@ -699,6 +731,7 @@ BOOL isCustomResolution(CGSize res) {
         source == self.framerateSelector ? ManualVideoFrameRate : source == self.bitrateSlider ? ManualVideoBitrate : 0;
     [self saveSettings];
     if (self.streaming && (fields & ManualVideoBitrate) && !(_manualVideoAvailable && self.videoSettingsChanged != nil)) {
+        [self setConfirmedActiveBitrate:[self activeBitrate]];
         [[[DataManager alloc] init] saveVideoBitrate:[self activeBitrate] forRemoteRoute:self.remoteRoute];
     }
     if (self.changeHandler) self.changeHandler();
@@ -723,6 +756,9 @@ BOOL isCustomResolution(CGSize res) {
     _manualVideoUpdating = updating;
     _manualVideoMessage = [message copy];
     _manualVideoIsError = isError;
+    if (confirmedBitrateBudget > 0) {
+        [self setConfirmedActiveBitrate:confirmedBitrateBudget];
+    }
     if (!self.isViewLoaded) return;
     _manualVideoNotice.text = message;
     _manualVideoNotice.textColor = isError ? UIColor.systemRedColor : UIColor.secondaryLabelColor;
@@ -860,6 +896,7 @@ BOOL isCustomResolution(CGSize res) {
 
     defaultBitrate = round(resolutionFactor * frameRateFactor) * 1000;
     _bitrate = MIN(defaultBitrate, 100000);
+    _confirmedBitrate = _bitrate;
     [self.bitrateSlider setValue:[self getSliderValueForBitrate:_bitrate] animated:YES];
     
     [self updateBitrateText];
@@ -1012,10 +1049,16 @@ BOOL isCustomResolution(CGSize res) {
     // Display bitrate in Mbps
     if (self.streaming) {
         NSString *key = self.remoteRoute ? @"settings.remote_bitrate_format" : @"settings.lan_bitrate_format";
-        [self.bitrateLabel setText:[NSString stringWithFormat:NSLocalizedStringFromTable(key, @"StreamTarget", nil), [self activeBitrate] / 1000.]];
+        NSString *text = [NSString stringWithFormat:NSLocalizedStringFromTable(key, @"StreamTarget", nil), [self activeBitrate] / 1000.];
+        [self.bitrateLabel setText:text];
+        self.bitrateSlider.accessibilityLabel = text;
     } else {
-        [self.bitrateLabel setText:[NSString stringWithFormat:NSLocalizedStringFromTable(@"settings.lan_bitrate_format", @"StreamTarget", nil), _bitrate / 1000.]];
-        [_remoteBitrateLabel setText:[NSString stringWithFormat:NSLocalizedStringFromTable(@"settings.remote_bitrate_format", @"StreamTarget", nil), _remoteBitrate / 1000.]];
+        NSString *lanText = [NSString stringWithFormat:NSLocalizedStringFromTable(@"settings.lan_bitrate_format", @"StreamTarget", nil), _bitrate / 1000.];
+        NSString *remoteText = [NSString stringWithFormat:NSLocalizedStringFromTable(@"settings.remote_bitrate_format", @"StreamTarget", nil), _remoteBitrate / 1000.];
+        [self.bitrateLabel setText:lanText];
+        self.bitrateSlider.accessibilityLabel = lanText;
+        [_remoteBitrateLabel setText:remoteText];
+        _remoteBitrateSlider.accessibilityLabel = remoteText;
     }
 }
 
@@ -1071,17 +1114,17 @@ BOOL isCustomResolution(CGSize res) {
     if (self.streaming) {
         if (_activeBitrateDirty) {
             _activeBitrateDirty = NO;
-            if (_manualVideoAvailable && self.videoSettingsChanged) {
-                self.videoSettingsChanged([self chosenVideoSettings], ManualVideoBitrate);
-            } else {
-                [dataMan saveVideoBitrate:[self activeBitrate] forRemoteRoute:self.remoteRoute];
-            }
+            [self setActiveBitrate:[self confirmedActiveBitrate]];
+            [self.bitrateSlider setValue:[self getSliderValueForBitrate:[self activeBitrate]] animated:NO];
+            [self updateBitrateText];
         }
         [dataMan saveTouchMode:(TouchMode)self.touchModeSelector.selectedSegmentIndex];
         [dataMan saveLiveControls:self.onScreenControlsAvailable ? @(self.onscreenControlSelector.selectedSegmentIndex) : nil
             statistics:@(self.statsOverlaySelector.selectedSegmentIndex == 1)];
         return;
     }
+    _confirmedBitrate = _bitrate;
+    _confirmedRemoteBitrate = _remoteBitrate;
     NSInteger framerate = [self getChosenFrameRate];
     NSInteger height = [self getChosenStreamHeight];
     NSInteger width = [self getChosenStreamWidth];

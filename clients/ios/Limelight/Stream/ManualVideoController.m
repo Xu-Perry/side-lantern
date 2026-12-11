@@ -42,8 +42,13 @@
     _appliedFields = 0;
     _appliedBitrateBudget = 0;
 }
+static const NSTimeInterval kManualVideoPollInterval = 0.25;
+
 - (NSTimeInterval)effectiveOperationTimeout {
     return _operationTimeout > 0 ? _operationTimeout : 30;
+}
+- (NSUInteger)maxPollsForOperationTimeout {
+    return MAX((NSUInteger)1, (NSUInteger)ceil([self effectiveOperationTimeout] / kManualVideoPollInterval));
 }
 - (void)refresh {
     if (_cancelled || _busy) return;
@@ -79,7 +84,13 @@
     if (_sent) base = [base replacingFields:_sentFields withSettings:_sent];
     if (_queued) base = [base replacingFields:_queuedFields withSettings:_queued];
     ManualVideoSettings *desired = [base replacingFields:fields withSettings:settings];
-    if ([desired isEqual:base]) return;
+    if ([desired isEqual:base]) {
+        // Even when a requested budget maps to the same encoder bitrate (e.g.,
+        // both clamp to 500 kbps), notify observers so UI stays synced with the
+        // active confirmed settings.
+        [self notify];
+        return;
+    }
     _queued = desired;
     _queuedFields |= fields;
     if (fields & ManualVideoBitrate) {
@@ -150,11 +161,11 @@
     });
 }
 - (void)poll:(NSUInteger)generation {
-    if (++_polls > 40 || NSDate.timeIntervalSinceReferenceDate >= _deadline) { [self fail:@"unconfirmed" unavailable:YES]; return; }
+    if (++_polls > [self maxPollsForOperationTimeout] || NSDate.timeIntervalSinceReferenceDate >= _deadline) { [self fail:@"unconfirmed" unavailable:YES]; return; }
     _state = ManualVideoApplying;
     [self notify];
     __weak typeof(self) weakSelf = self;
-    _schedule(0.25, ^{
+    _schedule(kManualVideoPollInterval, ^{
         ManualVideoController *controller = weakSelf;
         if (controller && !controller->_cancelled && generation == controller->_generation) [controller query:generation];
     });

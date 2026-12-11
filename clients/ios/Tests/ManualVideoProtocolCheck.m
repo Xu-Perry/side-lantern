@@ -19,7 +19,7 @@ static ManualVideoResponse *Response(NSInteger code, NSString *state, NSString *
 static void Drain(NSMutableArray *scheduled) {
     NSUInteger iterations = 0;
     while (scheduled.count) {
-        assert(++iterations < 100);
+        assert(++iterations < 256);
         void (^operation)(void) = scheduled.firstObject;
         [scheduled removeObjectAtIndex:0];
         operation();
@@ -238,13 +238,29 @@ int main(void) {
         [unsupported refreshWithBitrateBudget:80000 audioChannels:2]; assert(unsupported.state == ManualVideoUnavailable && !unsupported.available);
 
         __block BOOL accepted = NO;
+        __block NSUInteger timeoutPolls = 0;
         ManualVideoController *timeout = [[ManualVideoController alloc] initWithTransport:^(NSString *identifier, ManualVideoSettings *settings, void (^done)(ManualVideoResponse *)) {
             if (settings) accepted = YES;
+            else if (accepted) timeoutPolls++;
             done(Response(settings ? 202 : 200, accepted ? @"pending" : @"idle", @"42", original));
         } schedule:^(NSTimeInterval delay, void (^operation)(void)) { [scheduled addObject:[operation copy]]; }];
+        timeout.operationTimeout = 35;
         [timeout refresh]; [timeout requestSettings:Settings(1920,1080,60,5000) fields:ManualVideoBitrate];
         Drain(scheduled);
-        assert(timeout.state == ManualVideoUnavailable);
+        assert(timeout.state == ManualVideoUnavailable && timeoutPolls == 140);
+
+        // Two distinct budgets that clamp to the same 500 kbps encoder bitrate still trigger stateChanged sync without POSTing.
+        __block NSUInteger clampPosts = 0;
+        __block NSUInteger clampNotifications = 0;
+        ManualVideoController *clampSync = [[ManualVideoController alloc] initWithTransport:^(NSString *identifier, ManualVideoSettings *settings, void (^done)(ManualVideoResponse *)) {
+            if (settings) clampPosts++;
+            done(Response(200, @"idle", @"42", Settings(1920, 1080, 60, 500)));
+        } schedule:nil];
+        [clampSync refreshWithBitrateBudget:10000 audioChannels:2];
+        assert(clampSync.state == ManualVideoReady);
+        clampSync.stateChanged = ^(ManualVideoController *state) { clampNotifications++; };
+        [clampSync requestSettings:Settings(1920, 1080, 60, 1000) fields:ManualVideoBitrate bitrateBudget:1000];
+        assert(clampPosts == 0 && clampNotifications == 1 && clampSync.state == ManualVideoReady);
 
         // Queueing a bitrate change while a sidebar refresh GET is still in flight transitions immediately to ManualVideoApplying.
         __block void (^pendingRefreshReply)(ManualVideoResponse *);

@@ -34,13 +34,14 @@ NSInteger const kSideLanternDefaultRemoteBitrateKbps = 15000;
     return [self clampedBitrate:MIN(lanBitrate, kSideLanternDefaultRemoteBitrateKbps)];
 }
 
-+ (NSInteger)resolvedRemoteBitrateFromUserDefaults:(NSUserDefaults *)defaults lanBitrate:(NSInteger)lanBitrate {
++ (BOOL)hasExplicitRemoteBitrateInUserDefaults:(NSUserDefaults *)defaults {
     id saved = [defaults objectForKey:kSideLanternRemoteBitrateKey];
-    if ([saved isKindOfClass:[NSNumber class]]) {
-        NSInteger value = [(NSNumber *)saved integerValue];
-        if (value > 0) {
-            return [self clampedBitrate:value];
-        }
+    return [saved isKindOfClass:[NSNumber class]] && [(NSNumber *)saved integerValue] > 0;
+}
+
++ (NSInteger)resolvedRemoteBitrateFromUserDefaults:(NSUserDefaults *)defaults lanBitrate:(NSInteger)lanBitrate {
+    if ([self hasExplicitRemoteBitrateInUserDefaults:defaults]) {
+        return [self clampedBitrate:[[defaults objectForKey:kSideLanternRemoteBitrateKey] integerValue]];
     }
     return [self defaultRemoteBitrateForLANBitrate:lanBitrate];
 }
@@ -129,8 +130,18 @@ NSInteger const kSideLanternDefaultRemoteBitrateKbps = 15000;
     self.absoluteTouchMode = (self.touchMode == TouchModeAbsolute);
     self.statsOverlay = settings.statsOverlay;
 #endif
+#if TARGET_OS_TV
+    // tvOS has no Remote bitrate UI; preserve the user's configured bitrate unless explicitly overridden.
+    if ([TemporarySettings hasExplicitRemoteBitrateInUserDefaults:[NSUserDefaults standardUserDefaults]]) {
+        self.remoteBitrate = @([TemporarySettings resolvedRemoteBitrateFromUserDefaults:[NSUserDefaults standardUserDefaults]
+                                                                             lanBitrate:self.bitrate.integerValue]);
+    } else {
+        self.remoteBitrate = self.bitrate;
+    }
+#else
     self.remoteBitrate = @([TemporarySettings resolvedRemoteBitrateFromUserDefaults:[NSUserDefaults standardUserDefaults]
                                                                          lanBitrate:self.bitrate.integerValue]);
+#endif
     self.uniqueId = settings.uniqueId;
 
     return self;

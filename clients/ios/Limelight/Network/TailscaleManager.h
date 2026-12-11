@@ -57,6 +57,10 @@ FOUNDATION_EXPORT NSInteger const TailscaleDefaultBasePort;
 - (BOOL)isRemoteRouteForAddress:(nullable NSString *)addressPortString
                        hostUUID:(nullable NSString *)hostUUID
                       vpnActive:(BOOL)vpnActive;
+- (BOOL)isRemoteRouteForAddress:(nullable NSString *)addressPortString
+                       hostUUID:(nullable NSString *)hostUUID
+                      vpnActive:(BOOL)vpnActive
+                      onLinkLAN:(BOOL)onLinkLAN;
 
 @end
 

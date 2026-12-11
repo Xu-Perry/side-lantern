@@ -52,6 +52,7 @@ extern NSInteger const kSideLanternDefaultRemoteBitrateKbps;
 - (id) initFromSettings:(Settings*)settings;
 + (NSInteger)clampedBitrate:(NSInteger)bitrate;
 + (NSInteger)defaultRemoteBitrateForLANBitrate:(NSInteger)lanBitrate;
++ (BOOL)hasExplicitRemoteBitrateInUserDefaults:(NSUserDefaults *)defaults;
 + (NSInteger)resolvedRemoteBitrateFromUserDefaults:(NSUserDefaults *)defaults lanBitrate:(NSInteger)lanBitrate;
 
 @end

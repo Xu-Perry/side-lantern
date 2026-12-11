@@ -1,6 +1,11 @@
 #import <UIKit/UIKit.h>
 #import <unistd.h>
 #import <objc/runtime.h>
+#include <arpa/inet.h>
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <netinet/in.h>
+#include <string.h>
 
 // Loaded into the simulator's Debug app to exercise production dual-bitrate,
 // route detection, live bitrate hot-switch commit triggers, timeouts, and error UI.
@@ -15,6 +20,7 @@
 @protocol DualCheckTempSettings <NSObject>
 + (NSInteger)clampedBitrate:(NSInteger)bitrate;
 + (NSInteger)defaultRemoteBitrateForLANBitrate:(NSInteger)lanBitrate;
++ (BOOL)hasExplicitRemoteBitrateInUserDefaults:(NSUserDefaults *)defaults;
 + (NSInteger)resolvedRemoteBitrateFromUserDefaults:(NSUserDefaults *)defaults lanBitrate:(NSInteger)lanBitrate;
 @end
 
@@ -26,6 +32,7 @@
 - (BOOL)isLoopbackTargetForUUID:(NSString *)uuid;
 - (BOOL)isProxiedLoopbackAddress:(NSString *)addressPortString;
 - (BOOL)isRemoteRouteForAddress:(NSString *)addressPortString hostUUID:(NSString *)hostUUID vpnActive:(BOOL)vpnActive;
+- (BOOL)isRemoteRouteForAddress:(NSString *)addressPortString hostUUID:(NSString *)hostUUID vpnActive:(BOOL)vpnActive onLinkLAN:(BOOL)onLinkLAN;
 @end
 
 @protocol DualCheckTailscaleState <NSObject>
@@ -81,6 +88,7 @@
 @protocol DualCheckUtils <NSObject>
 + (BOOL)isActiveNetworkVPN;
 + (BOOL)isTailscaleCGNATAddress:(NSString *)addressPort;
++ (BOOL)isAddressOnLocalEnInterface:(NSString *)addressPort;
 @end
 
 static void Require(BOOL condition, NSString *message) {
@@ -115,6 +123,7 @@ static void CheckPersistence(id<DualCheckDataManager> dataMan) {
 
     // Unset Remote defaults via DataManager
     [defaults removeObjectForKey:key];
+    Require(![tempSettingsCls hasExplicitRemoteBitrateInUserDefaults:defaults], @"Unset remote key should report no explicit remote bitrate");
     [dataMan saveVideoWidth:nil height:nil framerate:nil bitrate:@80000];
     id settings = [dataMan getSettings];
     Require([[settings valueForKey:@"bitrate"] integerValue] == 80000, @"LAN bitrate was not persisted to CoreData");
@@ -127,6 +136,7 @@ static void CheckPersistence(id<DualCheckDataManager> dataMan) {
 
     // Clamping & independent route persistence
     [dataMan saveRemoteBitrate:100];
+    Require([tempSettingsCls hasExplicitRemoteBitrateInUserDefaults:defaults], @"Saved remote bitrate should report explicit remote bitrate");
     Require([[[dataMan getSettings] valueForKey:@"remoteBitrate"] integerValue] == 500, @"saveRemoteBitrate did not clamp low value");
     [dataMan saveRemoteBitrate:999999];
     Require([[[dataMan getSettings] valueForKey:@"remoteBitrate"] integerValue] == 150000, @"saveRemoteBitrate did not clamp high value");
@@ -162,23 +172,52 @@ static void CheckRouteSelectionAndTimeouts(id<DualCheckDataManager> dataMan) {
     Require(![utilsCls isTailscaleCGNATAddress:@"100.63.255.255"], @"Below CGNAT range falsely classified as CGNAT");
     Require(![utilsCls isTailscaleCGNATAddress:@"100.128.0.1"], @"Above CGNAT range falsely classified as CGNAT");
 
-    // Deterministic TailscaleManager route matrix
+    // Verify getifaddrs() on-link en* helper never treats CGNAT, loopback, Tailscale IPv6, or WAN as on-link
+    Require(![utilsCls isAddressOnLocalEnInterface:@"100.64.1.9:47989"], @"CGNAT must never be on-link LAN");
+    Require(![utilsCls isAddressOnLocalEnInterface:@"127.0.0.1:47989"], @"Loopback must never be on-link LAN");
+    Require(![utilsCls isAddressOnLocalEnInterface:@"[fd7a:115c:a1e0::1]:47989"], @"Tailscale IPv6 ULA must never be on-link LAN");
+    Require(![utilsCls isAddressOnLocalEnInterface:@"203.0.113.55:47989"], @"TEST-NET-3 WAN must not be on-link LAN");
+    struct ifaddrs *ifList = NULL;
+    if (getifaddrs(&ifList) == 0 && ifList != NULL) {
+        for (struct ifaddrs *ifa = ifList; ifa != NULL; ifa = ifa->ifa_next) {
+            if (ifa->ifa_name && ifa->ifa_addr && ifa->ifa_netmask &&
+                (ifa->ifa_flags & IFF_UP) && !(ifa->ifa_flags & IFF_LOOPBACK) &&
+                strncmp(ifa->ifa_name, "en", 2) == 0 && ifa->ifa_addr->sa_family == AF_INET) {
+                uint32_t ip = ntohl(((struct sockaddr_in *)ifa->ifa_addr)->sin_addr.s_addr);
+                if (ip != 0 && (ip & 0xFFFF0000) != 0xA9FE0000 && (ip & 0xFFC00000) != 0x64400000) {
+                    char buf[INET_ADDRSTRLEN] = {0};
+                    inet_ntop(AF_INET, &((struct sockaddr_in *)ifa->ifa_addr)->sin_addr, buf, sizeof(buf));
+                    NSString *localEnHost = [NSString stringWithFormat:@"%s:47989", buf];
+                    Require([utilsCls isAddressOnLocalEnInterface:localEnHost], @"Active en* IPv4 was not detected as on-link LAN");
+                    Require([utilsCls isAddressOnLocalEnInterface:@"studio-pc.local:47989"], @"mDNS .local host should be on-link when active en* IPv4 exists");
+                    break;
+                }
+            }
+        }
+        freeifaddrs(ifList);
+    }
+
+    // Deterministic TailscaleManager route matrix (including split-tunnel VPN + on-link LAN vs off-link LAN)
     NSString *suite = [@"SideLantern.DualBitrateCheck." stringByAppendingString:NSUUID.UUID.UUIDString];
     NSUserDefaults *suiteDefaults = [[NSUserDefaults alloc] initWithSuiteName:suite];
     @try {
         id<DualCheckTailscaleManager> mgr = [[tsMgrCls alloc] initWithUserDefaults:suiteDefaults enableSystemObservers:NO];
-        Require(![mgr isRemoteRouteForAddress:@"192.168.1.50:47989" hostUUID:@"u1" vpnActive:NO], @"LAN should not be remote");
-        Require([mgr isRemoteRouteForAddress:@"100.64.1.9:47989" hostUUID:@"u1" vpnActive:NO], @"Tailscale CGNAT should be remote");
-        Require([mgr isRemoteRouteForAddress:@"192.168.1.50:47989" hostUUID:@"u1" vpnActive:YES], @"Active VPN should be remote");
-        Require(![mgr isRemoteRouteForAddress:@"127.0.0.1" hostUUID:@"u1" vpnActive:NO], @"Stopped loopback should not be remote");
+        Require(![mgr isRemoteRouteForAddress:@"192.168.1.50:47989" hostUUID:@"u1" vpnActive:NO onLinkLAN:YES], @"On-link LAN without VPN should not be remote");
+        Require(![mgr isRemoteRouteForAddress:@"192.168.1.50:47989" hostUUID:@"u1" vpnActive:YES onLinkLAN:YES], @"Split-tunnel VPN must keep on-link home LAN host as LAN");
+        Require(![mgr isRemoteRouteForAddress:@"home-pc.local:47989" hostUUID:@"u1" vpnActive:YES onLinkLAN:YES], @"Split-tunnel VPN must keep on-link .local host as LAN");
+        Require([mgr isRemoteRouteForAddress:@"192.168.1.50:47989" hostUUID:@"u1" vpnActive:YES onLinkLAN:NO], @"Off-link private IP over active VPN (e.g. 5G subnet router) must stay remote");
+        Require([mgr isRemoteRouteForAddress:@"100.64.1.9:47989" hostUUID:@"u1" vpnActive:NO onLinkLAN:NO], @"Tailscale CGNAT should be remote");
+        Require([mgr isRemoteRouteForAddress:@"100.64.1.9:47989" hostUUID:@"u1" vpnActive:YES onLinkLAN:YES], @"Tailscale CGNAT must always be remote");
+        Require(![mgr isRemoteRouteForAddress:@"127.0.0.1" hostUUID:@"u1" vpnActive:NO onLinkLAN:NO], @"Stopped loopback should not be remote");
 
         id runningState = [tsStateCls stateFromJSONString:@"{\"phase\":\"running\",\"ip\":\"100.64.1.2\",\"targetIp\":\"100.64.1.9\",\"connectionMode\":\"relay\",\"relay\":\"hkg\",\"peers\":[]}"];
         [mgr publishState:runningState];
         [mgr setActiveTargetUuid:@"u1"];
         Require([mgr isLoopbackTargetForUUID:@"u1"], @"Active Tailscale host should be loopback target");
         Require([mgr isProxiedLoopbackAddress:@"127.0.0.1"], @"127.0.0.1 should be proxied loopback");
-        Require([mgr isRemoteRouteForAddress:@"127.0.0.1" hostUUID:@"u1" vpnActive:NO], @"Loopback proxy should be remote");
-        Require(![mgr isRemoteRouteForAddress:@"192.168.1.50:47989" hostUUID:@"u1" vpnActive:NO], @"LAN recovery with stale activeTargetUuid must stay LAN");
+        Require([mgr isRemoteRouteForAddress:@"127.0.0.1" hostUUID:@"u1" vpnActive:NO onLinkLAN:NO], @"Loopback proxy should be remote");
+        Require(![mgr isRemoteRouteForAddress:@"192.168.1.50:47989" hostUUID:@"u1" vpnActive:NO onLinkLAN:YES], @"LAN recovery with stale activeTargetUuid must stay LAN");
+        Require(![mgr isRemoteRouteForAddress:@"192.168.1.50:47989" hostUUID:@"u1" vpnActive:YES onLinkLAN:YES], @"LAN recovery with split-tunnel VPN must stay LAN");
     } @finally {
         [suiteDefaults removePersistentDomainForName:suite];
     }
@@ -289,6 +328,8 @@ static void CheckSettingsUI(id<DualCheckDataManager> dataMan) {
     Require(remoteLabel != nil && remoteLabel.superview != nil, @"Pre-stream settings missing Remote bitrate label");
     Require([preStream.bitrateLabel.text containsString:@"60.0"], @"Pre-stream LAN label did not show 60.0 Mbps");
     Require([remoteLabel.text containsString:@"12.0"], @"Pre-stream Remote label did not show 12.0 Mbps");
+    Require([preStream.bitrateSlider.accessibilityLabel containsString:@"60.0"], @"Pre-stream LAN slider missing accessibilityLabel");
+    Require([remoteSlider.accessibilityLabel containsString:@"12.0"], @"Pre-stream Remote slider missing accessibilityLabel");
     Require(![preStream.bitrateLabel.text isEqualToString:remoteLabel.text], @"LAN and Remote labels should be distinct");
 
     // Changing framerate pre-stream must NOT overwrite Remote bitrate
@@ -300,6 +341,12 @@ static void CheckSettingsUI(id<DualCheckDataManager> dataMan) {
     remoteSlider.value = 15;
     [remoteSlider sendActionsForControlEvents:UIControlEventTouchUpOutside];
     Require([[[dataMan getSettings] valueForKey:@"remoteBitrate"] integerValue] == 18000, @"Remote slider TouchUpOutside did not persist Remote bitrate");
+
+    // TouchCancel on pre-stream Remote slider must revert without persisting cancelled value
+    remoteSlider.value = 7; // 5000 kbps
+    [remoteSlider sendActionsForControlEvents:UIControlEventTouchCancel];
+    Require([[preStream valueForKey:@"_remoteBitrate"] integerValue] == 18000, @"TouchCancel on pre-stream Remote slider did not revert value");
+    Require([[[dataMan getSettings] valueForKey:@"remoteBitrate"] integerValue] == 18000, @"TouchCancel on pre-stream Remote slider persisted cancelled value");
 
     // Save known LAN + Remote values for in-stream tests
     [dataMan saveVideoBitrate:60000 forRemoteRoute:NO];
@@ -313,6 +360,7 @@ static void CheckSettingsUI(id<DualCheckDataManager> dataMan) {
 
     Require([inStreamRemote valueForKey:@"_remoteBitrateSlider"] == nil, @"In-stream settings should only show one active bitrate slider");
     Require([inStreamRemote.bitrateLabel.text containsString:@"18.0"], @"In-stream Remote slider did not initialize to Remote bitrate 18.0");
+    Require([inStreamRemote.bitrateSlider.accessibilityLabel containsString:@"18.0"], @"In-stream Remote slider missing accessibilityLabel");
     Require([inStreamRemote.bitrateLabel.text isEqualToString:remoteLabel.text] ||
             [inStreamRemote.bitrateLabel.text containsString:@"Tailscale"], @"In-stream Remote label should indicate Remote (Tailscale)");
 
@@ -334,11 +382,12 @@ static void CheckSettingsUI(id<DualCheckDataManager> dataMan) {
     Require(commitCount == 1 && lastRequestedBitrate == 10000 && (lastFields & (1 << 2)) != 0,
             @"TouchUpOutside on in-stream bitrate slider did not fire videoSettingsChanged");
 
-    // TouchCancel must also commit live bitrate change
+    // TouchCancel must NOT commit a half-dragged/cancelled value; it must revert to confirmed 18000
     inStreamRemote.bitrateSlider.value = 10; // 8000 kbps
     [inStreamRemote.bitrateSlider sendActionsForControlEvents:UIControlEventTouchCancel];
-    Require(commitCount == 2 && lastRequestedBitrate == 8000 && (lastFields & (1 << 2)) != 0,
-            @"TouchCancel on in-stream bitrate slider did not fire videoSettingsChanged");
+    Require(commitCount == 1, @"TouchCancel on in-stream bitrate slider must not fire videoSettingsChanged");
+    Require([inStreamRemote.bitrateLabel.text containsString:@"18.0"], @"TouchCancel on in-stream bitrate slider did not revert to confirmed bitrate");
+    Require(![[inStreamRemote valueForKey:@"_activeBitrateDirty"] boolValue], @"TouchCancel did not clear _activeBitrateDirty");
 
     // Rejected live update: must show red error notice, snap slider back to confirmed 18000, and leave LAN untouched
     [inStreamRemote updateManualVideoSettings:activeMV

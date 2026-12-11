@@ -10,8 +10,11 @@
 #import "IdManager.h"
 
 #include <arpa/inet.h>
+#include <ifaddrs.h>
+#include <net/if.h>
 #include <netinet/in.h>
 #include <netdb.h>
+#include <string.h>
 
 @implementation Utils
 
@@ -104,6 +107,119 @@
     uint32_t ip = ntohl(addr.s_addr);
     // 100.64.0.0/10 (RFC 6598 / Tailscale CGNAT)
     return (ip & 0xFFC00000) == 0x64400000;
+}
+
++ (BOOL)isAddressOnLocalEnInterface:(NSString *)addressPort {
+    if (addressPort.length == 0) {
+        return NO;
+    }
+    NSString *address = [[self addressPortStringToAddress:addressPort] trim];
+    if (address.length == 0) {
+        return NO;
+    }
+
+    NSString *lower = address.lowercaseString;
+    BOOL isMdnsLocal = [lower hasSuffix:@".local"] || [lower hasSuffix:@".local."];
+
+    // Strip IPv6 zone identifier if present (e.g., fe80::1%en0).
+    NSString *cleanAddress = address;
+    NSRange zoneRange = [cleanAddress rangeOfString:@"%"];
+    if (zoneRange.location != NSNotFound) {
+        cleanAddress = [cleanAddress substringToIndex:zoneRange.location];
+    }
+
+    struct in_addr target4;
+    struct in6_addr target6;
+    BOOL isIPv4 = !isMdnsLocal && inet_pton(AF_INET, cleanAddress.UTF8String, &target4) == 1;
+    BOOL isIPv6 = !isMdnsLocal && !isIPv4 && inet_pton(AF_INET6, cleanAddress.UTF8String, &target6) == 1;
+
+    if (!isMdnsLocal && !isIPv4 && !isIPv6) {
+        return NO;
+    }
+
+    if (isIPv4) {
+        uint32_t ip = ntohl(target4.s_addr);
+        // Never treat unspecified, loopback, or Tailscale CGNAT (100.64.0.0/10) as local LAN.
+        if (ip == 0 || (ip & 0xFF000000) == 0x7F000000 || (ip & 0xFFC00000) == 0x64400000) {
+            return NO;
+        }
+    } else if (isIPv6) {
+        if (IN6_IS_ADDR_UNSPECIFIED(&target6) || IN6_IS_ADDR_LOOPBACK(&target6)) {
+            return NO;
+        }
+        // Tailscale IPv6 ULA prefix fd7a:115c:a1e0::/48 is always remote.
+        if (target6.s6_addr[0] == 0xfd && target6.s6_addr[1] == 0x7a &&
+            target6.s6_addr[2] == 0x11 && target6.s6_addr[3] == 0x5c &&
+            target6.s6_addr[4] == 0xa1 && target6.s6_addr[5] == 0xe0) {
+            return NO;
+        }
+    }
+
+    struct ifaddrs *interfaces = NULL;
+    if (getifaddrs(&interfaces) != 0 || interfaces == NULL) {
+        return NO;
+    }
+
+    BOOL onLink = NO;
+    for (struct ifaddrs *ifa = interfaces; ifa != NULL; ifa = ifa->ifa_next) {
+        if (ifa->ifa_name == NULL || ifa->ifa_addr == NULL || ifa->ifa_netmask == NULL) {
+            continue;
+        }
+        if ((ifa->ifa_flags & IFF_UP) == 0 || (ifa->ifa_flags & IFF_LOOPBACK) != 0) {
+            continue;
+        }
+        if (strncmp(ifa->ifa_name, "en", 2) != 0) {
+            continue;
+        }
+
+        sa_family_t family = ifa->ifa_addr->sa_family;
+        if (isMdnsLocal) {
+            if (family == AF_INET) {
+                uint32_t ifIp = ntohl(((struct sockaddr_in *)ifa->ifa_addr)->sin_addr.s_addr);
+                if (ifIp != 0 && (ifIp & 0xFFFF0000) != 0xA9FE0000) {
+                    onLink = YES;
+                    break;
+                }
+            } else if (family == AF_INET6) {
+                const struct in6_addr *if6 = &((struct sockaddr_in6 *)ifa->ifa_addr)->sin6_addr;
+                if (!IN6_IS_ADDR_UNSPECIFIED(if6) && !IN6_IS_ADDR_LOOPBACK(if6) && !IN6_IS_ADDR_LINKLOCAL(if6)) {
+                    onLink = YES;
+                    break;
+                }
+            }
+        } else if (isIPv4 && family == AF_INET && ifa->ifa_netmask->sa_family == AF_INET) {
+            uint32_t ifAddr = ((struct sockaddr_in *)ifa->ifa_addr)->sin_addr.s_addr;
+            uint32_t ifMask = ((struct sockaddr_in *)ifa->ifa_netmask)->sin_addr.s_addr;
+            if (ifAddr != 0 && ifMask != 0 && (target4.s_addr & ifMask) == (ifAddr & ifMask)) {
+                onLink = YES;
+                break;
+            }
+        } else if (isIPv6 && family == AF_INET6 && ifa->ifa_netmask->sa_family == AF_INET6) {
+            const struct in6_addr *if6 = &((struct sockaddr_in6 *)ifa->ifa_addr)->sin6_addr;
+            const struct in6_addr *mask6 = &((struct sockaddr_in6 *)ifa->ifa_netmask)->sin6_addr;
+            if (IN6_IS_ADDR_UNSPECIFIED(if6)) {
+                continue;
+            }
+            BOOL hasMaskBit = NO;
+            BOOL prefixMatches = YES;
+            for (int i = 0; i < 16; i++) {
+                if (mask6->s6_addr[i] != 0) {
+                    hasMaskBit = YES;
+                }
+                if ((target6.s6_addr[i] & mask6->s6_addr[i]) != (if6->s6_addr[i] & mask6->s6_addr[i])) {
+                    prefixMatches = NO;
+                    break;
+                }
+            }
+            if (hasMaskBit && prefixMatches) {
+                onLink = YES;
+                break;
+            }
+        }
+    }
+
+    freeifaddrs(interfaces);
+    return onLink;
 }
 
 #if !TARGET_OS_TV

@@ -197,7 +197,11 @@
 }
 
 - (BOOL)isRemoteTransport {
-    if (self.remoteRoute || [Utils isActiveNetworkVPN] || [Utils isTailscaleCGNATAddress:_urlSafeHostName]) {
+    if (self.remoteRoute || [Utils isTailscaleCGNATAddress:_urlSafeHostName]) {
+        return YES;
+    }
+    BOOL onLinkLAN = [Utils isAddressOnLocalEnInterface:_urlSafeHostName];
+    if ([Utils isActiveNetworkVPN] && !onLinkLAN) {
         return YES;
     }
 #if !TARGET_OS_TV
@@ -209,6 +213,7 @@
         return YES;
     }
     if (_urlSafeHostName.length > 0 &&
+        !onLinkLAN &&
         !TailscaleIsLoopbackAddress(_urlSafeHostName) &&
         !TailscaleIsPrivateLANAddress(_urlSafeHostName)) {
         return YES;
@@ -221,13 +226,15 @@
     NSURL* url = [[NSURL alloc] initWithString:urlString];
     NSMutableURLRequest* request = [NSMutableURLRequest requestWithURL:url];
     int effectiveTimeout = timeout;
+    BOOL needsDerpFloor = [Utils isTailscaleCGNATAddress:_urlSafeHostName];
 #if !TARGET_OS_TV
-    if (([TailscaleManager.sharedManager isProxiedLoopbackAddress:_urlSafeHostName] ||
-         TailscaleIsCGNATAddress(_urlSafeHostName)) &&
-        effectiveTimeout < DERP_PROXY_TIMEOUT_SEC) {
-        effectiveTimeout = DERP_PROXY_TIMEOUT_SEC;
+    if (!needsDerpFloor) {
+        needsDerpFloor = [TailscaleManager.sharedManager isProxiedLoopbackAddress:_urlSafeHostName];
     }
 #endif
+    if (needsDerpFloor && effectiveTimeout < DERP_PROXY_TIMEOUT_SEC) {
+        effectiveTimeout = DERP_PROXY_TIMEOUT_SEC;
+    }
     [request setTimeoutInterval:effectiveTimeout];
     return request;
 }

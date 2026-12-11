@@ -1,5 +1,6 @@
 #import "TailscaleManager.h"
 #import "TemporaryHost.h"
+#import "Utils.h"
 #import <UIKit/UIKit.h>
 #if !TARGET_OS_TV
 #import <Network/Network.h>
@@ -326,9 +327,17 @@ static NSString *TailscaleNormalizedHostName(NSString * _Nullable name) {
 - (BOOL)isRemoteRouteForAddress:(nullable NSString *)addressPortString
                        hostUUID:(nullable NSString *)hostUUID
                       vpnActive:(BOOL)vpnActive {
-    if (vpnActive) {
-        return YES;
-    }
+    BOOL onLinkLAN = [Utils isAddressOnLocalEnInterface:addressPortString];
+    return [self isRemoteRouteForAddress:addressPortString
+                                hostUUID:hostUUID
+                               vpnActive:vpnActive
+                               onLinkLAN:onLinkLAN];
+}
+
+- (BOOL)isRemoteRouteForAddress:(nullable NSString *)addressPortString
+                       hostUUID:(nullable NSString *)hostUUID
+                      vpnActive:(BOOL)vpnActive
+                      onLinkLAN:(BOOL)onLinkLAN {
     if (TailscaleIsCGNATAddress(addressPortString)) {
         return YES;
     }
@@ -341,7 +350,10 @@ static NSString *TailscaleNormalizedHostName(NSString * _Nullable name) {
     if (addressPortString.length == 0 && [self isLoopbackTargetForUUID:hostUUID]) {
         return YES;
     }
-    if (!TailscaleIsPrivateLANAddress(addressPortString) && !TailscaleIsLoopbackAddress(addressPortString)) {
+    if (vpnActive && !onLinkLAN) {
+        return YES;
+    }
+    if (!onLinkLAN && !TailscaleIsPrivateLANAddress(addressPortString) && !TailscaleIsLoopbackAddress(addressPortString)) {
         TailscaleHostRoute route = [self hostRouteForUUID:hostUUID];
         if (route == TailscaleHostRouteTailscaleDirect || route == TailscaleHostRouteTailscaleRelay) {
             return YES;
