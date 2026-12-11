@@ -37,6 +37,45 @@
    ```
    如使用本地编译的 `app/libs/tsnet-mobile.aar`，可附加 `-x fetchTsnetMobileAar`。
 
+### Release 签名
+
+未配置 Release 签名凭据时，`./gradlew assembleNonRootRelease` 默认会构建未签名 APK，以保证本地和 CI 验证构建开箱即用。
+
+如需使用独立的 Release Keystore 进行正式签名（请妥善保管密钥库与密码；`keystore.properties`、`*.jks`、`*.keystore`、`*.p12`、`*.pfx` 均已加入 `.gitignore`，切勿提交至仓库）：
+
+1. 生成一次专用 Release 密钥库并安全备份：
+   ```bash
+   keytool -genkeypair \
+     -v \
+     -storetype PKCS12 \
+     -keystore sidelantern-release.jks \
+     -alias sidelantern \
+     -keyalg RSA \
+     -keysize 4096 \
+     -validity 10000
+   ```
+2. 通过**环境变量**（推荐用于 CI）或本地 gitignore 忽略的 `clients/android/keystore.properties` 提供签名信息：
+
+   **方式 A — 环境变量：**
+   ```bash
+   export SIDELANTERN_RELEASE_STORE_FILE="/path/to/sidelantern-release.jks"
+   export SIDELANTERN_RELEASE_STORE_PASSWORD="<store-password>"
+   export SIDELANTERN_RELEASE_KEY_ALIAS="sidelantern"
+   export SIDELANTERN_RELEASE_KEY_PASSWORD="<key-password>"
+   SIDELANTERN_REQUIRE_RELEASE_SIGNING=1 ./gradlew assembleNonRootRelease
+   ```
+
+   **方式 B — 本地 `clients/android/keystore.properties`：**
+   ```properties
+   storeFile=sidelantern-release.jks
+   storePassword=<store-password>
+   keyAlias=sidelantern
+   keyPassword=<key-password>
+   ```
+   （相对路径 `storeFile` 会相对于 `clients/android/` 解析；环境变量优先级高于 `keystore.properties`。）
+
+3. 在正式发布流水线中建议设置 `SIDELANTERN_REQUIRE_RELEASE_SIGNING=1`，若缺少任意签名项或密钥库文件不存在，Gradle 将立即报错中止。
+
 ## 上游与协议
 
 基于 [moonlight-stream/moonlight-android](https://github.com/moonlight-stream/moonlight-android) 开发，遵循 **GNU General Public License v3.0** 协议，详见 [LICENSE.txt](LICENSE.txt)。
