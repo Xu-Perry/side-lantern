@@ -1,0 +1,9 @@
+**/xcuserdata/
+**/Moonlight.xcscmblueprint
+**/xcschemes/*.xcscheme
+!Moonlight.xcodeproj/xcshareddata/xcschemes/Moonlight.xcscheme
+.DS_Store
+Build
+DerivedData
+Frameworks/TsnetMobile.xcframework
+Frameworks/.tsnet-mobile-sha256
