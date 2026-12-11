@@ -4,14 +4,9 @@ English | [简体中文](README.zh-CN.md)
 
 An Android streaming client derived from [Moonlight Android](https://github.com/moonlight-stream/moonlight-android), designed for [SideLantern](https://github.com/Xu-Perry/side-lantern) hosts and compatible with standard [Sunshine](https://github.com/LizardByte/Sunshine) and GameStream hosts.
 
-## Ecosystem
+## Monorepo
 
-| Component | Repository |
-| --- | --- |
-| Host (Windows / macOS) + `tsnet-mobile` | [Xu-Perry/side-lantern](https://github.com/Xu-Perry/side-lantern) |
-| iOS / iPadOS Client | [Xu-Perry/side-lantern-ios](https://github.com/Xu-Perry/side-lantern-ios) |
-| Android Client | [Xu-Perry/sidelantern-android](https://github.com/Xu-Perry/sidelantern-android) |
-| Desktop Client (Windows / macOS) | [Xu-Perry/sidelatern-qt](https://github.com/Xu-Perry/sidelatern-qt) |
+This client lives inside the unified [Xu-Perry/side-lantern](https://github.com/Xu-Perry/side-lantern) monorepo (`clients/android/`). See the [root README](../../README.md) for the desktop host/client, iOS client, and public-network Tailscale P2P guide.
 
 ## Features
 
