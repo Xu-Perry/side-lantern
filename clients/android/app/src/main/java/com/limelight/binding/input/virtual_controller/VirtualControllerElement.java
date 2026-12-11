@@ -223,21 +223,42 @@ public abstract class VirtualControllerElement extends View {
     }
 
     @Override
+    protected void onDetachedFromWindow() {
+        if (virtualController != null) {
+            virtualController.onElementTouchEnded(this);
+        }
+        super.onDetachedFromWindow();
+    }
+
+    @Override
     public boolean onTouchEvent(MotionEvent event) {
+        int action = event.getActionMasked();
+        int actionIndex = event.getActionIndex();
+        int pointerId = event.getPointerId(actionIndex);
+
         // Ignore secondary touches on controls
         //
         // NB: We can get an additional pointer down if the user touches a non-StreamView area
         // while also touching an OSC control, even if that pointer down doesn't correspond to
         // an area of the OSC control.
-        if (event.getActionIndex() != 0) {
+        if (actionIndex != 0) {
+            if (action == MotionEvent.ACTION_POINTER_DOWN) {
+                virtualController.onElementPointerDown(this, pointerId);
+            } else if (action == MotionEvent.ACTION_POINTER_UP) {
+                virtualController.onElementPointerUp(this, pointerId);
+            } else if (action == MotionEvent.ACTION_CANCEL) {
+                virtualController.onElementTouchEnded(this);
+            }
             return true;
         }
 
         if (virtualController.getControllerMode() == VirtualController.ControllerMode.Active) {
-            return onElementTouchEvent(event);
+            boolean handled = onElementTouchEvent(event);
+            updateActiveTouchState(action, pointerId, handled);
+            return handled;
         }
 
-        switch (event.getActionMasked()) {
+        switch (action) {
             case MotionEvent.ACTION_DOWN: {
                 position_pressed_x = event.getX();
                 position_pressed_y = event.getY();
@@ -249,6 +270,7 @@ public abstract class VirtualControllerElement extends View {
                 else if (virtualController.getControllerMode() == VirtualController.ControllerMode.ResizeButtons)
                     actionEnableResize();
 
+                updateActiveTouchState(action, pointerId, true);
                 return true;
             }
             case MotionEvent.ACTION_MOVE: {
@@ -275,15 +297,41 @@ public abstract class VirtualControllerElement extends View {
                 }
                 return true;
             }
+            case MotionEvent.ACTION_POINTER_UP: {
+                updateActiveTouchState(action, pointerId, true);
+                return true;
+            }
             case MotionEvent.ACTION_CANCEL:
             case MotionEvent.ACTION_UP: {
                 actionCancel();
+                updateActiveTouchState(action, pointerId, true);
                 return true;
             }
             default: {
             }
         }
         return true;
+    }
+
+    private void updateActiveTouchState(int action, int pointerId, boolean handled) {
+        switch (action) {
+            case MotionEvent.ACTION_DOWN:
+            case MotionEvent.ACTION_POINTER_DOWN:
+                if (handled) {
+                    virtualController.onElementPointerDown(this, pointerId);
+                }
+                break;
+            case MotionEvent.ACTION_POINTER_UP:
+                virtualController.onElementPointerUp(this, pointerId);
+                break;
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_CANCEL:
+                virtualController.onElementPointerUp(this, pointerId);
+                virtualController.onElementTouchEnded(this);
+                break;
+            default:
+                break;
+        }
     }
 
     abstract protected void onElementDraw(Canvas canvas);

@@ -7,6 +7,7 @@ import com.limelight.binding.input.ControllerHandler;
 import com.limelight.binding.input.KeyboardShortcut;
 import com.limelight.binding.input.KeyboardShortcutStore;
 import com.limelight.binding.input.KeyboardTranslator;
+import com.limelight.binding.input.StreamGestureGuard;
 import com.limelight.binding.input.capture.InputCaptureManager;
 import com.limelight.binding.input.capture.InputCaptureProvider;
 import com.limelight.binding.input.touch.AbsoluteTouchContext;
@@ -44,6 +45,7 @@ import com.limelight.utils.Dialog;
 import com.limelight.utils.ServerHelper;
 import com.limelight.utils.ShortcutHelper;
 import com.limelight.utils.SpinnerDialog;
+import com.limelight.utils.StreamOrientationHelper;
 import com.limelight.utils.UiHelper;
 
 import android.annotation.SuppressLint;
@@ -84,6 +86,7 @@ import android.view.View;
 import android.view.View.OnGenericMotionListener;
 import android.view.View.OnSystemUiVisibilityChangeListener;
 import android.view.View.OnTouchListener;
+import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
 import android.view.Window;
@@ -224,16 +227,25 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private int currentImeHeight = 0;
     private int lockedBarModifiers = 0;
 
-    // SideLantern live touch mode switching & touchscreen pinch-zoom/pan
+    // SideLantern live touch mode switching, orientation override & touchscreen pinch-zoom/pan
+    private int manualOrientationOverride = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
+    private boolean orientationRestoredForExit = false;
     private boolean waitForAllFingersUp = false;
     private int activeFingerCount = 0;
     private final Set<Integer> activeNativeTouchPointers = new HashSet<>();
+    private final Set<Integer> swallowedOscPointerIds = new HashSet<>();
     private boolean nativeTouchFallbackToAbsolute = false;
     private ScaleGestureDetector scaleGestureDetector;
+    private float pinchTouchSlopPx = 16f;
+    private boolean pinchGestureCommitted = false;
+    private boolean twoFingerPanCommitted = false;
+    private float pinchInitialSpan = 0f;
     private float streamZoomScale = 1.0f;
     private float streamPanX = 0f;
     private float streamPanY = 0f;
     private boolean twoFingerGestureActive = false;
+    private float twoFingerStartFocusX = 0f;
+    private float twoFingerStartFocusY = 0f;
     private float lastTwoFingerFocusX = 0f;
     private float lastTwoFingerFocusY = 0f;
 
@@ -598,23 +610,46 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     }
 
     private void setPreferredOrientationForCurrentDisplay() {
+        if (!StreamOrientationHelper.shouldApplyDefaultOrientation(
+                manualOrientationOverride, orientationRestoredForExit || isFinishing())) {
+            return;
+        }
         // SideLantern allows both portrait and landscape orientations during streaming
         // without disconnecting when the user rotates the device.
-        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_FULL_USER);
+        setRequestedOrientation(StreamOrientationHelper.defaultStreamOrientation());
+    }
+
+    private void restoreOrientationForExit() {
+        manualOrientationOverride = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
+        if (!orientationRestoredForExit && !isDestroyed()) {
+            orientationRestoredForExit = true;
+            setRequestedOrientation(StreamOrientationHelper.exitRestoreOrientation());
+        }
+    }
+
+    @Override
+    public void finish() {
+        restoreOrientationForExit();
+        super.finish();
     }
 
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
 
-        // Set requested orientation for possible new screen size
-        setPreferredOrientationForCurrentDisplay();
+        // Set requested orientation for possible new screen size unless manually overridden or exiting
+        if (StreamOrientationHelper.shouldApplyDefaultOrientation(
+                manualOrientationOverride, orientationRestoredForExit || isFinishing())) {
+            setPreferredOrientationForCurrentDisplay();
+        }
 
+        resetLocalGestureState();
         resetStreamZoom();
 
         if (virtualController != null) {
             // Refresh layout of OSC for possible new screen size
             virtualController.refreshLayout();
+            bringSideLanternOverlaysToFront();
         }
 
         if (sidebarOverlay != null) {
@@ -798,6 +833,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
         if (!hasFocus) {
             cancelAllTouches();
+            resetLocalGestureState();
+            if (virtualController != null) {
+                virtualController.resetActiveTouches();
+            }
             releaseLockedModifiers();
         }
 
@@ -2147,9 +2186,62 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                     if ((masked == MotionEvent.ACTION_UP && event.getPointerCount() == 1)
                             || masked == MotionEvent.ACTION_CANCEL) {
                         waitForAllFingersUp = false;
-                        twoFingerGestureActive = false;
+                        resetLocalGestureState();
                     }
                     return true;
+                }
+
+                // Protect virtual controller zones from background touch/pinch/3-finger conflicts
+                boolean oscVisibleAndActive = virtualController != null && virtualController.isActiveAndVisible();
+                boolean oscHasActiveTouches = oscVisibleAndActive && virtualController.hasActiveTouches();
+                int actionIndex = event.getActionIndex();
+
+                if (masked == MotionEvent.ACTION_CANCEL) {
+                    resetLocalGestureState();
+                } else if (masked == MotionEvent.ACTION_DOWN || masked == MotionEvent.ACTION_POINTER_DOWN) {
+                    int pointerId = event.getPointerId(actionIndex);
+                    boolean primarySwallowed = masked == MotionEvent.ACTION_POINTER_DOWN
+                            && event.getPointerCount() > 0
+                            && swallowedOscPointerIds.contains(event.getPointerId(0));
+                    if (primarySwallowed || (oscVisibleAndActive && isEventPointInOscZone(view, event, actionIndex))) {
+                        swallowedOscPointerIds.add(pointerId);
+                        resetTwoFingerGestureState();
+                        threeFingerDownTime = 0;
+                        return true;
+                    }
+                } else if (masked == MotionEvent.ACTION_UP || masked == MotionEvent.ACTION_POINTER_UP) {
+                    int pointerId = event.getPointerId(actionIndex);
+                    boolean wasSwallowed = swallowedOscPointerIds.remove(pointerId);
+                    if (masked == MotionEvent.ACTION_UP) {
+                        swallowedOscPointerIds.clear();
+                    }
+                    if (wasSwallowed) {
+                        if (masked == MotionEvent.ACTION_UP) {
+                            resetTwoFingerGestureState();
+                        } else if (actionIndex == 0) {
+                            cancelAllTouches();
+                        }
+                        return true;
+                    }
+                } else if (masked == MotionEvent.ACTION_MOVE && !swallowedOscPointerIds.isEmpty()) {
+                    boolean anyUnswallowed = false;
+                    for (int i = 0; i < event.getPointerCount(); i++) {
+                        if (!swallowedOscPointerIds.contains(event.getPointerId(i))) {
+                            anyUnswallowed = true;
+                            break;
+                        }
+                    }
+                    if (!anyUnswallowed) {
+                        return true;
+                    }
+                }
+
+                boolean hasSwallowedOscPointer = !swallowedOscPointerIds.isEmpty();
+                boolean suppressMultiTouchGestures = StreamGestureGuard.shouldSuppressMultiTouchGestures(
+                        oscHasActiveTouches, hasSwallowedOscPointer);
+                if (suppressMultiTouchGestures) {
+                    resetTwoFingerGestureState();
+                    threeFingerDownTime = 0;
                 }
 
                 // Native Multi-Touch mode: pass all fingers directly via Sunshine native touch protocol
@@ -2159,30 +2251,38 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                     }
                 }
 
-                int actionIndex = event.getActionIndex();
-
                 // Special handling for 3 finger gesture
                 if (masked == MotionEvent.ACTION_POINTER_DOWN &&
                         event.getPointerCount() == 3) {
-                    // Three fingers down
-                    threeFingerDownTime = event.getEventTime();
-                    twoFingerGestureActive = false;
+                    if (StreamGestureGuard.shouldAllowThreeFingerKeyboardTrigger(oscHasActiveTouches, hasSwallowedOscPointer)) {
+                        // Three fingers down
+                        threeFingerDownTime = event.getEventTime();
+                        resetTwoFingerGestureState();
 
-                    // Cancel the first and second touches to avoid
-                    // erroneous events
-                    cancelAllTouches();
+                        // Cancel the first and second touches to avoid
+                        // erroneous events
+                        cancelAllTouches();
+                    } else {
+                        threeFingerDownTime = 0;
+                    }
 
                     return true;
                 }
 
                 // Touchscreen mode: local 2-finger pinch-zoom and pan on StreamView
                 if (!prefConfig.touchscreenTrackpad) {
-                    if (event.getPointerCount() == 2) {
+                    if (event.getPointerCount() == 2 && !suppressMultiTouchGestures) {
                         if (!twoFingerGestureActive) {
                             twoFingerGestureActive = true;
+                            pinchGestureCommitted = false;
+                            twoFingerPanCommitted = false;
                             cancelAllTouches();
-                            lastTwoFingerFocusX = (event.getX(0) + event.getX(1)) * 0.5f;
-                            lastTwoFingerFocusY = (event.getY(0) + event.getY(1)) * 0.5f;
+                            float fx = (event.getX(0) + event.getX(1)) * 0.5f;
+                            float fy = (event.getY(0) + event.getY(1)) * 0.5f;
+                            twoFingerStartFocusX = fx;
+                            twoFingerStartFocusY = fy;
+                            lastTwoFingerFocusX = fx;
+                            lastTwoFingerFocusY = fy;
                         }
                         if (scaleGestureDetector != null) {
                             scaleGestureDetector.onTouchEvent(event);
@@ -2191,18 +2291,31 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                             float fx = (event.getX(0) + event.getX(1)) * 0.5f;
                             float fy = (event.getY(0) + event.getY(1)) * 0.5f;
                             if (streamZoomScale > 1.0f) {
-                                streamPanX += (fx - lastTwoFingerFocusX);
-                                streamPanY += (fy - lastTwoFingerFocusY);
-                                applyStreamZoomAndPan();
+                                if (!twoFingerPanCommitted) {
+                                    float focusDist = (float) Math.hypot(fx - twoFingerStartFocusX, fy - twoFingerStartFocusY);
+                                    if (StreamGestureGuard.shouldCommitTwoFingerPan(pinchGestureCommitted, focusDist, pinchTouchSlopPx)) {
+                                        twoFingerPanCommitted = true;
+                                        lastTwoFingerFocusX = fx;
+                                        lastTwoFingerFocusY = fy;
+                                    }
+                                }
+                                if (twoFingerPanCommitted) {
+                                    streamPanX += (fx - lastTwoFingerFocusX);
+                                    streamPanY += (fy - lastTwoFingerFocusY);
+                                    applyStreamZoomAndPan();
+                                    lastTwoFingerFocusX = fx;
+                                    lastTwoFingerFocusY = fy;
+                                }
+                            } else {
+                                lastTwoFingerFocusX = fx;
+                                lastTwoFingerFocusY = fy;
                             }
-                            lastTwoFingerFocusX = fx;
-                            lastTwoFingerFocusY = fy;
                         }
                         return true;
                     } else if (twoFingerGestureActive) {
                         if ((masked == MotionEvent.ACTION_UP && event.getPointerCount() == 1)
                                 || masked == MotionEvent.ACTION_CANCEL) {
-                            twoFingerGestureActive = false;
+                            resetTwoFingerGestureState();
                         }
                         return true;
                     }
@@ -2221,8 +2334,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 {
                 case MotionEvent.ACTION_POINTER_DOWN:
                 case MotionEvent.ACTION_DOWN:
+                    int activeUnswallowedCount = countUnswallowedPointers(event);
                     for (TouchContext touchContext : touchContextMap) {
-                        touchContext.setPointerCount(event.getPointerCount());
+                        touchContext.setPointerCount(activeUnswallowedCount);
                     }
                     context.touchDownEvent(eventX, eventY, event.getEventTime(), true);
                     break;
@@ -2231,11 +2345,15 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                     if (event.getPointerCount() == 1 &&
                             (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || (event.getFlags() & MotionEvent.FLAG_CANCELED) == 0)) {
                         // All fingers up
-                        if (event.getEventTime() - threeFingerDownTime < THREE_FINGER_TAP_THRESHOLD) {
+                        if (threeFingerDownTime > 0
+                                && StreamGestureGuard.shouldAllowThreeFingerKeyboardTrigger(oscHasActiveTouches, hasSwallowedOscPointer)
+                                && event.getEventTime() - threeFingerDownTime < THREE_FINGER_TAP_THRESHOLD) {
+                            threeFingerDownTime = 0;
                             // This is a 3 finger tap to bring up the keyboard
                             toggleKeyboard();
                             return true;
                         }
+                        threeFingerDownTime = 0;
                     }
 
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && (event.getFlags() & MotionEvent.FLAG_CANCELED) != 0) {
@@ -2245,10 +2363,12 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                         context.touchUpEvent(eventX, eventY, event.getEventTime());
                     }
 
+                    int remainingUnswallowed = Math.max(0, countUnswallowedPointers(event) - 1);
                     for (TouchContext touchContext : touchContextMap) {
-                        touchContext.setPointerCount(event.getPointerCount() - 1);
+                        touchContext.setPointerCount(remainingUnswallowed);
                     }
-                    if (actionIndex == 0 && event.getPointerCount() > 1 && !context.isCancelled()) {
+                    if (actionIndex == 0 && event.getPointerCount() > 1 && !context.isCancelled()
+                            && !swallowedOscPointerIds.contains(event.getPointerId(1))) {
                         // The original secondary touch now becomes primary
                         int[] nextMapped = mapToStreamViewCoords(view, event.getX(1), event.getY(1));
                         context.touchDownEvent(
@@ -2264,12 +2384,14 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                     // First process the historical events
                     for (int i = 0; i < event.getHistorySize(); i++) {
                         for (TouchContext aTouchContextMap : touchContextMap) {
-                            if (aTouchContextMap.getActionIndex() < event.getPointerCount())
+                            int idx = aTouchContextMap.getActionIndex();
+                            if (idx < event.getPointerCount()
+                                    && !swallowedOscPointerIds.contains(event.getPointerId(idx)))
                             {
                                 int[] histMapped = mapToStreamViewCoords(
                                         view,
-                                        event.getHistoricalX(aTouchContextMap.getActionIndex(), i),
-                                        event.getHistoricalY(aTouchContextMap.getActionIndex(), i));
+                                        event.getHistoricalX(idx, i),
+                                        event.getHistoricalY(idx, i));
                                 aTouchContextMap.touchMoveEvent(
                                         histMapped[0],
                                         histMapped[1],
@@ -2280,12 +2402,14 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
                     // Now process the current values
                     for (TouchContext aTouchContextMap : touchContextMap) {
-                        if (aTouchContextMap.getActionIndex() < event.getPointerCount())
+                        int idx = aTouchContextMap.getActionIndex();
+                        if (idx < event.getPointerCount()
+                                && !swallowedOscPointerIds.contains(event.getPointerId(idx)))
                         {
                             int[] curMapped = mapToStreamViewCoords(
                                     view,
-                                    event.getX(aTouchContextMap.getActionIndex()),
-                                    event.getY(aTouchContextMap.getActionIndex()));
+                                    event.getX(idx),
+                                    event.getY(idx));
                             aTouchContextMap.touchMoveEvent(
                                     curMapped[0],
                                     curMapped[1],
@@ -2994,10 +3118,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
             @Override
             public void onRotateScreen() {
-                boolean isLandscape = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
-                setRequestedOrientation(isLandscape
-                        ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
-                        : ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+                int nextOrientation = StreamOrientationHelper.nextManualOrientation(
+                        getResources().getConfiguration().orientation);
+                manualOrientationOverride = nextOrientation;
+                setRequestedOrientation(nextOrientation);
             }
 
             @Override
@@ -3068,14 +3192,36 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         // Touchscreen 2-finger pinch-zoom detector (only active in Touchscreen mode)
+        pinchTouchSlopPx = ViewConfiguration.get(this).getScaledTouchSlop();
         scaleGestureDetector = new ScaleGestureDetector(this, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
             @Override
+            public boolean onScaleBegin(ScaleGestureDetector detector) {
+                if (shouldSuppressPinchZoom()) {
+                    return false;
+                }
+                pinchGestureCommitted = false;
+                pinchInitialSpan = detector.getCurrentSpan();
+                return true;
+            }
+
+            @Override
             public boolean onScale(ScaleGestureDetector detector) {
-                if (prefConfig.touchscreenTrackpad
-                        || (prefConfig.touchMode == PreferenceConfiguration.TOUCH_MODE_NATIVE && !nativeTouchFallbackToAbsolute)) {
+                if (shouldSuppressPinchZoom()) {
+                    pinchGestureCommitted = false;
                     return false;
                 }
                 float factor = detector.getScaleFactor();
+                if (Float.isNaN(factor) || Float.isInfinite(factor) || factor <= 0f) {
+                    return false;
+                }
+                if (!pinchGestureCommitted) {
+                    float baselineSpan = pinchInitialSpan > 0f ? pinchInitialSpan : detector.getPreviousSpan();
+                    float spanDelta = Math.abs(detector.getCurrentSpan() - baselineSpan);
+                    if (!StreamGestureGuard.shouldCommitPinch(factor, spanDelta, pinchTouchSlopPx)) {
+                        return false;
+                    }
+                    pinchGestureCommitted = true;
+                }
                 float newScale = Math.max(1.0f, Math.min(4.0f, streamZoomScale * factor));
                 if (newScale != streamZoomScale) {
                     streamZoomScale = newScale;
@@ -3083,7 +3229,17 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 }
                 return true;
             }
+
+            @Override
+            public void onScaleEnd(ScaleGestureDetector detector) {
+                pinchGestureCommitted = false;
+                pinchInitialSpan = 0f;
+            }
         });
+        scaleGestureDetector.setQuickScaleEnabled(false);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            scaleGestureDetector.setStylusScaleEnabled(false);
+        }
 
         // Position floating button & track IME visibility/height
         rootOverlayContainer.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or2, ob) -> {
@@ -3159,7 +3315,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
         // Cancel active gestures (both emulated and native touch) & block new touches until all fingers lift
         cancelAllTouches();
-        twoFingerGestureActive = false;
+        resetLocalGestureState();
         if (activeFingerCount > 0) {
             waitForAllFingersUp = true;
         }
@@ -3191,6 +3347,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private void applyOnScreenControls(boolean enabled) {
         prefConfig.onscreenController = enabled;
         PreferenceConfiguration.saveLiveStreamControls(this, null, enabled, null);
+        resetLocalGestureState();
         if (enabled && prefConfig.touchscreenTrackpad) {
             ensureVirtualControllerVisible();
         } else if (virtualController != null) {
@@ -3210,10 +3367,69 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
         virtualController.refreshLayout();
         virtualController.show();
+        bringSideLanternOverlaysToFront();
+    }
+
+    private void bringSideLanternOverlaysToFront() {
         // Keep SideLantern overlays above virtual controller
         if (keyboardShortcutBar != null) keyboardShortcutBar.bringToFront();
         if (settingsButton != null) settingsButton.bringToFront();
-        if (sidebarOverlay != null && sidebarOverlay.isOpen()) sidebarOverlay.bringToFront();
+        if (sidebarOverlay != null) sidebarOverlay.bringToFront();
+    }
+
+    private float getOscDeadzonePaddingPx() {
+        return SideLanternTheme.dp(this, 16);
+    }
+
+    private boolean isEventPointInOscZone(View view, MotionEvent event, int pointerIndex) {
+        if (virtualController == null || !virtualController.isActiveAndVisible()) {
+            return false;
+        }
+        float x = event.getX(pointerIndex);
+        float y = event.getY(pointerIndex);
+        if (view != null && rootOverlayContainer != null && view != rootOverlayContainer) {
+            x += view.getX();
+            y += view.getY();
+        }
+        return virtualController.isPointInControlOrDeadzone(x, y, getOscDeadzonePaddingPx());
+    }
+
+    private boolean shouldSuppressPinchZoom() {
+        if (prefConfig.touchscreenTrackpad
+                || (prefConfig.touchMode == PreferenceConfiguration.TOUCH_MODE_NATIVE && !nativeTouchFallbackToAbsolute)) {
+            return true;
+        }
+        boolean oscActiveTouches = virtualController != null
+                && virtualController.isActiveAndVisible()
+                && virtualController.hasActiveTouches();
+        return StreamGestureGuard.shouldSuppressMultiTouchGestures(
+                oscActiveTouches, !swallowedOscPointerIds.isEmpty());
+    }
+
+    private void resetTwoFingerGestureState() {
+        twoFingerGestureActive = false;
+        pinchGestureCommitted = false;
+        twoFingerPanCommitted = false;
+        pinchInitialSpan = 0f;
+    }
+
+    private int countUnswallowedPointers(MotionEvent event) {
+        if (swallowedOscPointerIds.isEmpty()) {
+            return event.getPointerCount();
+        }
+        int count = 0;
+        for (int i = 0; i < event.getPointerCount(); i++) {
+            if (!swallowedOscPointerIds.contains(event.getPointerId(i))) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private void resetLocalGestureState() {
+        swallowedOscPointerIds.clear();
+        resetTwoFingerGestureState();
+        threeFingerDownTime = 0;
     }
 
     private void applyStatisticsOverlay(boolean enabled) {
@@ -3551,6 +3767,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     private void exitStreamSession() {
         cancelAllTouches();
+        resetLocalGestureState();
         releaseLockedModifiers();
         hideSoftKeyboard();
         if (sidebarOverlay != null) {
@@ -3558,6 +3775,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
         displayedFailureDialog = true;
         stopConnection();
+        restoreOrientationForExit();
         finish();
     }
 }

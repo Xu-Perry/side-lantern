@@ -36,6 +36,7 @@ import com.limelight.utils.HelpLauncher;
 import com.limelight.utils.ServerHelper;
 import com.limelight.utils.ShortcutHelper;
 import com.limelight.utils.SpinnerDialog;
+import com.limelight.utils.StreamOrientationHelper;
 import com.limelight.utils.UiHelper;
 
 import android.app.Activity;
@@ -97,6 +98,7 @@ public class AppView extends Activity implements FileTransferManager.Listener {
     private ScrollView scrollView;
     private LinearLayout contentStack;
     private String lastRenderSignature;
+    private int lastRenderedOrientation = Configuration.ORIENTATION_UNDEFINED;
 
     public final static String HIDDEN_APPS_PREF_FILENAME = "HiddenApps";
     public final static String NAME_EXTRA = "Name";
@@ -199,6 +201,8 @@ public class AppView extends Activity implements FileTransferManager.Listener {
         setContentView(scrollView);
         UiHelper.notifyNewRootView(this);
         SideLanternTheme.applySystemBarAppearance(this);
+        lastRenderedOrientation = getResources().getConfiguration().orientation;
+        lastRenderSignature = null;
         renderDetail();
     }
 
@@ -937,11 +941,24 @@ public class AppView extends Activity implements FileTransferManager.Listener {
     @Override
     protected void onResume() {
         super.onResume();
+        if (getRequestedOrientation() != StreamOrientationHelper.exitRestoreOrientation()) {
+            setRequestedOrientation(StreamOrientationHelper.exitRestoreOrientation());
+        }
+        SideLanternTheme.applySystemBarAppearance(this);
         UiHelper.showDecoderCrashDialog(this);
         inForeground = true;
         startComputerUpdates();
-        lastRenderSignature = null;
-        renderDetail();
+        int currentOrientation = getResources().getConfiguration().orientation;
+        if (StreamOrientationHelper.needsOrientationReconcile(currentOrientation, lastRenderedOrientation)) {
+            buildShellView();
+        } else {
+            lastRenderSignature = null;
+            renderDetail();
+        }
+        View decor = getWindow().getDecorView();
+        if (decor != null) {
+            decor.requestApplyInsets();
+        }
     }
 
     @Override

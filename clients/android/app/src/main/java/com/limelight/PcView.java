@@ -42,6 +42,7 @@ import com.limelight.utils.Dialog;
 import com.limelight.utils.HelpLauncher;
 import com.limelight.utils.ServerHelper;
 import com.limelight.utils.ShortcutHelper;
+import com.limelight.utils.StreamOrientationHelper;
 import com.limelight.utils.UiHelper;
 
 import android.app.Activity;
@@ -97,6 +98,7 @@ public class PcView extends Activity {
     private LinearLayout listStack;
     private TextView filterButton;
     private String lastSignature;
+    private int lastRenderedOrientation = Configuration.ORIENTATION_UNDEFINED;
     private final AtomicBoolean tailscaleConnecting = new AtomicBoolean(false);
     private TailscaleState tailscaleState = TailscaleState.stopped();
     private final TailscaleManager.Listener tailscaleListener = state -> {
@@ -182,6 +184,7 @@ public class PcView extends Activity {
         }
 
         PreferenceManager.setDefaultValues(this, R.xml.preferences, false);
+        lastRenderedOrientation = getResources().getConfiguration().orientation;
         lastSignature = null;
         renderDeviceList();
     }
@@ -271,6 +274,9 @@ public class PcView extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (getRequestedOrientation() != StreamOrientationHelper.exitRestoreOrientation()) {
+            setRequestedOrientation(StreamOrientationHelper.exitRestoreOrientation());
+        }
         SideLanternTheme.applySystemBarAppearance(this);
         UiHelper.showDecoderCrashDialog(this);
         inForeground = true;
@@ -293,8 +299,17 @@ public class PcView extends Activity {
             managerBinder.refreshDiscovery();
         }
         if (completeOnCreateCalled) {
-            lastSignature = null;
-            renderDeviceList();
+            int currentOrientation = getResources().getConfiguration().orientation;
+            if (StreamOrientationHelper.needsOrientationReconcile(currentOrientation, lastRenderedOrientation)) {
+                initializeViews();
+            } else {
+                lastSignature = null;
+                renderDeviceList();
+            }
+            View decor = getWindow().getDecorView();
+            if (decor != null) {
+                decor.requestApplyInsets();
+            }
         }
     }
 

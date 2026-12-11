@@ -58,6 +58,8 @@ public class VirtualController {
     private Button buttonConfigure = null;
 
     private List<VirtualControllerElement> elements = new ArrayList<>();
+    private final VirtualControllerTouchTracker touchTracker = new VirtualControllerTouchTracker();
+    private boolean visible = false;
 
     public VirtualController(final ControllerHandler controllerHandler, FrameLayout layout, final Context context) {
         this.controllerHandler = controllerHandler;
@@ -103,6 +105,8 @@ public class VirtualController {
     }
 
     public void hide() {
+        visible = false;
+        resetActiveTouches();
         for (VirtualControllerElement element : elements) {
             element.setVisibility(View.INVISIBLE);
         }
@@ -111,6 +115,7 @@ public class VirtualController {
     }
 
     public void show() {
+        visible = true;
         for (VirtualControllerElement element : elements) {
             element.setVisibility(View.VISIBLE);
         }
@@ -118,13 +123,92 @@ public class VirtualController {
         buttonConfigure.setVisibility(View.VISIBLE);
     }
 
+    public boolean isVisible() {
+        return visible;
+    }
+
+    public boolean isActiveAndVisible() {
+        return visible && currentMode == ControllerMode.Active && !elements.isEmpty();
+    }
+
     public void removeElements() {
+        resetActiveTouches();
         for (VirtualControllerElement element : elements) {
             frame_layout.removeView(element);
         }
         elements.clear();
 
         frame_layout.removeView(buttonConfigure);
+    }
+
+    void onElementPointerDown(VirtualControllerElement element, int pointerId) {
+        touchTracker.onPointerDown(element, pointerId);
+    }
+
+    void onElementPointerUp(VirtualControllerElement element, int pointerId) {
+        touchTracker.onPointerUp(element, pointerId);
+    }
+
+    void onElementTouchEnded(VirtualControllerElement element) {
+        touchTracker.onOwnerTouchEnded(element);
+    }
+
+    public void resetActiveTouches() {
+        touchTracker.reset();
+    }
+
+    public int getActiveTouchCount() {
+        return touchTracker.getActiveTouchCount();
+    }
+
+    public boolean hasActiveTouches() {
+        return touchTracker.hasActiveTouches();
+    }
+
+    public boolean isPointInControlOrDeadzone(float x, float y, float paddingPx) {
+        if (!isActiveAndVisible()) {
+            return false;
+        }
+        List<VirtualControllerZoneHelper.ElementBounds> boundsList = new ArrayList<>(elements.size() + 1);
+        for (VirtualControllerElement element : elements) {
+            if (element == null || element.getVisibility() != View.VISIBLE) {
+                continue;
+            }
+            VirtualControllerZoneHelper.ElementBounds b = extractBounds(element.elementId, element);
+            if (b != null) {
+                boundsList.add(b);
+            }
+        }
+        if (buttonConfigure != null && buttonConfigure.getVisibility() == View.VISIBLE) {
+            VirtualControllerZoneHelper.ElementBounds cfgBounds = extractBounds(0, buttonConfigure);
+            if (cfgBounds != null) {
+                boundsList.add(cfgBounds);
+            }
+        }
+        return VirtualControllerZoneHelper.isPointInControlOrDeadzone(x, y, paddingPx, boundsList);
+    }
+
+    private static VirtualControllerZoneHelper.ElementBounds extractBounds(int elementId, View view) {
+        int width = view.getWidth();
+        int height = view.getHeight();
+        if (width > 0 && height > 0) {
+            float left = view.getX();
+            float top = view.getY();
+            return new VirtualControllerZoneHelper.ElementBounds(
+                    elementId, left, top, left + width, top + height);
+        }
+        if (view.getLayoutParams() instanceof FrameLayout.LayoutParams) {
+            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) view.getLayoutParams();
+            if (lp.width > 0 && lp.height > 0) {
+                return new VirtualControllerZoneHelper.ElementBounds(
+                        elementId,
+                        lp.leftMargin,
+                        lp.topMargin,
+                        lp.leftMargin + lp.width,
+                        lp.topMargin + lp.height);
+            }
+        }
+        return null;
     }
 
     public void setOpacity(int opacity) {
@@ -168,6 +252,12 @@ public class VirtualController {
 
         // Apply user preferences onto the default layout
         VirtualControllerConfigurationLoader.loadFromPreferences(this, context);
+
+        int targetVisibility = visible ? View.VISIBLE : View.INVISIBLE;
+        for (VirtualControllerElement element : elements) {
+            element.setVisibility(targetVisibility);
+        }
+        buttonConfigure.setVisibility(targetVisibility);
     }
 
     public ControllerMode getControllerMode() {
