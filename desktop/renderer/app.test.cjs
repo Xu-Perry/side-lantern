@@ -39,6 +39,7 @@ function mount(initialState, approvePairing, setPreferences, applicationBridge, 
     customHeight: element('client-resolution-height'),
     fps: element('client-fps'),
     bitrateMbps: element('client-bitrate'),
+    remoteBitrateMbps: element('client-remote-bitrate'),
     codec: element('client-codec'),
     hdr: element('client-hdr'),
     displayMode: element('client-display-mode'),
@@ -68,6 +69,7 @@ function mount(initialState, approvePairing, setPreferences, applicationBridge, 
   const logSourceButtons = logSourceKeys.map((logSource) => ({ ...createElement(), dataset: { logSource } }));
   const goButtons = ['host', 'devices'].map((go) => ({ ...createElement(), dataset: { go } }));
   const staticLabel = { ...createElement(), dataset: { i18n: 'appSettings' } };
+  const tipBadge = { ...createElement(), dataset: { i18nTip: 'clientRemoteBitrateTip' } };
   const source = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
   const document = {
     documentElement: createElement(),
@@ -82,6 +84,7 @@ function mount(initialState, approvePairing, setPreferences, applicationBridge, 
       if (selector === '[data-log-source]') return logSourceButtons;
       if (selector === '[data-go]') return goButtons;
       if (selector === '[data-i18n]') return [staticLabel];
+      if (selector === '[data-i18n-tip]') return [tipBadge];
       return [];
     }
   };
@@ -107,6 +110,7 @@ function mount(initialState, approvePairing, setPreferences, applicationBridge, 
     logSourceButtons,
     goButtons,
     staticLabel,
+    tipBadge,
     publish: (state) => update(state)
   };
 }
@@ -267,7 +271,7 @@ test('an open pairing dialog translates on a locale push without changing the de
 
 test('every translatable HTML key resolves in supported locales', () => {
   const { translate } = require('./i18n.js');
-  for (const [, key] of markup.matchAll(/data-i18n(?:-(?:label|placeholder))?="([^"]+)"/g)) {
+  for (const [, key] of markup.matchAll(/data-i18n(?:-(?:label|placeholder|tip))?="([^"]+)"/g)) {
     assert.notEqual(translate('en', key), key, `Missing en translation for ${key}`);
     assert.notEqual(translate('zh-CN', key), key, `Missing zh-CN translation for ${key}`);
   }
@@ -855,4 +859,51 @@ test('in-app diagnostic log viewer loads, filters by source, copies, exports, an
   await nextTurn();
   assert.match(renderer.element('logs-output').textContent, /暂无日志/);
   assert.equal(renderer.element('logs-copy').disabled, true);
+});
+
+test('client settings supports separate LAN and remote Tailscale bitrates and hydrates tooltips', async () => {
+  const saved = [];
+  const state = getState({
+    preferences: { language: 'zh-CN' },
+    clientSettings: {
+      resolution: '3840x2160',
+      fps: 60,
+      bitrateKbps: 100000,
+      remoteBitrateKbps: 35000,
+      codec: 'auto',
+      hdr: true,
+      displayMode: 'primary',
+      captureSystemKeys: false,
+      showStatsOverlay: true,
+      mouseMode: 'absolute',
+      windowMode: 'windowed',
+      hostAudio: false
+    }
+  });
+  const renderer = mount(state, undefined, undefined, {
+    setClientStreamSettings: async (patch) => {
+      saved.push(patch);
+      state.clientSettings = { ...state.clientSettings, ...patch };
+      return state;
+    }
+  });
+  await nextTurn();
+
+  assert.equal(renderer.element('client-bitrate').value, '100');
+  assert.equal(renderer.element('client-remote-bitrate').value, '35');
+  assert.match(renderer.tipBadge.attributes.get('data-tooltip'), /Tailscale/);
+  assert.match(renderer.tipBadge.attributes.get('aria-label'), /Tailscale/);
+
+  // Update remote bitrate and verify separate persistence
+  renderer.element('client-remote-bitrate').value = '30';
+  await renderer.element('client-settings-form').handlers.get('change')({
+    target: renderer.element('client-remote-bitrate')
+  });
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0].bitrateKbps, 100000);
+  assert.equal(saved[0].remoteBitrateKbps, 30000);
+
+  // Switch locale to English and confirm tooltip updates
+  renderer.publish(getState({ ...state, preferences: { language: 'en' } }));
+  assert.match(renderer.tipBadge.attributes.get('data-tooltip'), /broadband upload/);
 });

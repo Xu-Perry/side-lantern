@@ -375,7 +375,7 @@
           <form id="client-settings-form">
             <div class="card settings-card">
               <div class="setting-row setting-row-resolution">
-                <div><label for="client-resolution" data-i18n="clientResolution">分辨率</label><p data-i18n="clientResolutionHelp">请求远端输出的串流分辨率，受远端显示器和编码能力限制。</p></div>
+                <div><div class="setting-title"><label for="client-resolution" data-i18n="clientResolution">分辨率</label><span class="info-tip tip-bottom" tabindex="0" role="note" data-i18n-tip="clientResolutionTip">?</span></div><p data-i18n="clientResolutionHelp">请求远端输出的串流分辨率，受远端显示器和编码能力限制。</p></div>
                 <div class="resolution-controls">
                   <select id="client-resolution" name="resolution">
                     <option value="1280x720">1280 × 720</option>
@@ -400,7 +400,7 @@
                 </div>
               </div>
               <div class="setting-row">
-                <div><label for="client-fps" data-i18n="clientFps">帧率</label><p data-i18n="clientFpsHelp">更高的帧率需要更稳定的网络连接。</p></div>
+                <div><div class="setting-title"><label for="client-fps" data-i18n="clientFps">帧率</label><span class="info-tip tip-bottom" tabindex="0" role="note" data-i18n-tip="clientFpsTip">?</span></div><p data-i18n="clientFpsHelp">更高的帧率需要更稳定的网络连接。</p></div>
                 <select id="client-fps" name="fps">
                   <option value="30">30 FPS</option>
                   <option value="60" selected>60 FPS</option>
@@ -408,11 +408,15 @@
                 </select>
               </div>
               <div class="setting-row">
-                <div><label for="client-bitrate" data-i18n="clientBitrate">目标码率</label><p data-i18n="clientBitrateHelp">向远端主机请求的视频码率（2–150 Mbps）。</p></div>
+                <div><div class="setting-title"><label for="client-bitrate" data-i18n="clientBitrate">局域网码率</label><span class="info-tip" tabindex="0" role="note" data-i18n-tip="clientBitrateTip">?</span></div><p data-i18n="clientBitrateHelp">局域网（LAN）直连时请求的视频码率（2–150 Mbps）。</p></div>
                 <div class="unit-control"><input id="client-bitrate" type="number" name="bitrateMbps" min="2" max="150" step="1" value="20" required><span>Mbps</span></div>
               </div>
               <div class="setting-row">
-                <div><label for="client-codec" data-i18n="clientCodec">解码格式</label><p data-i18n="clientCodecHelp">自动模式会优先选择双方均支持的硬件编解码格式。</p></div>
+                <div><div class="setting-title"><label for="client-remote-bitrate" data-i18n="clientRemoteBitrate">远程（Tailscale）码率</label><span class="info-tip" tabindex="0" role="note" data-i18n-tip="clientRemoteBitrateTip">?</span></div><p data-i18n="clientRemoteBitrateHelp">通过 Tailscale 跨公网连接时自动生效的视频码率（2–150 Mbps）。</p></div>
+                <div class="unit-control"><input id="client-remote-bitrate" type="number" name="remoteBitrateMbps" min="2" max="150" step="1" value="30" required><span>Mbps</span></div>
+              </div>
+              <div class="setting-row">
+                <div><div class="setting-title"><label for="client-codec" data-i18n="clientCodec">解码格式</label><span class="info-tip" tabindex="0" role="note" data-i18n-tip="clientCodecTip">?</span></div><p data-i18n="clientCodecHelp">自动模式会优先选择双方均支持的硬件编解码格式。</p></div>
                 <select id="client-codec" name="codec">
                   <option value="auto" data-i18n="clientCodecAuto">自动</option>
                   <option value="h264">H.264</option>
@@ -421,11 +425,11 @@
                 </select>
               </div>
               <div class="setting-row">
-                <div><label for="client-hdr" data-i18n="clientHdr">启用 HDR (HDR10)</label><p data-i18n="clientHdrHelp">请求 10-bit HDR10 串流。需要远端主机与本机显示器支持 HDR，并使用 HEVC 或 AV1（或自动）解码格式。</p></div>
+                <div><div class="setting-title"><label for="client-hdr" data-i18n="clientHdr">启用 HDR (HDR10)</label><span class="info-tip" tabindex="0" role="note" data-i18n-tip="clientHdrTip">?</span></div><p data-i18n="clientHdrHelp">请求 10-bit HDR10 串流。需要远端主机与本机显示器支持 HDR，并使用 HEVC 或 AV1（或自动）解码格式。</p></div>
                 <label class="switch-label"><input type="checkbox" id="client-hdr" name="hdr"><span data-i18n="enabled">启用</span></label>
               </div>
               <div class="setting-row">
-                <div><label for="client-display-mode" data-i18n="clientDisplayMode">默认显示模式</label><p data-i18n="clientDisplayModeHelp">连接 SideLantern 主机时默认请求的屏幕模式。</p></div>
+                <div><div class="setting-title"><label for="client-display-mode" data-i18n="clientDisplayMode">默认显示模式</label><span class="info-tip" tabindex="0" role="note" data-i18n-tip="clientDisplayModeTip">?</span></div><p data-i18n="clientDisplayModeHelp">连接 SideLantern 主机时默认请求的屏幕模式。</p></div>
                 <select id="client-display-mode" name="displayMode">
                   <option value="primary" data-i18n="displayModePrimary">主显示器</option>
                   <option value="secondary" data-i18n="displayModeSecondary">扩展副屏（物理）</option>
@@ -433,29 +437,29 @@
                 </select>
               </div>
               <div class="setting-row">
-                <div><label for="client-capture-keys" data-i18n="clientCaptureKeys">捕获系统快捷键</label><p data-i18n="clientCaptureKeysHelp">让串流窗口将可捕获的系统快捷键发送给远端电脑。</p></div>
+                <div><div class="setting-title"><label for="client-capture-keys" data-i18n="clientCaptureKeys">捕获系统快捷键</label><span class="info-tip" tabindex="0" role="note" data-i18n-tip="clientCaptureKeysTip">?</span></div><p data-i18n="clientCaptureKeysHelp">让串流窗口将可捕获的系统快捷键发送给远端电脑。</p></div>
                 <label class="switch-label"><input type="checkbox" id="client-capture-keys" name="captureSystemKeys"><span data-i18n="enabled">启用</span></label>
               </div>
               <div class="setting-row">
-                <div><label for="client-mouse-mode" data-i18n="clientMouseMode">鼠标模式</label><p data-i18n="clientMouseModeHelp">相对模式适合游戏与全屏操作，绝对模式贴合桌面指针。</p></div>
+                <div><div class="setting-title"><label for="client-mouse-mode" data-i18n="clientMouseMode">鼠标模式</label><span class="info-tip" tabindex="0" role="note" data-i18n-tip="clientMouseModeTip">?</span></div><p data-i18n="clientMouseModeHelp">相对模式适合游戏与全屏操作，绝对模式贴合桌面指针。</p></div>
                 <select id="client-mouse-mode" name="mouseMode">
                   <option value="relative" data-i18n="mouseModeRelative">相对模式</option>
                   <option value="absolute" data-i18n="mouseModeAbsolute">绝对模式</option>
                 </select>
               </div>
               <div class="setting-row">
-                <div><label for="client-window-mode" data-i18n="clientWindowMode">窗口模式</label><p data-i18n="clientWindowModeHelp">选择原生串流窗口的默认显示方式。</p></div>
+                <div><div class="setting-title"><label for="client-window-mode" data-i18n="clientWindowMode">窗口模式</label><span class="info-tip" tabindex="0" role="note" data-i18n-tip="clientWindowModeTip">?</span></div><p data-i18n="clientWindowModeHelp">选择原生串流窗口的默认显示方式。</p></div>
                 <select id="client-window-mode" name="windowMode">
                   <option value="windowed" data-i18n="windowModeWindowed">窗口化</option>
                   <option value="fullscreen" data-i18n="windowModeFullscreen">全屏</option>
                 </select>
               </div>
               <div class="setting-row">
-                <div><label for="client-host-audio" data-i18n="clientHostAudio">在远端主机同时播放声音</label><p data-i18n="clientHostAudioHelp">串流时仍在远端电脑本机保留声音输出。</p></div>
+                <div><div class="setting-title"><label for="client-host-audio" data-i18n="clientHostAudio">在远端主机同时播放声音</label><span class="info-tip" tabindex="0" role="note" data-i18n-tip="clientHostAudioTip">?</span></div><p data-i18n="clientHostAudioHelp">串流时仍在远端电脑本机保留声音输出。</p></div>
                 <label class="switch-label"><input type="checkbox" id="client-host-audio" name="hostAudio"><span data-i18n="enabled">启用</span></label>
               </div>
               <div class="setting-row">
-                <div><label for="client-stats-overlay" data-i18n="clientStatsOverlay">性能浮层</label><p data-i18n="clientStatsOverlayHelp">在串流画面左上角显示分辨率、帧率、解码器、码率与延迟（串流中也可按 Ctrl+Alt+Shift+S 开关）。</p></div>
+                <div><div class="setting-title"><label for="client-stats-overlay" data-i18n="clientStatsOverlay">性能浮层</label><span class="info-tip" tabindex="0" role="note" data-i18n-tip="clientStatsOverlayTip">?</span></div><p data-i18n="clientStatsOverlayHelp">在串流画面左上角显示分辨率、帧率、解码器、码率与延迟（串流中也可按 Ctrl+Alt+Shift+S 开关）。</p></div>
                 <label class="switch-label"><input type="checkbox" id="client-stats-overlay" name="showStatsOverlay"><span data-i18n="enabled">启用</span></label>
               </div>
             </div>

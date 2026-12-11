@@ -8,7 +8,8 @@ const {
   DEFAULT_STREAM_SETTINGS,
   PRESET_RESOLUTIONS,
   parseAndValidateResolution,
-  parseResolution
+  parseResolution,
+  resolveStreamBitrateKbps
 } = require('../lib/client-store.cjs');
 
 test('fresh install defaults allowRemoteControl to false and persists stream settings & hosts', async (t) => {
@@ -27,7 +28,8 @@ test('fresh install defaults allowRemoteControl to false and persists stream set
   await store.updateStreamSettings({
     resolution: '3840x2160',
     fps: 120,
-    bitrateKbps: 50000,
+    bitrateKbps: 100000,
+    remoteBitrateKbps: 35000,
     codec: 'hevc',
     hdr: true,
     displayMode: 'extend',
@@ -60,6 +62,11 @@ test('fresh install defaults allowRemoteControl to false and persists stream set
   assert.equal(state.recentHostId, host.id);
   assert.equal(state.streamSettings.resolution, '3840x2160');
   assert.equal(state.streamSettings.fps, 120);
+  assert.equal(state.streamSettings.bitrateKbps, 100000);
+  assert.equal(state.streamSettings.remoteBitrateKbps, 35000);
+  assert.equal(resolveStreamBitrateKbps(state.streamSettings, 'lan'), 100000);
+  assert.equal(resolveStreamBitrateKbps(state.streamSettings, 'manual'), 100000);
+  assert.equal(resolveStreamBitrateKbps(state.streamSettings, 'tailscale'), 35000);
   assert.equal(state.streamSettings.hdr, true);
   assert.equal(state.streamSettings.captureSystemKeys, true);
   assert.equal(state.hosts.length, 1);

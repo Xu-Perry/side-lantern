@@ -20,7 +20,7 @@ const { windowsBackupStorage } = require('./lib/windows-backup-storage.cjs');
 const { languageFromWindows, validatePreferences } = require('./lib/preferences.cjs');
 const { openPermissionSettings } = require('./lib/mac-permission-settings.cjs');
 const { loadOrCreateClientIdentity } = require('./lib/client-identity.cjs');
-const { createClientStore, parseResolution } = require('./lib/client-store.cjs');
+const { createClientStore, parseResolution, resolveStreamBitrateKbps } = require('./lib/client-store.cjs');
 const { createLanDiscovery } = require('./lib/lan-discovery.cjs');
 const { createPlayerController } = require('./lib/player-controller.cjs');
 const { createDiagnosticsLog } = require('./lib/diagnostics-log.cjs');
@@ -775,11 +775,16 @@ function registerIpc() {
       const identity = await ensureClientIdentity();
       const clientSettings = clientStore.getState().streamSettings;
       const {width, height} = parseResolution(clientSettings.resolution);
-      logDesktop(
-        `starting remote stream host=${device.name} (${device.address}:${device.port}) route=${device.route} ` +
-        `${width}x${height}@${clientSettings.fps}fps bitrate=${clientSettings.bitrateKbps}kbps codec=${clientSettings.codec} hdr=${Boolean(clientSettings.hdr)}`
-      );
       const endpoint = await resolveEndpointForDevice(device);
+      const effectiveBitrateKbps = resolveStreamBitrateKbps(
+        clientSettings,
+        endpoint.isTailscale ? 'tailscale' : device.route
+      );
+      logDesktop(
+        `starting remote stream host=${device.name} (${device.address}:${device.port}) route=${endpoint.isTailscale ? 'tailscale' : device.route} ` +
+        `${width}x${height}@${clientSettings.fps}fps bitrate=${effectiveBitrateKbps}kbps (${endpoint.isTailscale ? 'remote' : 'lan'}) ` +
+        `codec=${clientSettings.codec} hdr=${Boolean(clientSettings.hdr)}`
+      );
 
       try {
         const serverInfo = await gamestream.fetchServerInfo(endpoint, identity, {timeoutMs: 6000});
@@ -805,7 +810,7 @@ function registerIpc() {
           width,
           height,
           fps: clientSettings.fps,
-          bitrateKbps: clientSettings.bitrateKbps,
+          bitrateKbps: effectiveBitrateKbps,
           hostAudio: clientSettings.hostAudio,
           hdr: clientSettings.hdr,
           displayMode,
@@ -858,7 +863,7 @@ function registerIpc() {
           width,
           height,
           fps: clientSettings.fps,
-          bitrateKbps: clientSettings.bitrateKbps,
+          bitrateKbps: effectiveBitrateKbps,
           codec: clientSettings.codec,
           hdr: clientSettings.hdr,
           riKeyHex: session.riKeyHex,

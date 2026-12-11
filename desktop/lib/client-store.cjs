@@ -26,6 +26,7 @@ const DEFAULT_STREAM_SETTINGS = Object.freeze({
   resolution: '2560x1440',
   fps: 60,
   bitrateKbps: 20000,
+  remoteBitrateKbps: 30000,
   codec: 'auto',
   hdr: false,
   displayMode: 'primary',
@@ -78,7 +79,11 @@ function validateStreamSettings(input, base = DEFAULT_STREAM_SETTINGS) {
   }
   const bitrateKbps = Math.round(Number(merged.bitrateKbps));
   if (!Number.isFinite(bitrateKbps) || bitrateKbps < 2000 || bitrateKbps > 150000) {
-    throw new Error(`码率必须在 2000–150000 Kbps 之间：${merged.bitrateKbps}`);
+    throw new Error(`局域网码率必须在 2000–150000 Kbps 之间：${merged.bitrateKbps}`);
+  }
+  const remoteBitrateKbps = Math.round(Number(merged.remoteBitrateKbps));
+  if (!Number.isFinite(remoteBitrateKbps) || remoteBitrateKbps < 2000 || remoteBitrateKbps > 150000) {
+    throw new Error(`远程码率必须在 2000–150000 Kbps 之间：${merged.remoteBitrateKbps}`);
   }
   if (!VALID_CODECS.includes(merged.codec)) {
     throw new Error(`无效的解码器偏好：${merged.codec}`);
@@ -96,6 +101,7 @@ function validateStreamSettings(input, base = DEFAULT_STREAM_SETTINGS) {
     resolution,
     fps,
     bitrateKbps,
+    remoteBitrateKbps,
     codec: merged.codec,
     hdr: Boolean(merged.hdr),
     displayMode: merged.displayMode,
@@ -105,6 +111,18 @@ function validateStreamSettings(input, base = DEFAULT_STREAM_SETTINGS) {
     windowMode: merged.windowMode,
     hostAudio: Boolean(merged.hostAudio)
   };
+}
+
+function resolveStreamBitrateKbps(streamSettings, route) {
+  const settings = streamSettings || DEFAULT_STREAM_SETTINGS;
+  if (route === 'tailscale') {
+    return Number.isFinite(settings.remoteBitrateKbps)
+      ? settings.remoteBitrateKbps
+      : DEFAULT_STREAM_SETTINGS.remoteBitrateKbps;
+  }
+  return Number.isFinite(settings.bitrateKbps)
+    ? settings.bitrateKbps
+    : DEFAULT_STREAM_SETTINGS.bitrateKbps;
 }
 
 function normalizeHostEntry(raw) {
@@ -371,5 +389,6 @@ module.exports = {
   normalizeHostEntry,
   parseAndValidateResolution,
   parseResolution,
+  resolveStreamBitrateKbps,
   validateStreamSettings
 };

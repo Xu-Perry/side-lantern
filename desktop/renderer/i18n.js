@@ -97,31 +97,81 @@
     clientResolutionMatchScreen: ['Match this screen', '填入本机屏幕'],
     clientResolutionOddError: ['Video encoders require even width and height.', '视频编码器要求分辨率的宽和高必须为偶数。'],
     clientResolutionRangeError: ['Resolution must be within 640–7680 × 360–4320.', '分辨率需在 640–7680 × 360–4320 范围内。'],
+    clientResolutionTip: [
+      'Match your local display or preferred aspect ratio. 4K needs roughly 3–4× more bitrate than 1080p; custom width and height must be even numbers.',
+      '建议匹配本机屏幕或常用比例；4K 所需码率约为 1080p 的 3–4 倍，自定义宽高必须为偶数（如 2560×1600）。'
+    ],
     clientFps: ['Frame rate', '帧率'],
     clientFpsHelp: ['Higher frame rates require a more stable network link.', '更高的帧率需要更稳定的网络连接。'],
-    clientBitrate: ['Target bitrate', '目标码率'],
-    clientBitrateHelp: ['Video bitrate requested from the remote host (2–150 Mbps).', '向远端主机请求的视频码率（2–150 Mbps）。'],
+    clientFpsTip: [
+      '60 FPS balances sharpness and smoothness; 120 FPS lowers input latency but doubles encoding and network load. Prefer 60 FPS over remote Tailscale links.',
+      '60 FPS 兼顾画质与流畅度；120 FPS 更跟手但编码与网络压力翻倍，远程 Tailscale 打洞串流推荐优先使用 60 FPS。'
+    ],
+    clientBitrate: ['LAN bitrate', '局域网码率'],
+    clientBitrateHelp: ['Video bitrate requested on direct local network (LAN) connections (2–150 Mbps).', '局域网（LAN）直连时请求的视频码率（2–150 Mbps）。'],
+    clientBitrateTip: [
+      'Used automatically for LAN and manual local hosts. Gigabit Ethernet or Wi-Fi 6 can sustain 50–150 Mbps (80–120 Mbps recommended for 4K HDR).',
+      '同网段局域网（LAN）直连时自动生效。千兆有线或 Wi-Fi 6/7 局域网推荐 50–150 Mbps（4K HDR 建议 80–120 Mbps）。'
+    ],
+    clientRemoteBitrate: ['Remote (Tailscale) bitrate', '远程（Tailscale）码率'],
+    clientRemoteBitrateHelp: ['Video bitrate automatically applied when connecting over Tailscale (2–150 Mbps).', '通过 Tailscale 跨公网连接时自动生效的视频码率（2–150 Mbps）。'],
+    clientRemoteBitrateTip: [
+      'Limited by the remote host’s broadband upload speed. Accounting for ~20% FEC + WireGuard overhead, set this to ~70% of host upload (e.g., 30–35 Mbps for a 50 Mbps upload line).',
+      '通过 Tailscale 跨公网打洞连接时自动切换。受主机家庭宽带上行限制，叠加 ~20% FEC 与 WireGuard 封装开销后，建议设为主机实测上行带宽的 70% 左右（如 50M 上行设 30–35 Mbps）。'
+    ],
     clientCodec: ['Preferred codec', '解码格式'],
     clientCodecHelp: ['Automatic chooses the best hardware-accelerated codec supported by both sides.', '自动模式会优先选择双方均支持的硬件编解码格式。'],
+    clientCodecTip: [
+      'Automatic picks the best mutually supported hardware codec. Compression efficiency: AV1 > HEVC > H.264. Switch to HEVC if an older GPU lacks AV1 hardware decode.',
+      '自动模式会优先选择双方均支持的硬件编解码格式。同等码率下画质：AV1 > HEVC > H.264；若老设备无 AV1 硬解可手动选 HEVC。'
+    ],
     clientCodecAuto: ['Automatic', '自动'],
     clientHdr: ['Enable HDR (HDR10)', '启用 HDR (HDR10)'],
     clientHdrHelp: ['Stream in 10-bit HDR10. Requires HDR support on both the remote host and this display, with Automatic, HEVC, or AV1 codec.', '请求 10-bit HDR10 串流。需要远端主机与本机显示器支持 HDR，并使用 HEVC 或 AV1（或自动）解码格式。'],
+    clientHdrTip: [
+      'Enables 10-bit Rec.2020 PQ output for richer highlights and shadows. Requires Windows/macOS HDR enabled on the host, an HDR/EDR local display, and HEVC or AV1.',
+      '开启 10-bit Rec.2020 PQ 色域输出，暗部与高光层次更丰富。需远端系统开启 HDR、本机屏幕支持 HDR/EDR，且仅 HEVC / AV1 支持。'
+    ],
     clientDisplayMode: ['Default display mode', '默认显示模式'],
     clientDisplayModeHelp: ['Display target requested when connecting to SideLantern hosts.', '连接 SideLantern 主机时默认请求的屏幕模式。'],
+    clientDisplayModeTip: [
+      'Primary mirrors the remote main monitor; Wireless extended display creates a dedicated virtual monitor on the host so this machine works like a second screen.',
+      '主显示器直接镜像远端主屏；无线扩展副屏会在远端主机创建独立虚拟屏，把当前电脑当作第二块扩展显示器使用。'
+    ],
     clientCaptureKeys: ['Capture system shortcuts', '捕获系统快捷键'],
     clientCaptureKeysHelp: ['Forward capturable OS shortcuts (Alt+Tab / Cmd+Tab) to the remote computer.', '让串流窗口将可捕获的系统快捷键发送给远端电脑。'],
+    clientCaptureKeysTip: [
+      'Sends OS shortcuts like Alt+Tab / Win / Cmd to the remote computer when focused. You can always press Ctrl+Alt+Shift+Q to quit or Ctrl+Alt+Shift+Z to release mouse capture.',
+      '开启后会将 Alt+Tab、Win/Cmd 等系统组合键发送到远端电脑。任何时候都可按 Ctrl+Alt+Shift+Q 退出串流，或按 Ctrl+Alt+Shift+Z 释放鼠标。'
+    ],
     clientMouseMode: ['Mouse mode', '鼠标模式'],
     clientMouseModeHelp: ['Relative works best for games; absolute aligns with desktop cursor.', '相对模式适合游戏与全屏操作，绝对模式贴合桌面指针。'],
+    clientMouseModeTip: [
+      'Absolute maps your local cursor 1:1 onto the remote desktop for natural office work; Relative locks the cursor and sends raw deltas for FPS/3D games.',
+      '绝对模式与本机鼠标 1:1 对应，办公与切窗口更自然；相对模式锁定光标并发送原始位移，适合 FPS/3D 游戏。'
+    ],
     mouseModeRelative: ['Relative', '相对模式'],
     mouseModeAbsolute: ['Absolute', '绝对模式'],
     clientWindowMode: ['Window mode', '窗口模式'],
     clientWindowModeHelp: ['Choose whether streams open in a window or fullscreen.', '选择原生串流窗口的默认显示方式。'],
+    clientWindowModeTip: [
+      'Windowed makes switching between local and remote apps easy; Fullscreen gives an unobstructed view. Press Ctrl+Alt+Shift+F anytime during streaming to toggle.',
+      '窗口化方便在本机与远端应用间自由切换；全屏模式视野更沉浸。串流中随时可按 Ctrl+Alt+Shift+F 一键切换。'
+    ],
     windowModeWindowed: ['Windowed', '窗口化'],
     windowModeFullscreen: ['Fullscreen', '全屏'],
     clientHostAudio: ['Play audio on remote host', '在远端主机同时播放声音'],
     clientHostAudioHelp: ['Keep sound playing on the remote computer while streaming.', '串流时仍在远端电脑本机保留声音输出。'],
+    clientHostAudioTip: [
+      'By default the remote host is muted while streaming so audio plays only on this computer. Enable this to output audio on both machines simultaneously.',
+      '默认串流时远端主机自动静音、仅在本机出声；开启后远端主机的扬声器也会同步播放声音。'
+    ],
     clientStatsOverlay: ['Performance overlay', '性能浮层'],
     clientStatsOverlayHelp: ['Show resolution, FPS, decoder, bitrate, and latency on the stream window (also toggleable via Ctrl+Alt+Shift+S).', '在串流画面左上角显示分辨率、帧率、解码器、码率与延迟（串流中也可按 Ctrl+Alt+Shift+S 开关）。'],
+    clientStatsOverlayTip: [
+      'Displays live resolution, FPS, queue depth, codec (HW/SW), bitrate, RTT ± jitter, frame loss %, RTP/FEC packet rates, and Host/Decode/Render latencies. Highlights amber on packet loss or stalls.',
+      '实时展示分辨率、FPS、帧队列、编解码（HW/SW）、实时码率、RTT ± 抖动、丢帧率、RTP/FEC 包速率以及 Host/解码/渲染耗时；丢包或卡顿时自动高亮预警（串流中按 Ctrl+Alt+Shift+S 开关）。'
+    ],
     clientSettingsSaved: ['Client settings saved.', '客户端设置已保存。'],
 
     // Existing host keys (preserved for full compatibility)

@@ -140,6 +140,11 @@ function updateLanguage() {
   for (const item of ui.querySelectorAll('[data-i18n]')) item.textContent = t(item.dataset.i18n);
   for (const item of ui.querySelectorAll('[data-i18n-label]')) item.setAttribute('aria-label', t(item.dataset.i18nLabel));
   for (const item of ui.querySelectorAll('[data-i18n-placeholder]')) item.setAttribute('placeholder', t(item.dataset.i18nPlaceholder));
+  for (const item of ui.querySelectorAll('[data-i18n-tip]')) {
+    const tipText = t(item.dataset.i18nTip);
+    item.setAttribute('data-tooltip', tipText);
+    item.setAttribute('aria-label', tipText);
+  }
 }
 
 function setText(id, text) {
@@ -904,6 +909,7 @@ function renderClientSettings(snapshot) {
 
   if (clientFields.fps) clientFields.fps.value = String(cs.fps);
   if (clientFields.bitrateMbps) clientFields.bitrateMbps.value = String(Math.round((cs.bitrateKbps || 20000) / 1000));
+  if (clientFields.remoteBitrateMbps) clientFields.remoteBitrateMbps.value = String(Math.round((cs.remoteBitrateKbps || 30000) / 1000));
   if (clientFields.codec) clientFields.codec.value = cs.codec;
   if (clientFields.hdr) clientFields.hdr.checked = cs.hdr === true;
   if (clientFields.displayMode) clientFields.displayMode.value = cs.displayMode;
@@ -1388,10 +1394,12 @@ async function saveClientStreamSettings({ resolutionOverride, requireValidCustom
     }
   }
   const bitrateMbps = Number(clientFields.bitrateMbps?.value || 20);
+  const remoteBitrateMbps = Number(clientFields.remoteBitrateMbps?.value || 30);
   const patch = {
     resolution,
     fps: Number(clientFields.fps?.value || 60),
     bitrateKbps: Math.round(bitrateMbps * 1000),
+    remoteBitrateKbps: Math.round(remoteBitrateMbps * 1000),
     codec: clientFields.codec?.value,
     hdr: Boolean(clientFields.hdr?.checked),
     displayMode: clientFields.displayMode?.value,
