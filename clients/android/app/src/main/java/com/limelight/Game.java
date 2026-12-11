@@ -29,12 +29,14 @@ import com.limelight.nvstream.http.ComputerDetails;
 import com.limelight.nvstream.http.ManualVideoSettings;
 import com.limelight.nvstream.http.NvApp;
 import com.limelight.nvstream.http.NvHTTP;
+import com.limelight.nvstream.http.StreamModesResponse;
 import com.limelight.nvstream.input.ControllerPacket;
 import com.limelight.nvstream.input.KeyboardPacket;
 import com.limelight.nvstream.input.MouseButtonPacket;
 import com.limelight.nvstream.jni.MoonBridge;
 import com.limelight.preferences.GlPreferences;
 import com.limelight.preferences.PreferenceConfiguration;
+import com.limelight.tailscale.TailscaleManager;
 import com.limelight.ui.GameGestures;
 import com.limelight.ui.ImeProxyView;
 import com.limelight.ui.KeyboardShortcutBar;
@@ -44,6 +46,7 @@ import com.limelight.ui.StreamSidebarOverlay;
 import com.limelight.ui.StreamView;
 import com.limelight.ui.VirtualControllerEditorOverlay;
 import com.limelight.utils.Dialog;
+import com.limelight.utils.NetHelper;
 import com.limelight.utils.ServerHelper;
 import com.limelight.utils.ShortcutHelper;
 import com.limelight.utils.SpinnerDialog;
@@ -207,12 +210,14 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     public static final String EXTRA_SIDELANTERN_MODE = "SideLanternMode";
     public static final String EXTRA_RESUME_ANY_SESSION = "ResumeAnySession";
     public static final String EXTRA_HOST_PLATFORM = "HostPlatform";
+    public static final String EXTRA_IS_REMOTE_ROUTE = "IsRemoteRoute";
 
     // SideLantern connection metadata & live controls
     private String hostAddress;
     private int hostPort;
     private String hostUniqueId;
     private String hostPlatform;
+    private boolean isRemoteRoute = false;
     private X509Certificate hostServerCert;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private ManualVideoController manualVideoController;
@@ -379,11 +384,22 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         int httpsPort = Game.this.getIntent().getIntExtra(EXTRA_HTTPS_PORT, 0); // 0 is treated as unknown
         int appId = Game.this.getIntent().getIntExtra(EXTRA_APP_ID, StreamConfiguration.INVALID_APP_ID);
         String uniqueId = Game.this.getIntent().getStringExtra(EXTRA_UNIQUEID);
+        String pcUuid = Game.this.getIntent().getStringExtra(EXTRA_PC_UUID);
         boolean appSupportsHdr = Game.this.getIntent().getBooleanExtra(EXTRA_APP_HDR, false);
         byte[] derCertData = Game.this.getIntent().getByteArrayExtra(EXTRA_SERVER_CERT);
         String sideLanternMode = Game.this.getIntent().getStringExtra(EXTRA_SIDELANTERN_MODE);
+        if (sideLanternMode == null || sideLanternMode.isEmpty()) {
+            sideLanternMode = StreamModesResponse.MODE_PRIMARY;
+        }
         boolean resumeAnySession = Game.this.getIntent().getBooleanExtra(EXTRA_RESUME_ANY_SESSION, false);
         hostPlatform = Game.this.getIntent().getStringExtra(EXTRA_HOST_PLATFORM);
+        boolean explicitRemoteRoute = Game.this.getIntent().getBooleanExtra(EXTRA_IS_REMOTE_ROUTE, false);
+        isRemoteRoute = NetHelper.isRemoteRoute(
+                this,
+                host,
+                explicitRemoteRoute,
+                TailscaleManager.isActiveLoopbackTarget(new ComputerDetails.AddressTuple(host, port)),
+                TailscaleManager.isLoopbackTargetForUuid(pcUuid));
 
         hostAddress = host;
         hostPort = port;
@@ -534,16 +550,22 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             }
         }
 
+        int activeBitrateKbps = getActiveBitrateKbps();
+        LimeLog.info("Starting stream route=" + (isRemoteRoute ? "remote" : "lan")
+                + " bitrate=" + activeBitrateKbps + " kbps");
+
         StreamConfiguration config = new StreamConfiguration.Builder()
                 .setResolution(prefConfig.width, prefConfig.height)
                 .setLaunchRefreshRate(prefConfig.fps)
                 .setRefreshRate(chosenFrameRate)
                 .setApp(app)
-                .setBitrate(prefConfig.bitrate)
+                .setBitrate(activeBitrateKbps)
                 .setEnableSops(prefConfig.enableSops)
                 .enableLocalAudioPlayback(prefConfig.playHostAudio)
-                .setMaxPacketSize(1392)
-                .setRemoteConfiguration(StreamConfiguration.STREAM_CFG_AUTO) // NvConnection will perform LAN and VPN detection
+                .setMaxPacketSize(isRemoteRoute ? 1024 : 1392)
+                .setRemoteConfiguration(isRemoteRoute
+                        ? StreamConfiguration.STREAM_CFG_REMOTE
+                        : StreamConfiguration.STREAM_CFG_AUTO)
                 .setSupportedVideoFormats(supportedVideoFormats)
                 .setAttachedGamepadMask(gamepadMask)
                 .setClientRefreshRateX100((int)(displayRefreshRate * 100))
@@ -2671,7 +2693,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 }
 
                 if (connectionStatus == MoonBridge.CONN_STATUS_POOR) {
-                    if (prefConfig.bitrate > 5000) {
+                    if (getActiveBitrateKbps() > 5000) {
                         notificationOverlayView.setText(getResources().getString(R.string.slow_connection_msg));
                     }
                     else {
@@ -3071,6 +3093,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         settingsButton.setOnSettingsClickListener(() -> {
             cancelAllTouches();
             hideSoftKeyboard();
+            if (manualVideoController != null && manualVideoController.canRetryRefresh()) {
+                manualVideoController.refresh();
+            }
             if (sidebarOverlay != null) {
                 sidebarOverlay.updateControlState(
                         prefConfig.touchMode,
@@ -3084,6 +3109,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         // Right-edge sidebar overlay
         sidebarOverlay = new StreamSidebarOverlay(this, shortcutStore);
         sidebarOverlay.setHostPlatform(hostPlatform);
+        sidebarOverlay.setRemoteRoute(isRemoteRoute);
         sidebarOverlay.updateControlState(
                 prefConfig.touchMode,
                 prefConfig.onscreenController,
@@ -3137,8 +3163,13 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
             @Override
             public void onBitrateCommitted(int bitrateBudgetKbps) {
-                prefConfig.bitrate = bitrateBudgetKbps;
-                PreferenceConfiguration.saveLiveVideoSettings(Game.this, null, null, null, bitrateBudgetKbps);
+                if (isRemoteRoute) {
+                    prefConfig.remoteBitrate = bitrateBudgetKbps;
+                } else {
+                    prefConfig.bitrate = bitrateBudgetKbps;
+                }
+                PreferenceConfiguration.saveLiveVideoSettings(
+                        Game.this, null, null, null, bitrateBudgetKbps, isRemoteRoute);
                 if (manualVideoController == null || !manualVideoController.isAvailable()) return;
                 ManualVideoSettings cur = manualVideoController.getResponse().settings;
                 manualVideoController.requestSettings(cur, ManualVideoSettings.FIELD_BITRATE, bitrateBudgetKbps);
@@ -3539,12 +3570,17 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
     }
 
+    private int getActiveBitrateKbps() {
+        return isRemoteRoute ? prefConfig.remoteBitrate : prefConfig.bitrate;
+    }
+
     private void startManualVideoController() {
+        int activeBitrateKbps = getActiveBitrateKbps();
         if (conn == null || !conn.isManualVideoEnabled()) {
             if (sidebarOverlay != null) {
                 sidebarOverlay.updateVideoState(
                         false, prefConfig.width, prefConfig.height, prefConfig.fps,
-                        prefConfig.bitrate, ManualVideoController.State.UNAVAILABLE, null);
+                        activeBitrateKbps, ManualVideoController.State.UNAVAILABLE, null);
             }
             return;
         }
@@ -3568,27 +3604,34 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                     hostUniqueId,
                     hostServerCert,
                     PlatformBinding.getCryptoProvider(this));
+            if (isRemoteRoute) {
+                manualHttp.setUseRemoteTimeouts(true);
+            }
         } catch (java.io.IOException e) {
             LimeLog.warning("Failed to initialize manual-video HTTP client: " + e.getMessage());
             if (sidebarOverlay != null) {
                 sidebarOverlay.updateVideoState(
                         false, prefConfig.width, prefConfig.height, prefConfig.fps,
-                        prefConfig.bitrate, ManualVideoController.State.UNAVAILABLE, null);
+                        activeBitrateKbps, ManualVideoController.State.UNAVAILABLE, null);
             }
             return;
         }
 
+        long manualDeadlineMs = isRemoteRoute
+                ? ManualVideoController.REMOTE_DEADLINE_MS
+                : ManualVideoController.DEFAULT_DEADLINE_MS;
         manualVideoController = new ManualVideoController(
                 (sessionId, settings, callback) -> manualVideoExecutor.execute(() -> {
                     ManualVideoSettings.Response resp = manualHttp.executeManualVideoRequest(sessionId, settings);
                     mainHandler.post(() -> callback.onResponse(resp));
                 }),
                 (delayMs, op) -> mainHandler.postDelayed(op, delayMs),
-                System::currentTimeMillis
+                System::currentTimeMillis,
+                manualDeadlineMs
         );
         manualVideoController.setListener(this::onManualVideoStateChanged);
         manualVideoController.refreshWithBitrateBudget(
-                prefConfig.bitrate, prefConfig.audioConfiguration.channelCount);
+                activeBitrateKbps, prefConfig.audioConfiguration.channelCount);
     }
 
     private void onManualVideoStateChanged(ManualVideoController ctrl) {
@@ -3617,7 +3660,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 Integer saveH = (appliedFields & ManualVideoSettings.FIELD_RESOLUTION) != 0 ? displayHeight : null;
                 Integer saveFps = (appliedFields & ManualVideoSettings.FIELD_FRAMERATE) != 0 ? displayFps : null;
                 // Never overwrite user's configured bitrate budget with the host's encoder bitrate
-                PreferenceConfiguration.saveLiveVideoSettings(this, saveW, saveH, saveFps, null);
+                PreferenceConfiguration.saveLiveVideoSettings(this, saveW, saveH, saveFps, null, isRemoteRoute);
             }
         }
 
@@ -3627,7 +3670,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                     displayWidth,
                     displayHeight,
                     displayFps,
-                    prefConfig.bitrate,
+                    getActiveBitrateKbps(),
                     ctrl.getState(),
                     ctrl.getErrorReason());
         }

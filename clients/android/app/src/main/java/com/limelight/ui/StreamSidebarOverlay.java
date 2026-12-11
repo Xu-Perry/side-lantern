@@ -8,6 +8,7 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.text.InputType;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.EditText;
@@ -118,10 +119,13 @@ public class StreamSidebarOverlay extends FrameLayout {
     private int currentHeight = 1080;
     private int currentFps = 60;
     private int currentBitrateBudgetKbps = 20000;
+    private boolean remoteRoute = false;
     private int touchMode = PreferenceConfiguration.TOUCH_MODE_TRACKPAD;
     private boolean oscEnabled = false;
     private boolean statsEnabled = false;
     private boolean updatingSeekBar = false;
+    private boolean trackingBitrateSeekBar = false;
+    private String lastErrorNoticeKey = null;
     private int navBottomInset = 0;
     private int imeBottomInset = 0;
 
@@ -293,6 +297,19 @@ public class StreamSidebarOverlay extends FrameLayout {
         ColorStateList accentTint = ColorStateList.valueOf(SideLanternTheme.accent(context));
         bitrateSeekBar.setProgressTintList(accentTint);
         bitrateSeekBar.setThumbTintList(accentTint);
+        bitrateSeekBar.setOnTouchListener((v, event) -> {
+            int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                if (v.getParent() != null) {
+                    v.getParent().requestDisallowInterceptTouchEvent(true);
+                }
+            } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                if (v.getParent() != null) {
+                    v.getParent().requestDisallowInterceptTouchEvent(false);
+                }
+            }
+            return false;
+        });
         bitrateSeekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
             public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
@@ -302,10 +319,16 @@ public class StreamSidebarOverlay extends FrameLayout {
             }
 
             @Override
-            public void onStartTrackingTouch(SeekBar seekBar) {}
+            public void onStartTrackingTouch(SeekBar seekBar) {
+                trackingBitrateSeekBar = true;
+            }
 
             @Override
             public void onStopTrackingTouch(SeekBar seekBar) {
+                trackingBitrateSeekBar = false;
+                if (seekBar.getParent() != null) {
+                    seekBar.getParent().requestDisallowInterceptTouchEvent(false);
+                }
                 int idx = Math.max(0, Math.min(seekBar.getProgress(), BITRATE_STEPS.length - 1));
                 int kbps = BITRATE_STEPS[idx];
                 currentBitrateBudgetKbps = kbps;
@@ -440,6 +463,13 @@ public class StreamSidebarOverlay extends FrameLayout {
         shortcutsPanel.setHostPlatform(hostPlatform);
     }
 
+    public void setRemoteRoute(boolean remoteRoute) {
+        this.remoteRoute = remoteRoute;
+        if (!trackingBitrateSeekBar) {
+            bitrateLabel.setText(formatBitrateLabel(currentBitrateBudgetKbps));
+        }
+    }
+
     public boolean isOpen() {
         return getVisibility() == VISIBLE;
     }
@@ -452,6 +482,10 @@ public class StreamSidebarOverlay extends FrameLayout {
     }
 
     public void dismiss() {
+        trackingBitrateSeekBar = false;
+        if (bitrateSeekBar.getParent() != null) {
+            bitrateSeekBar.getParent().requestDisallowInterceptTouchEvent(false);
+        }
         if (getVisibility() != GONE) {
             setVisibility(GONE);
             if (callbacks != null) {
@@ -595,42 +629,60 @@ public class StreamSidebarOverlay extends FrameLayout {
         }
 
         manualVideoGroup.setVisibility(available ? VISIBLE : GONE);
-        if (available) {
+        if (!available) {
+            trackingBitrateSeekBar = false;
+            if (bitrateSeekBar.getParent() != null) {
+                bitrateSeekBar.getParent().requestDisallowInterceptTouchEvent(false);
+            }
+        } else {
             rebuildResolutionGrid();
             rebuildFpsRow();
-            updatingSeekBar = true;
-            bitrateSeekBar.setProgress(findClosestBitrateIndex(currentBitrateBudgetKbps));
-            bitrateLabel.setText(formatBitrateLabel(currentBitrateBudgetKbps));
-            updatingSeekBar = false;
+            if (!trackingBitrateSeekBar) {
+                updatingSeekBar = true;
+                bitrateSeekBar.setProgress(findClosestBitrateIndex(currentBitrateBudgetKbps));
+                bitrateLabel.setText(formatBitrateLabel(currentBitrateBudgetKbps));
+                updatingSeekBar = false;
+            }
         }
 
         int goldColor = SideLanternTheme.accentGold(getContext());
         int dangerColor = SideLanternTheme.dangerRed(getContext());
+        String errorNoticeKey = null;
         if (state == ManualVideoController.State.APPLYING || state == ManualVideoController.State.LOADING) {
-            statusNoticeView.setText(R.string.sl_manual_compact_applying);
+            statusNoticeView.setText(available ? R.string.sl_manual_compact_applying : R.string.sl_manual_loading);
             statusNoticeView.setTextColor(goldColor);
             statusNoticeView.setBackground(SideLanternTheme.roundedRect(
                     SideLanternTheme.withAlpha(goldColor, 0x26), dp(8)));
-            statusNoticeView.setVisibility(available ? VISIBLE : GONE);
+            statusNoticeView.setVisibility(VISIBLE);
         } else if (state == ManualVideoController.State.FAILED) {
             String detail = getContext().getString(ManualVideoSettings.getErrorMessageResId(errorReason));
             String prefix = "unconfirmed".equals(errorReason)
                     ? getContext().getString(R.string.sl_manual_compact_unconfirmed)
                     : getContext().getString(R.string.sl_manual_compact_failed);
-            statusNoticeView.setText(prefix + " — " + detail);
+            String fullMessage = prefix + " — " + detail;
+            statusNoticeView.setText(fullMessage);
             statusNoticeView.setTextColor(dangerColor);
             statusNoticeView.setBackground(SideLanternTheme.roundedRect(
                     SideLanternTheme.withAlpha(dangerColor, 0x26), dp(8)));
             statusNoticeView.setVisibility(VISIBLE);
+            errorNoticeKey = "FAILED:" + (errorReason != null ? errorReason : "");
         } else if ("unconfirmed".equals(errorReason)) {
-            statusNoticeView.setText(R.string.sl_manual_compact_unconfirmed);
+            String detail = getContext().getString(ManualVideoSettings.getErrorMessageResId(errorReason));
+            String prefix = getContext().getString(R.string.sl_manual_compact_unconfirmed);
+            statusNoticeView.setText(prefix + " — " + detail);
             statusNoticeView.setTextColor(goldColor);
             statusNoticeView.setBackground(SideLanternTheme.roundedRect(
                     SideLanternTheme.withAlpha(goldColor, 0x26), dp(8)));
             statusNoticeView.setVisibility(VISIBLE);
+            errorNoticeKey = "UNCONFIRMED";
         } else {
             statusNoticeView.setVisibility(GONE);
         }
+
+        if (errorNoticeKey != null && !errorNoticeKey.equals(lastErrorNoticeKey) && isOpen()) {
+            streamScrollView.smoothScrollTo(0, 0);
+        }
+        lastErrorNoticeKey = errorNoticeKey;
     }
 
     public void updateControlState(int touchMode, boolean osc, boolean stats) {
@@ -908,7 +960,10 @@ public class StreamSidebarOverlay extends FrameLayout {
     }
 
     private String formatBitrateLabel(int kbps) {
-        return getContext().getString(R.string.sl_settings_bitrate_format, kbps / 1000.0f);
+        int formatRes = remoteRoute
+                ? R.string.sl_settings_remote_bitrate_format
+                : R.string.sl_settings_lan_bitrate_format;
+        return getContext().getString(formatRes, kbps / 1000.0f);
     }
 
     private static int findClosestBitrateIndex(int kbps) {

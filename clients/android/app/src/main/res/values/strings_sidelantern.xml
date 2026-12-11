@@ -63,6 +63,12 @@
     <string name="sl_settings_resolution">Resolution</string>
     <string name="sl_settings_framerate">Frame Rate</string>
     <string name="sl_settings_bitrate_format">Bitrate: %1$.1f Mbps</string>
+    <string name="sl_settings_lan_bitrate_title">LAN Bitrate</string>
+    <string name="sl_settings_lan_bitrate_summary">Video bitrate used when streaming over a local network.</string>
+    <string name="sl_settings_remote_bitrate_title">Remote (Tailscale) Bitrate</string>
+    <string name="sl_settings_remote_bitrate_summary">Video bitrate used when streaming over Tailscale, VPN, or remote networks.</string>
+    <string name="sl_settings_lan_bitrate_format">LAN Bitrate: %1$.1f Mbps</string>
+    <string name="sl_settings_remote_bitrate_format">Remote (Tailscale) Bitrate: %1$.1f Mbps</string>
     <string name="sl_settings_touch">Touch Mode</string>
     <string name="sl_settings_controls">On-Screen Controls</string>
     <string name="sl_settings_statistics">Statistics Overlay</string>
