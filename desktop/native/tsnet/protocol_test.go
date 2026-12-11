@@ -116,3 +116,30 @@ func TestPickListenPortRangeAndFallback(t *testing.T) {
 		}
 	}
 }
+
+func TestDirectAddrIPFamily(t *testing.T) {
+	cases := []struct {
+		name    string
+		curAddr string
+		want    string
+	}{
+		{name: "public IPv4", curAddr: "203.0.113.42:41642", want: "ipv4"},
+		{name: "private IPv4 with whitespace", curAddr: "  192.168.1.28:41641  ", want: "ipv4"},
+		{name: "public IPv6", curAddr: "[240e:3b4:1234:5678::1]:41642", want: "ipv6"},
+		{name: "IPv6 with zone", curAddr: "[fe80::1%en0]:41642", want: "ipv6"},
+		{name: "IPv4-mapped IPv6 unmaps to ipv4", curAddr: "[::ffff:203.0.113.1]:41642", want: "ipv4"},
+		{name: "IPv4-mapped IPv6 hex form unmaps to ipv4", curAddr: "[::ffff:cb00:7101]:41642", want: "ipv4"},
+		{name: "empty", curAddr: "", want: ""},
+		{name: "whitespace only", curAddr: "   ", want: ""},
+		{name: "missing port", curAddr: "203.0.113.1", want: ""},
+		{name: "hostname", curAddr: "example.com:41642", want: ""},
+		{name: "malformed", curAddr: "[240e::1:41642", want: ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := DirectAddrIPFamily(tc.curAddr); got != tc.want {
+				t.Errorf("DirectAddrIPFamily(%q) = %q, want %q", tc.curAddr, got, tc.want)
+			}
+		})
+	}
+}

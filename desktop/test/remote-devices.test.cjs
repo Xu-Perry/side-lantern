@@ -40,3 +40,50 @@ test('mergeRemoteDevices merges saved, LAN, and Tailscale hosts while skipping s
   assert.equal(custom.port, 48989);
   assert.equal(custom.manual, true);
 });
+
+test('mergeRemoteDevices propagates directIpFamily for Tailscale peers including merged saved hosts', () => {
+  const devices = mergeRemoteDevices({
+    localAddresses: ['100.64.0.10'],
+    localPort: 47989,
+    tailscaleEnabled: true,
+    savedHosts: [
+      { id: 'host:v6', name: 'Home PC', address: '100.64.0.21', port: 47989, route: 'tailscale', paired: true, platform: 'windows' }
+    ],
+    tailscalePeers: [
+      { id: 'p1', hostname: 'home-pc-sl-server', ip: '100.64.0.21', os: 'windows', online: true, sideLanternHost: true, connectionMode: 'direct', directIpFamily: 'ipv6' },
+      { id: 'p2', hostname: 'studio-v4-sl-server', ip: '100.64.0.22', os: 'macOS', online: true, sideLanternHost: true, connectionMode: 'direct', directIpFamily: 'ipv4' },
+      { id: 'p3', hostname: 'legacy-sl-server', ip: '100.64.0.23', os: 'windows', online: true, sideLanternHost: true, connectionMode: 'direct' },
+      { id: 'p4', hostname: 'relay-sl-server', ip: '100.64.0.24', os: 'windows', online: true, sideLanternHost: true, connectionMode: 'relay', directIpFamily: 'ipv6' }
+    ]
+  });
+
+  const byAddr = Object.fromEntries(devices.map((d) => [d.address, d]));
+  assert.equal(byAddr['100.64.0.21'].id, 'host:v6');
+  assert.equal(byAddr['100.64.0.21'].connectionMode, 'direct');
+  assert.equal(byAddr['100.64.0.21'].directIpFamily, 'ipv6');
+
+  assert.equal(byAddr['100.64.0.22'].connectionMode, 'direct');
+  assert.equal(byAddr['100.64.0.22'].directIpFamily, 'ipv4');
+
+  assert.equal(byAddr['100.64.0.23'].connectionMode, 'direct');
+  assert.equal(byAddr['100.64.0.23'].directIpFamily, '');
+
+  assert.equal(byAddr['100.64.0.24'].connectionMode, 'relay');
+  assert.equal(byAddr['100.64.0.24'].directIpFamily, '');
+
+  // LAN host must never inherit Tailscale connectionMode/directIpFamily
+  const lanMerged = mergeRemoteDevices({
+    localAddresses: ['192.168.1.36'],
+    localPort: 47989,
+    tailscaleEnabled: true,
+    savedHosts: [
+      { id: 'host:lan', name: 'LAN Box', address: '192.168.1.50', port: 47989, route: 'lan', paired: true }
+    ],
+    tailscalePeers: [
+      { id: 'p-lan', hostname: 'lan-box-sl-server', ip: '192.168.1.50', os: 'windows', online: true, sideLanternHost: true, connectionMode: 'direct', directIpFamily: 'ipv6' }
+    ]
+  });
+  assert.equal(lanMerged[0].route, 'lan');
+  assert.equal(lanMerged[0].connectionMode, '');
+  assert.equal(lanMerged[0].directIpFamily, '');
+});

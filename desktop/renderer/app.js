@@ -252,10 +252,27 @@ function platformLabel(platform) {
   return 'Desktop';
 }
 
+function directFamilyKey(family, baseKey) {
+  const normalized = typeof family === 'string' ? family.trim().toLowerCase() : '';
+  if (normalized === 'ipv6') return `${baseKey}Ipv6`;
+  if (normalized === 'ipv4') return `${baseKey}Ipv4`;
+  return baseKey;
+}
+
+function formatRemoteAccessDetail(ts) {
+  const target = ts.dnsName ? `${ts.displayAddress || ts.ip} (${ts.dnsName})` : (ts.displayAddress || ts.ip);
+  const modeKey = ts.connectionMode === 'direct'
+    ? directFamilyKey(ts.directIpFamily, 'remoteAccessModeDirect')
+    : ts.connectionMode === 'relay' ? 'remoteAccessModeRelay' : 'remoteAccessModeIdle';
+  return t(modeKey, { target });
+}
+
 function routeLabel(device) {
   if (device.route === 'tailscale') {
-    if (device.connectionMode === 'direct') return { text: t('routeDirect'), style: ' direct' };
-    if (device.connectionMode === 'relay') return { text: t('routeRelay'), style: ' relay' };
+    if (device.online !== false && device.connectionMode === 'direct') {
+      return { text: t(directFamilyKey(device.directIpFamily, 'routeDirect')), style: ' direct' };
+    }
+    if (device.online !== false && device.connectionMode === 'relay') return { text: t('routeRelay'), style: ' relay' };
     return { text: t('routeTailscale'), style: '' };
   }
   if (device.route === 'lan') return { text: t('routeLan'), style: '' };
@@ -465,11 +482,7 @@ function renderTailscaleSummaryCard(snapshot) {
     if (phase === 'needs_login') detail = t('remoteAccessNeedsLoginHelp');
     else if (phase === 'needs_machine_auth') detail = t('remoteAccessNeedsApprovalHelp');
     else if (phase === 'running' && (ts.displayAddress || ts.ip)) {
-      const target = ts.dnsName ? `${ts.displayAddress || ts.ip} (${ts.dnsName})` : (ts.displayAddress || ts.ip);
-      const modeKey = ts.connectionMode === 'direct'
-        ? 'remoteAccessModeDirect'
-        : ts.connectionMode === 'relay' ? 'remoteAccessModeRelay' : 'remoteAccessModeIdle';
-      detail = t(modeKey, { target });
+      detail = formatRemoteAccessDetail(ts);
     }
   }
   setText('tailscale-summary-detail', detail);
@@ -599,11 +612,7 @@ function renderRemoteAccess(snapshot) {
   } else if (phase === 'needs_machine_auth') {
     detailText = t('remoteAccessNeedsApprovalHelp');
   } else if (phase === 'running' && (ts.displayAddress || ts.ip)) {
-    const target = ts.dnsName ? `${ts.displayAddress || ts.ip} (${ts.dnsName})` : (ts.displayAddress || ts.ip);
-    const modeKey = ts.connectionMode === 'direct'
-      ? 'remoteAccessModeDirect'
-      : ts.connectionMode === 'relay' ? 'remoteAccessModeRelay' : 'remoteAccessModeIdle';
-    detailText = t(modeKey, { target });
+    detailText = formatRemoteAccessDetail(ts);
   }
   setText('remote-access-detail', detailText);
   setStatusMessage('remote-access-error', ts.error || '');

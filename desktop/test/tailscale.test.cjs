@@ -319,3 +319,121 @@ test('createTailscaleController forwards stderr chunks and lifecycle/target even
   assert.match(combined, /exit code=0/);
   assert.equal(combined.includes(secretKey), false);
 });
+
+test('createTailscaleController propagates directIpFamily on state and peers and logs family on direct status', async (t) => {
+  const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'sl-tsnet-fam-')));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+
+  let proc;
+  const logged = [];
+  const controller = createTailscaleController({
+    binaryPath: '/usr/local/bin/side-lantern-tsnet',
+    stateDirectory: dir,
+    port: 47989,
+    hostname: 'macbook-sl-server',
+    spawn() {
+      proc = new FakeHelperProcess();
+      return proc;
+    },
+    onLog(data) {
+      logged.push(Buffer.isBuffer(data) ? data.toString('utf8') : String(data));
+    }
+  });
+
+  await controller.setEnabled(true);
+  await new Promise((r) => setImmediate(r));
+
+  // Direct IPv4 status
+  proc.emitEvent({
+    type: 'status',
+    phase: 'running',
+    ip: '100.64.0.10',
+    connectionMode: 'direct',
+    directIpFamily: 'ipv4',
+    hostingEnabled: true
+  });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(controller.getState().connectionMode, 'direct');
+  assert.equal(controller.getState().directIpFamily, 'ipv4');
+
+  // Direct IPv6 transition logs family=ipv6
+  proc.emitEvent({
+    type: 'status',
+    phase: 'running',
+    ip: '100.64.0.10',
+    connectionMode: 'direct',
+    directIpFamily: 'ipv6',
+    hostingEnabled: true
+  });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(controller.getState().directIpFamily, 'ipv6');
+
+  // Legacy/absent directIpFamily falls back cleanly to ''
+  proc.emitEvent({
+    type: 'status',
+    phase: 'running',
+    ip: '100.64.0.10',
+    connectionMode: 'direct',
+    hostingEnabled: true
+  });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(controller.getState().connectionMode, 'direct');
+  assert.equal(controller.getState().directIpFamily, '');
+
+  // Relay clears directIpFamily even if stale/spurious field is present
+  proc.emitEvent({
+    type: 'status',
+    phase: 'running',
+    ip: '100.64.0.10',
+    connectionMode: 'relay',
+    directIpFamily: 'ipv6',
+    hostingEnabled: true
+  });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(controller.getState().connectionMode, 'relay');
+  assert.equal(controller.getState().directIpFamily, '');
+
+  // Non-running phase clears connectionMode and directIpFamily even if present on the event
+  proc.emitEvent({
+    type: 'status',
+    phase: 'error',
+    ip: '100.64.0.10',
+    connectionMode: 'direct',
+    directIpFamily: 'ipv6',
+    hostingEnabled: true,
+    message: 'bind failed'
+  });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(controller.getState().phase, 'error');
+  assert.equal(controller.getState().connectionMode, '');
+  assert.equal(controller.getState().directIpFamily, '');
+
+  // Peers preserve directIpFamily only for direct peers and ignore invalid values
+  proc.emitEvent({
+    type: 'peers',
+    peers: [
+      { id: 'p-v6', hostname: 'studio-v6-sl-server', ip: '100.64.0.21', os: 'windows', online: true, sideLanternHost: true, connectionMode: 'direct', directIpFamily: 'ipv6' },
+      { id: 'p-v4', hostname: 'studio-v4-sl-server', ip: '100.64.0.22', os: 'macos', online: true, sideLanternHost: true, connectionMode: 'direct', directIpFamily: 'ipv4' },
+      { id: 'p-legacy', hostname: 'studio-old-sl-server', ip: '100.64.0.23', os: 'windows', online: true, sideLanternHost: true, connectionMode: 'direct' },
+      { id: 'p-relay', hostname: 'studio-r-sl-server', ip: '100.64.0.24', os: 'windows', online: true, sideLanternHost: true, connectionMode: 'relay', directIpFamily: 'ipv4' }
+    ]
+  });
+  await new Promise((r) => setImmediate(r));
+  const byId = Object.fromEntries(controller.getState().peers.map((p) => [p.id, p]));
+  assert.equal(byId['p-v6'].directIpFamily, 'ipv6');
+  assert.equal(byId['p-v4'].directIpFamily, 'ipv4');
+  assert.equal(byId['p-legacy'].directIpFamily, '');
+  assert.equal(byId['p-relay'].directIpFamily, '');
+
+  const teardownPromise = controller.teardown();
+  await new Promise((r) => setImmediate(r));
+  proc.emit('exit', 0, null);
+  await teardownPromise;
+  assert.equal(controller.getState().directIpFamily, '');
+
+  const combined = logged.join('\n');
+  assert.match(combined, /status phase=running ip=100\.64\.0\.10 mode=direct family=ipv4 hosting=true/);
+  assert.match(combined, /status phase=running ip=100\.64\.0\.10 mode=direct family=ipv6 hosting=true/);
+  assert.match(combined, /status phase=running ip=100\.64\.0\.10 mode=direct hosting=true/);
+  assert.match(combined, /status phase=running ip=100\.64\.0\.10 mode=relay hosting=true/);
+});

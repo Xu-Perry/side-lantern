@@ -759,6 +759,7 @@ func (c *Client) Logout() error {
 	c.state.TargetIP = ""
 	c.state.TargetBasePort = DefaultBasePort
 	c.state.ConnectionMode = ""
+	c.state.DirectIPFamily = ""
 	c.state.Relay = ""
 	c.state.AuthURL = ""
 	c.state.Peers = []Peer{}
@@ -827,6 +828,7 @@ func (c *Client) SetTarget(targetIP string, basePort int) error {
 		c.state.TargetIP = ""
 		c.state.TargetBasePort = basePort
 		c.state.ConnectionMode = ""
+		c.state.DirectIPFamily = ""
 		c.state.Relay = ""
 		c.mu.Unlock()
 		c.notifyIfChanged(false)
@@ -950,6 +952,7 @@ func peerConnectionMode(curAddr, relay string) (string, string) {
 
 func applyTargetConnectionMode(s *State) {
 	s.ConnectionMode = ""
+	s.DirectIPFamily = ""
 	s.Relay = ""
 	if s.TargetIP == "" {
 		return
@@ -960,6 +963,7 @@ func applyTargetConnectionMode(s *State) {
 		}
 		if p.ConnectionMode == "direct" {
 			s.ConnectionMode = "direct"
+			s.DirectIPFamily = p.DirectIPFamily
 			s.Relay = ""
 		} else if p.ConnectionMode == "relay" {
 			s.ConnectionMode = "relay"
@@ -1041,6 +1045,10 @@ func statusToState(st *ipnstate.Status, fallbackHostname string) State {
 			hostname = strings.Split(dnsName, ".")[0]
 		}
 		mode, relayCode := peerConnectionMode(p.CurAddr, p.Relay)
+		directFamily := ""
+		if mode == "direct" {
+			directFamily = DirectAddrIPFamily(p.CurAddr)
+		}
 		peers = append(peers, Peer{
 			ID:             string(p.ID),
 			Hostname:       hostname,
@@ -1050,6 +1058,7 @@ func statusToState(st *ipnstate.Status, fallbackHostname string) State {
 			Online:         p.Online,
 			IsSideLantern:  IsSideLanternHostname(hostname),
 			ConnectionMode: mode,
+			DirectIPFamily: directFamily,
 			Relay:          relayCode,
 		})
 	}

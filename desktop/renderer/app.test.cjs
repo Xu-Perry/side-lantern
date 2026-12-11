@@ -909,3 +909,66 @@ test('client settings supports separate LAN and remote Tailscale bitrates and hy
   assert.match(renderer.tipBadge.attributes.get('data-tooltip'), /broadband upload/);
   assert.equal(renderer.element('client-settings-feedback').textContent, 'Client settings saved.');
 });
+
+test('renders Direct (IPv6), Direct (IPv4), and legacy Direct badges/summaries in zh-CN and en', async () => {
+  const makeState = (language, directIpFamily) => getState({
+    platform: 'darwin',
+    preferences: { theme: 'system', launchAtLogin: false, language },
+    recentHostId: 'ts:v6',
+    remoteAccess: {
+      available: true,
+      enabled: true,
+      phase: 'running',
+      ip: '100.64.0.10',
+      dnsName: 'mac-host.tailnet.ts.net',
+      displayAddress: '100.64.0.10',
+      connectionMode: 'direct',
+      directIpFamily,
+      error: null
+    },
+    remoteDevices: [
+      { id: 'ts:v6', name: 'Home PC', address: '100.64.0.21', port: 47989, route: 'tailscale', platform: 'windows', paired: true, online: true, connectionMode: 'direct', directIpFamily: 'ipv6' },
+      { id: 'ts:v4', name: 'Studio Mac', address: '100.64.0.22', port: 47989, route: 'tailscale', platform: 'macos', paired: false, online: true, connectionMode: 'direct', directIpFamily: 'ipv4' },
+      { id: 'ts:legacy', name: 'Legacy Host', address: '100.64.0.23', port: 47989, route: 'tailscale', platform: 'windows', paired: false, online: true, connectionMode: 'direct' },
+      { id: 'ts:offline', name: 'Offline Host', address: '100.64.0.24', port: 47989, route: 'tailscale', platform: 'windows', paired: false, online: false, connectionMode: 'direct', directIpFamily: 'ipv6' }
+    ]
+  });
+
+  const renderer = mount(makeState('zh-CN', 'ipv6'));
+  await nextTurn();
+
+  const badgeTexts = () => renderer.element('remote-device-list').children.map((row) => row.children[2].textContent);
+
+  // zh-CN: IPv6 summary + all remote device badges
+  assert.equal(renderer.element('tailscale-summary-detail').textContent, '直连 (IPv6) · 100.64.0.10 (mac-host.tailnet.ts.net)');
+  assert.equal(renderer.element('remote-access-detail').textContent, '直连 (IPv6) · 100.64.0.10 (mac-host.tailnet.ts.net)');
+  assert.match(renderer.element('recent-meta').textContent, /直连 \(IPv6\)$/);
+  assert.deepEqual(badgeTexts(), ['直连 (IPv6)', '直连 (IPv4)', '直连', 'Tailscale']);
+
+  // zh-CN: IPv4 summary
+  renderer.publish(makeState('zh-CN', 'ipv4'));
+  assert.equal(renderer.element('tailscale-summary-detail').textContent, '直连 (IPv4) · 100.64.0.10 (mac-host.tailnet.ts.net)');
+  assert.equal(renderer.element('remote-access-detail').textContent, '直连 (IPv4) · 100.64.0.10 (mac-host.tailnet.ts.net)');
+
+  // zh-CN: absent/legacy fallback
+  renderer.publish(makeState('zh-CN', ''));
+  assert.equal(renderer.element('tailscale-summary-detail').textContent, '直连 · 100.64.0.10 (mac-host.tailnet.ts.net)');
+  assert.equal(renderer.element('remote-access-detail').textContent, '直连 · 100.64.0.10 (mac-host.tailnet.ts.net)');
+
+  // en: IPv6 summary + all remote device badges
+  renderer.publish(makeState('en', 'ipv6'));
+  assert.equal(renderer.element('tailscale-summary-detail').textContent, 'Direct (IPv6) · 100.64.0.10 (mac-host.tailnet.ts.net)');
+  assert.equal(renderer.element('remote-access-detail').textContent, 'Direct (IPv6) · 100.64.0.10 (mac-host.tailnet.ts.net)');
+  assert.match(renderer.element('recent-meta').textContent, /Direct \(IPv6\)$/);
+  assert.deepEqual(badgeTexts(), ['Direct (IPv6)', 'Direct (IPv4)', 'Direct', 'Tailscale']);
+
+  // en: IPv4 summary
+  renderer.publish(makeState('en', 'ipv4'));
+  assert.equal(renderer.element('tailscale-summary-detail').textContent, 'Direct (IPv4) · 100.64.0.10 (mac-host.tailnet.ts.net)');
+  assert.equal(renderer.element('remote-access-detail').textContent, 'Direct (IPv4) · 100.64.0.10 (mac-host.tailnet.ts.net)');
+
+  // en: absent/legacy fallback
+  renderer.publish(makeState('en', undefined));
+  assert.equal(renderer.element('tailscale-summary-detail').textContent, 'Direct · 100.64.0.10 (mac-host.tailnet.ts.net)');
+  assert.equal(renderer.element('remote-access-detail').textContent, 'Direct · 100.64.0.10 (mac-host.tailnet.ts.net)');
+});

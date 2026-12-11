@@ -64,6 +64,7 @@ venv/
 
 # Native helpers
 !/desktop/native/tsnet/go.mod
+!/desktop/native/tsnet-mobile/go.mod
 desktop/native/tsnet/bin/
 desktop/dist/
 
