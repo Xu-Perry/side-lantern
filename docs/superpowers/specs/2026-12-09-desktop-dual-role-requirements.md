@@ -1,7 +1,7 @@
 # SideLantern 桌面端单应用双向串流需求记录
 
 - **日期**：2026-12-09
-- **状态**：已记录，待 iOS 端体验打磨完成后再启动设计与排期
+- **状态**：已拍板路线 A（仓内纯 C++ 无 Qt 播放器 `sidelantern-player`），在 `feat/desktop-dual-role` worktree 分阶段实施；详细契约见 `docs/superpowers/specs/2026-12-10-desktop-dual-role-design.md`
 - **参考原型**：`docs/prototypes/desktop-dual-role.html`
 
 ## 1. 产品目标

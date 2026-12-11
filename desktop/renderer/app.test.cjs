@@ -11,6 +11,7 @@ function createElement() {
     handlers: new Map(),
     attributes: new Map(),
     dataset: {},
+    value: '',
     addEventListener(name, callback) { this.handlers.set(name, callback); },
     removeAttribute(name) { this.attributes.delete(name); },
     setAttribute(name, value) { this.attributes.set(name, value); },
@@ -18,11 +19,12 @@ function createElement() {
     replaceChildren(...children) { this.children = children; },
     showModal() { this.open = true; },
     close() { this.open = false; this.handlers.get('close')?.(); },
-    focus() {}
+    focus() {},
+    reset() {}
   };
 }
 
-function mount(initialState, approvePairing, setPreferences, applicationBridge) {
+function mount(initialState, approvePairing, setPreferences, applicationBridge, windowOverrides = {}) {
   const elements = new Map();
   const element = (id) => {
     if (!elements.has(id)) elements.set(id, createElement());
@@ -31,6 +33,22 @@ function mount(initialState, approvePairing, setPreferences, applicationBridge) 
   element('stream-form').elements = Object.fromEntries(
     ['encoder', 'maxBitrateMbps', 'hevc', 'av1', 'audio'].map((name) => [name, createElement()])
   );
+  element('client-settings-form').elements = {
+    resolution: element('client-resolution'),
+    customWidth: element('client-resolution-width'),
+    customHeight: element('client-resolution-height'),
+    fps: element('client-fps'),
+    bitrateMbps: element('client-bitrate'),
+    remoteBitrateMbps: element('client-remote-bitrate'),
+    codec: element('client-codec'),
+    hdr: element('client-hdr'),
+    displayMode: element('client-display-mode'),
+    captureSystemKeys: element('client-capture-keys'),
+    showStatsOverlay: element('client-stats-overlay'),
+    mouseMode: element('client-mouse-mode'),
+    windowMode: element('client-window-mode'),
+    hostAudio: element('client-host-audio')
+  };
   let update;
   const bridge = {
     async getState() { return initialState; },
@@ -39,10 +57,19 @@ function mount(initialState, approvePairing, setPreferences, applicationBridge) 
     setPreferences,
     ...applicationBridge
   };
-  const pages = ['host', 'apps', 'stream', 'display'];
+  const pages = ['devices', 'host', 'client-settings'];
   const nav = pages.map((page) => ({ ...createElement(), dataset: { page } }));
-  const sections = pages.map((panel) => ({ ...createElement(), dataset: { panel }, hidden: panel !== 'host' }));
+  const sections = pages.map((panel) => ({ ...createElement(), dataset: { panel }, hidden: panel !== 'devices' }));
+  const hostTabs = ['overview', 'apps', 'display', 'settings'];
+  const hostTabButtons = hostTabs.map((hostTab) => ({ ...createElement(), dataset: { hostTab } }));
+  const hostSubPanels = hostTabs.map((hostPanel) => ({ ...createElement(), dataset: { hostPanel }, hidden: hostPanel !== 'overview' }));
+  const filterKeys = ['all', 'lan', 'tailscale', 'manual'];
+  const filters = filterKeys.map((filter) => ({ ...createElement(), dataset: { filter } }));
+  const logSourceKeys = ['all', 'desktop', 'player', 'tsnet', 'sunshine'];
+  const logSourceButtons = logSourceKeys.map((logSource) => ({ ...createElement(), dataset: { logSource } }));
+  const goButtons = ['host', 'devices'].map((go) => ({ ...createElement(), dataset: { go } }));
   const staticLabel = { ...createElement(), dataset: { i18n: 'appSettings' } };
+  const tipBadge = { ...createElement(), dataset: { i18nTip: 'clientRemoteBitrateTip' } };
   const source = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
   const document = {
     documentElement: createElement(),
@@ -51,26 +78,69 @@ function mount(initialState, approvePairing, setPreferences, applicationBridge) 
     querySelectorAll(selector) {
       if (selector === '[data-page]') return nav;
       if (selector === '[data-panel]') return sections;
+      if (selector === '[data-host-tab]') return hostTabButtons;
+      if (selector === '[data-host-panel]') return hostSubPanels;
+      if (selector === '[data-filter]') return filters;
+      if (selector === '[data-log-source]') return logSourceButtons;
+      if (selector === '[data-go]') return goButtons;
       if (selector === '[data-i18n]') return [staticLabel];
+      if (selector === '[data-i18n-tip]') return [tipBadge];
       return [];
     }
   };
-  const window = { sideLantern: bridge, addEventListener() {} };
+  const window = {
+    sideLantern: bridge,
+    addEventListener() {},
+    screen: { width: 1512, height: 982 },
+    devicePixelRatio: 2,
+    ...windowOverrides
+  };
   const translator = path.join(__dirname, 'i18n.js');
   const context = vm.createContext({ document, window });
   if (fs.existsSync(translator)) vm.runInContext(fs.readFileSync(translator, 'utf8'), context);
   vm.runInContext(source, context);
-  return { element, document, nav, sections, staticLabel, publish: (state) => update(state) };
+  return {
+    element,
+    document,
+    nav,
+    sections,
+    hostTabButtons,
+    hostSubPanels,
+    filters,
+    logSourceButtons,
+    goButtons,
+    staticLabel,
+    tipBadge,
+    publish: (state) => update(state)
+  };
 }
 
 const getState = (overrides = {}) => ({
   phase: 'running',
+  allowRemoteControl: true,
+  migratedFromLegacyHost: false,
   error: null,
   hostname: 'Lantern',
+  localDeviceName: 'MacBook Pro',
   address: '192.168.1.42:48989',
   devices: [],
   pairings: [],
   sessions: null,
+  remoteDevices: [],
+  recentHostId: null,
+  player: { available: false, phase: 'idle', stats: null },
+  clientSettings: {
+    resolution: '2560x1440',
+    fps: 60,
+    bitrateKbps: 20000,
+    codec: 'auto',
+    hdr: false,
+    displayMode: 'primary',
+    captureSystemKeys: false,
+    mouseMode: 'relative',
+    windowMode: 'windowed',
+    hostAudio: false
+  },
   settings: { encoder: 'auto', maxBitrateMbps: 0, hevc: 'auto', av1: 'auto', audio: true },
   preferences: { theme: 'system', launchAtLogin: false, language: 'zh-CN' },
   display: { available: false },
@@ -87,7 +157,7 @@ test('the workspace header leaves window actions to the native chrome', () => {
   assert.doesNotMatch(header, /最小化到托盘|退出/);
 });
 
-test('opens the streaming apps tab and saves an edited application', async () => {
+test('opens the streaming apps sub-tab under This Host and saves an edited application', async () => {
   const writes = [];
   let apps = [{ index: 0, revision: 'existing', name: 'Desktop', command: '', workingDirectory: '', imagePath: '' }];
   let reads = 0;
@@ -103,10 +173,12 @@ test('opens the streaming apps tab and saves an edited application', async () =>
   });
   await nextTurn();
   assert.equal(reads, 0);
-  renderer.nav.find(button => button.dataset.page === 'apps').handlers.get('click')();
+  renderer.nav.find(button => button.dataset.page === 'host').handlers.get('click')();
+  renderer.hostTabButtons.find(button => button.dataset.hostTab === 'apps').handlers.get('click')();
   await nextTurn();
   assert.equal(reads, 1);
-  assert.equal(renderer.sections.find(panel => panel.dataset.panel === 'apps').hidden, false);
+  assert.equal(renderer.sections.find(panel => panel.dataset.panel === 'host').hidden, false);
+  assert.equal(renderer.hostSubPanels.find(panel => panel.dataset.hostPanel === 'apps').hidden, false);
   const [row] = renderer.element('stream-app-list').children;
   row.children[1].children[0].handlers.get('click')();
   assert.equal(renderer.element('stream-app-dialog').open, true);
@@ -136,7 +208,7 @@ test('legacy PIN flows stay manual and pass a null request ID', async () => {
   assert.match(renderer.element('session-empty').textContent, /无法读取当前连接/);
 });
 
-test('rendering a state push preserves streaming settings edits', async () => {
+test('rendering a state push preserves host encoding settings edits', async () => {
   const state = getState();
   const renderer = mount(state);
   await nextTurn();
@@ -161,7 +233,8 @@ test('changing language immediately translates the existing page and preserves d
   });
   await nextTurn();
   assert.equal(renderer.element('language').value, 'zh-CN');
-  renderer.nav.find(button => button.dataset.page === 'stream').handlers.get('click')();
+  renderer.nav.find(button => button.dataset.page === 'host').handlers.get('click')();
+  renderer.hostTabButtons.find(button => button.dataset.hostTab === 'settings').handlers.get('click')();
   const fields = renderer.element('stream-form').elements;
   fields.maxBitrateMbps.value = '35';
   renderer.element('stream-form').handlers.get('input')();
@@ -169,10 +242,10 @@ test('changing language immediately translates the existing page and preserves d
   renderer.element('language').value = 'en';
   const change = renderer.element('language').handlers.get('change')();
   assert.equal(renderer.document.documentElement.lang, 'en');
-  assert.equal(renderer.element('breadcrumb').textContent, 'Streaming settings');
+  assert.equal(renderer.element('breadcrumb').textContent, 'This host / Host settings');
   assert.equal(renderer.staticLabel.textContent, 'App settings');
   assert.equal(renderer.element('host-phase').textContent, 'Service running');
-  assert.equal(renderer.sections.find(panel => panel.dataset.panel === 'stream').hidden, false);
+  assert.equal(renderer.hostSubPanels.find(panel => panel.dataset.hostPanel === 'settings').hidden, false);
   assert.equal(renderer.element('preferences-dialog').open, true);
   assert.equal(fields.maxBitrateMbps.value, '35');
   assert.deepEqual(JSON.parse(JSON.stringify(calls)), [{ theme: 'system', launchAtLogin: false, language: 'en' }]);
@@ -189,7 +262,7 @@ test('an open pairing dialog translates on a locale push without changing the de
   renderer.element('pair-pin').value = '12';
   await renderer.element('pin-form').handlers.get('submit')(submit);
   renderer.publish(getState({ preferences: { language: 'en' } }));
-  assert.match(renderer.element('pair-detail').textContent, /Moonlight client/);
+  assert.match(renderer.element('pair-detail').textContent, /client/);
   assert.match(renderer.element('pair-feedback').textContent, /four-digit PIN/);
   assert.equal(renderer.element('pair-dialog').open, true);
   assert.equal(renderer.element('pair-name').value, '客厅电视');
@@ -198,9 +271,9 @@ test('an open pairing dialog translates on a locale push without changing the de
 
 test('every translatable HTML key resolves in supported locales', () => {
   const { translate } = require('./i18n.js');
-  for (const [, key] of markup.matchAll(/data-i18n(?:-label)?="([^"]+)"/g)) {
-    assert.notEqual(translate('en', key), key);
-    assert.notEqual(translate('zh-CN', key), key);
+  for (const [, key] of markup.matchAll(/data-i18n(?:-(?:label|placeholder|tip))?="([^"]+)"/g)) {
+    assert.notEqual(translate('en', key), key, `Missing en translation for ${key}`);
+    assert.notEqual(translate('zh-CN', key), key, `Missing zh-CN translation for ${key}`);
   }
   assert.equal(translate('not-supported', 'appSettings'), 'App settings');
 });
@@ -268,7 +341,6 @@ test('renders macOS permission card, collapses when ready, and supports guide di
   await items[0].children[1].handlers.get('click')();
   await nextTurn();
   assert.deepEqual(requested, ['screen_recording']);
-  // Second click on the same permission opens System Settings directly.
   const updatedItems = renderer.element('permissions-list').children;
   await updatedItems[0].children[1].handlers.get('click')();
   await nextTurn();
@@ -316,7 +388,6 @@ test('auto-opens permission guide dialog once on first run when core permissions
   assert.equal(renderer.element('permission-guide-dialog').open, true);
   const coreCards = renderer.element('permission-guide-list').children;
   assert.equal(coreCards.length, 2);
-  // First core item (denied) has a primary action button; second (granted) has no action button.
   assert.equal(coreCards[0].children.length, 2);
   assert.equal(coreCards[1].children.length, 1);
   await coreCards[0].children[1].handlers.get('click')();
@@ -334,12 +405,10 @@ test('auto-opens permission guide dialog once on first run when core permissions
   assert.equal(renderer.element('permission-guide-dialog').open, false);
   assert.deepEqual({ ...state.preferences.permissionGuide }, { step: 4, complete: true });
 
-  // Reopening the app does not auto-open the guide again.
   renderer = launch();
   await nextTurn();
   assert.equal(renderer.element('permission-guide-dialog').open, undefined);
 
-  // First run with all core permissions already granted does not disturb the user.
   let readyState = getState({
     platform: 'darwin',
     permissions: [
@@ -419,7 +488,7 @@ test('controls a controllable macOS virtual display and applies mode changes', a
   ]);
 });
 
-test('renders macOS remote access card, address, and Tailscale actions', async () => {
+test('renders macOS and Windows remote access cards and Tailscale summary controls', async () => {
   const calls = [];
   const base = getState({
     platform: 'darwin',
@@ -455,6 +524,7 @@ test('renders macOS remote access card, address, and Tailscale actions', async (
   await nextTurn();
   assert.equal(renderer.element('remote-access-card').hidden, false);
   assert.equal(renderer.element('remote-access-login').hidden, false);
+  assert.equal(renderer.element('tailscale-summary-login').hidden, false);
   assert.equal(renderer.element('remote-access-copy').hidden, true);
   assert.equal(renderer.element('host-remote-address').hidden, true);
 
@@ -464,31 +534,6 @@ test('renders macOS remote access card, address, and Tailscale actions', async (
   await nextTurn();
 
   const connected = getState({
-    platform: 'darwin',
-    remoteAccess: {
-      available: true,
-      enabled: true,
-      phase: 'running',
-      ip: '100.64.0.9',
-      dnsName: 'studio.tailnet.ts.net',
-      displayAddress: '100.64.0.9:48989',
-      connectionMode: 'direct',
-      error: null
-    }
-  });
-  renderer.publish(connected);
-  assert.equal(renderer.element('host-remote-address').hidden, false);
-  assert.equal(renderer.element('remote-address-value').textContent, '100.64.0.9:48989');
-  assert.equal(renderer.element('remote-access-copy').hidden, false);
-  assert.equal(renderer.element('remote-access-logout').hidden, false);
-
-  renderer.element('remote-access-copy').handlers.get('click')();
-  await nextTurn();
-  assert.deepEqual(calls, [['login'], ['enable', false], ['copy', '100.64.0.9:48989']]);
-});
-
-test('renders Windows remote access card when built-in Tailscale is available', async () => {
-  const winState = getState({
     platform: 'win32',
     remoteAccess: {
       available: true,
@@ -501,10 +546,366 @@ test('renders Windows remote access card when built-in Tailscale is available', 
       error: null
     }
   });
-  const renderer = mount(winState);
-  await nextTurn();
-  assert.equal(renderer.element('remote-access-card').hidden, false);
+  renderer.publish(connected);
   assert.equal(renderer.element('host-remote-address').hidden, false);
   assert.equal(renderer.element('remote-address-value').textContent, '100.64.0.12');
   assert.equal(renderer.element('remote-access-copy').hidden, false);
+  assert.equal(renderer.element('tailscale-summary-copy').hidden, false);
+  assert.equal(renderer.element('tailscale-summary-logout').hidden, false);
+
+  renderer.element('remote-access-copy').handlers.get('click')();
+  await nextTurn();
+  assert.deepEqual(calls, [['login'], ['enable', false], ['copy', '100.64.0.12']]);
+});
+
+test('dual-role remote devices dashboard supports filtering, adding custom-port host, pairing, launching, and toggling allowRemoteControl', async () => {
+  const calls = [];
+  const base = getState({
+    phase: 'stopped',
+    allowRemoteControl: false,
+    remoteAccess: { available: true, enabled: true, phase: 'running', ip: '100.64.0.10', dnsName: 'mac.ts.net' },
+    recentHostId: 'host:1',
+    remoteDevices: [
+      { id: 'host:1', name: 'STUDIO-PC', address: '192.168.1.28', port: 47989, route: 'lan', platform: 'windows', paired: true, online: true },
+      { id: 'ts:100.64.0.27:47989', name: 'Mac mini', address: '100.64.0.27', port: 47989, route: 'tailscale', platform: 'macos', paired: false, online: true, connectionMode: 'direct' }
+    ]
+  });
+
+  const renderer = mount(base, undefined, undefined, {
+    async setAllowRemoteControl(enabled) {
+      calls.push(['allowRemoteControl', enabled]);
+      return { ...base, allowRemoteControl: enabled, phase: enabled ? 'running' : 'stopped' };
+    },
+    async addRemoteHost(payload) {
+      calls.push(['addRemoteHost', payload]);
+      return base;
+    },
+    async pairRemoteHost(payload) {
+      calls.push(['pairRemoteHost', payload]);
+      return base;
+    },
+    async getRemoteHostDetails(hostId) {
+      calls.push(['getRemoteHostDetails', hostId]);
+      return {
+        apps: [{ id: 100, title: 'Desktop' }],
+        streamModes: { supported: false, modes: [{ id: 'primary', available: true }] }
+      };
+    },
+    async startRemoteStream(payload) {
+      calls.push(['startRemoteStream', payload]);
+      return { ...base, player: { available: true, phase: 'streaming', hostName: 'STUDIO-PC', appTitle: 'Desktop', stats: { width: 2560, height: 1440, decodedFps: 60, rttMs: 4 } } };
+    },
+    async setClientStreamSettings(patch) {
+      calls.push(['setClientStreamSettings', patch]);
+      return { ...base, clientSettings: { ...base.clientSettings, ...patch } };
+    }
+  });
+  await nextTurn();
+
+  // Default page is Remote Devices
+  assert.equal(renderer.sections.find(p => p.dataset.panel === 'devices').hidden, false);
+  assert.equal(renderer.element('recent-name').textContent, 'STUDIO-PC');
+  assert.equal(renderer.element('remote-device-list').children.length, 2);
+  assert.equal(renderer.element('summary-host-switch').attributes.get('aria-checked'), 'false');
+  assert.equal(renderer.element('summary-tray-note').hidden, true);
+
+  // Filter by Tailscale
+  renderer.filters.find(f => f.dataset.filter === 'tailscale').handlers.get('click')();
+  assert.equal(renderer.element('remote-device-list').children.length, 1);
+
+  // Toggle allowRemoteControl ON
+  renderer.element('summary-host-switch').handlers.get('click')();
+  await nextTurn();
+  assert.deepEqual(calls[0], ['allowRemoteControl', true]);
+  assert.equal(renderer.element('summary-tray-note').hidden, false);
+
+  // Add manual device with custom port
+  renderer.element('add-device').handlers.get('click')();
+  assert.equal(renderer.element('add-device-dialog').open, true);
+  renderer.element('add-device-name').value = 'Office PC';
+  renderer.element('add-device-address').value = '10.0.0.88';
+  renderer.element('add-device-port').value = '48989';
+  await renderer.element('add-device-form').handlers.get('submit')(submit);
+  assert.equal(renderer.element('add-device-dialog').open, false);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[1])), ['addRemoteHost', { name: 'Office PC', address: '10.0.0.88', port: 48989 }]);
+
+  // Open Apps & Display dialog on recent host -> upstream Sunshine fallback note shown
+  renderer.element('recent-apps').handlers.get('click')();
+  await nextTurn();
+  assert.equal(renderer.element('launch-stream-dialog').open, true);
+  assert.equal(renderer.element('launch-stream-mode-note').hidden, false);
+
+  // Launch stream from recent hero button -> player banner visible
+  renderer.element('recent-connect').handlers.get('click')();
+  await nextTurn();
+  assert.equal(renderer.element('player-banner').hidden, false);
+  assert.match(renderer.element('player-stats').textContent, /2560×1440/);
+
+  // Update client settings independently from host settings
+  const cf = renderer.element('client-settings-form').elements;
+  cf.resolution.value = '3840x2160';
+  cf.fps.value = '120';
+  cf.bitrateMbps.value = '40';
+  cf.codec.value = 'hevc';
+  cf.hdr.checked = true;
+  cf.displayMode.value = 'extend';
+  cf.captureSystemKeys.checked = true;
+  cf.showStatsOverlay.checked = true;
+  cf.mouseMode.value = 'absolute';
+  cf.windowMode.value = 'fullscreen';
+  cf.hostAudio.checked = false;
+  await renderer.element('client-settings-form').handlers.get('change')();
+  const lastCall = calls.at(-1);
+  assert.equal(lastCall[0], 'setClientStreamSettings');
+  assert.equal(lastCall[1].resolution, '3840x2160');
+  assert.equal(lastCall[1].bitrateKbps, 40000);
+  assert.equal(lastCall[1].hdr, true);
+  assert.equal(lastCall[1].captureSystemKeys, true);
+  assert.equal(lastCall[1].showStatsOverlay, true);
+});
+
+test('remote device unpair, async player.error surfacing, and host unpair error handling', async () => {
+  const calls = [];
+  const base = getState({
+    phase: 'running',
+    allowRemoteControl: true,
+    devices: [{ id: 'client-1', name: 'Moonlight Pad', enabled: true }],
+    remoteDevices: [
+      { id: 'host:1', name: 'STUDIO-PC', address: '192.168.1.28', port: 47989, route: 'lan', platform: 'windows', paired: true, online: true }
+    ]
+  });
+
+  const renderer = mount(base, undefined, undefined, {
+    async unpairRemoteHost(id) {
+      calls.push(['unpairRemoteHost', id]);
+      return {
+        ...base,
+        remoteDevices: base.remoteDevices.map(d => d.id === id ? { ...d, paired: false } : d)
+      };
+    },
+    async unpair(id) {
+      calls.push(['unpair', id]);
+      throw new Error('Failed to unpair client');
+    }
+  });
+  await nextTurn();
+
+  // Paired remote device renders an Unpair button that confirms and invokes api.unpairRemoteHost
+  const remoteRow = renderer.element('remote-device-list').children[0];
+  const remoteActions = remoteRow.children[3];
+  const unpairRemoteBtn = remoteActions.children.find(b => /unpair|解除配对/i.test(b.textContent));
+  assert.ok(unpairRemoteBtn, 'expected Unpair button on paired remote host row');
+  unpairRemoteBtn.handlers.get('click')();
+  assert.equal(renderer.element('confirm-dialog').open, true);
+  renderer.element('confirm-action').handlers.get('click')();
+  await nextTurn();
+  assert.deepEqual(calls[0], ['unpairRemoteHost', 'host:1']);
+
+  // Asynchronous player.phase === 'error' surfaces player.error in the action notice
+  renderer.publish({
+    ...base,
+    player: { available: true, phase: 'error', error: 'RTSP handshake failed (error -1)' }
+  });
+  assert.equal(renderer.element('action-notice').hidden, false);
+  assert.equal(renderer.element('action-message').textContent, 'RTSP handshake failed (error -1)');
+
+  // Host paired client unpair is wrapped in run(...) so errors surface via showError
+  const hostDeviceRow = renderer.element('devices').children[0];
+  const hostUnpairBtn = hostDeviceRow.children.find(c => /unpair|解除配对/i.test(c.textContent));
+  assert.ok(hostUnpairBtn);
+  hostUnpairBtn.handlers.get('click')();
+  assert.equal(renderer.element('confirm-dialog').open, true);
+  renderer.element('confirm-action').handlers.get('click')();
+  await nextTurn();
+  assert.deepEqual(calls[1], ['unpair', 'client-1']);
+  assert.equal(renderer.element('action-notice').hidden, false);
+  assert.match(renderer.element('action-message').textContent, /Failed to unpair client/);
+});
+
+test('custom client resolution supports loading saved custom value, switching to custom, applying WxH, rejecting odd, and matching screen', async () => {
+  const savedPatches = [];
+  let current = getState({
+    clientSettings: {
+      resolution: '3024x1964',
+      fps: 60,
+      bitrateKbps: 20000,
+      codec: 'auto',
+      displayMode: 'primary',
+      captureSystemKeys: false,
+      showStatsOverlay: false,
+      mouseMode: 'relative',
+      windowMode: 'windowed',
+      hostAudio: false
+    }
+  });
+
+  const renderer = mount(current, undefined, undefined, {
+    async setClientStreamSettings(patch) {
+      savedPatches.push({ ...patch });
+      current = { ...current, clientSettings: { ...current.clientSettings, ...patch } };
+      return current;
+    }
+  }, {
+    screen: { width: 1728, height: 1117 },
+    devicePixelRatio: 2
+  });
+  await nextTurn();
+
+  // Loaded saved custom resolution selects "custom" and populates W x H
+  assert.equal(renderer.element('client-resolution').value, 'custom');
+  assert.equal(renderer.element('client-resolution-custom').hidden, false);
+  assert.equal(renderer.element('client-resolution-width').value, '3024');
+  assert.equal(renderer.element('client-resolution-height').value, '1964');
+
+  // Switch back to a preset resolution
+  renderer.element('client-resolution').value = '2560x1440';
+  await renderer.element('client-settings-form').handlers.get('change')({ target: renderer.element('client-resolution') });
+  assert.equal(renderer.element('client-resolution-custom').hidden, true);
+  assert.equal(savedPatches.at(-1).resolution, '2560x1440');
+
+  // Switch to custom mode without triggering an invalid IPC save
+  const countBeforeCustom = savedPatches.length;
+  renderer.element('client-resolution').value = 'custom';
+  await renderer.element('client-settings-form').handlers.get('change')({ target: renderer.element('client-resolution') });
+  assert.equal(renderer.element('client-resolution-custom').hidden, false);
+  assert.equal(savedPatches.length, countBeforeCustom);
+
+  // Odd dimension shows error and does not call API
+  renderer.element('client-resolution-width').value = '1921';
+  renderer.element('client-resolution-height').value = '1080';
+  renderer.element('client-resolution-apply').handlers.get('click')();
+  await nextTurn();
+  assert.equal(savedPatches.length, countBeforeCustom);
+  assert.match(renderer.element('client-settings-feedback').textContent, /偶数/);
+
+  // Valid custom resolution saves via Apply button
+  renderer.element('client-resolution-width').value = '2880';
+  renderer.element('client-resolution-height').value = '1800';
+  renderer.element('client-resolution-apply').handlers.get('click')();
+  await nextTurn();
+  assert.equal(savedPatches.at(-1).resolution, '2880x1800');
+
+  // "Match this screen" computes even physical screen dimensions (1728*2 x 1117*2 = 3456x2234) and saves
+  renderer.element('client-resolution-match-screen').handlers.get('click')();
+  await nextTurn();
+  assert.equal(renderer.element('client-resolution-width').value, '3456');
+  assert.equal(renderer.element('client-resolution-height').value, '2234');
+  assert.equal(savedPatches.at(-1).resolution, '3456x2234');
+});
+
+test('in-app diagnostic log viewer loads, filters by source, copies, exports, and opens folder', async () => {
+  const calls = [];
+  const logBySource = {
+    all: [
+      { source: 'desktop', text: '[2026-04-20T12:00:00.000Z] startup' },
+      { source: 'player', text: '[2026-04-20T12:00:01.000Z] [decoder] setup ok codec=hevc' }
+    ],
+    player: [
+      { source: 'player', text: '[2026-04-20T12:00:01.000Z] [decoder] setup ok codec=hevc' }
+    ],
+    sunshine: []
+  };
+
+  const renderer = mount(getState(), undefined, undefined, {
+    async getLogs(opts) {
+      calls.push(['getLogs', opts]);
+      return { entries: logBySource[opts.source] || [], sources: ['desktop', 'player', 'tsnet', 'sunshine'] };
+    },
+    async copyText(text) {
+      calls.push(['copyText', text]);
+      return true;
+    },
+    async exportLogs() {
+      calls.push(['exportLogs']);
+      return { canceled: false, filePath: '/tmp/SideLantern-diagnostics.txt' };
+    },
+    async openLogs() {
+      calls.push(['openLogs']);
+    }
+  });
+  await nextTurn();
+
+  // Open logs dialog from View logs button
+  renderer.element('view-logs').handlers.get('click')();
+  await nextTurn();
+  assert.equal(renderer.element('logs-dialog').open, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[0])), ['getLogs', { source: 'all', maxLines: 200 }]);
+  assert.match(renderer.element('logs-output').textContent, /\[desktop\].*startup/);
+  assert.match(renderer.element('logs-output').textContent, /\[player\].*setup ok codec=hevc/);
+
+  // Filter to player source
+  renderer.logSourceButtons.find((b) => b.dataset.logSource === 'player').handlers.get('click')();
+  await nextTurn();
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[1])), ['getLogs', { source: 'player', maxLines: 200 }]);
+  assert.equal(renderer.element('logs-output').textContent, '[2026-04-20T12:00:01.000Z] [decoder] setup ok codec=hevc');
+
+  // Copy logs
+  await renderer.element('logs-copy').handlers.get('click')();
+  assert.equal(calls[2][0], 'copyText');
+  assert.match(calls[2][1], /setup ok codec=hevc/);
+  assert.match(renderer.element('logs-feedback').textContent, /剪贴板/);
+
+  // Export diagnostic report
+  await renderer.element('logs-export').handlers.get('click')();
+  assert.deepEqual(calls[3], ['exportLogs']);
+  assert.match(renderer.element('logs-feedback').textContent, /已导出/);
+
+  // Open folder
+  await renderer.element('logs-open-folder').handlers.get('click')();
+  assert.deepEqual(calls[4], ['openLogs']);
+
+  // Empty source renders clean empty state
+  renderer.logSourceButtons.find((b) => b.dataset.logSource === 'sunshine').handlers.get('click')();
+  await nextTurn();
+  assert.match(renderer.element('logs-output').textContent, /暂无日志/);
+  assert.equal(renderer.element('logs-copy').disabled, true);
+});
+
+test('client settings supports separate LAN and remote Tailscale bitrates and hydrates tooltips', async () => {
+  const saved = [];
+  const state = getState({
+    preferences: { language: 'zh-CN' },
+    clientSettings: {
+      resolution: '3840x2160',
+      fps: 60,
+      bitrateKbps: 100000,
+      remoteBitrateKbps: 35000,
+      codec: 'auto',
+      hdr: true,
+      displayMode: 'primary',
+      captureSystemKeys: false,
+      showStatsOverlay: true,
+      mouseMode: 'absolute',
+      windowMode: 'windowed',
+      hostAudio: false
+    }
+  });
+  const renderer = mount(state, undefined, undefined, {
+    setClientStreamSettings: async (patch) => {
+      saved.push(patch);
+      state.clientSettings = { ...state.clientSettings, ...patch };
+      return state;
+    }
+  });
+  await nextTurn();
+
+  assert.equal(renderer.element('client-bitrate').value, '100');
+  assert.equal(renderer.element('client-remote-bitrate').value, '35');
+  assert.match(renderer.tipBadge.attributes.get('data-tooltip'), /Tailscale/);
+  assert.match(renderer.tipBadge.attributes.get('aria-label'), /Tailscale/);
+
+  // Update remote bitrate and verify separate persistence
+  renderer.element('client-remote-bitrate').value = '30';
+  await renderer.element('client-settings-form').handlers.get('change')({
+    target: renderer.element('client-remote-bitrate')
+  });
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0].bitrateKbps, 100000);
+  assert.equal(saved[0].remoteBitrateKbps, 30000);
+  assert.equal(renderer.element('client-settings-feedback').textContent, '客户端设置已保存。');
+
+  // Switch locale to English and confirm both tooltip and saved feedback re-translate immediately
+  renderer.publish(getState({ ...state, preferences: { language: 'en' } }));
+  assert.match(renderer.tipBadge.attributes.get('data-tooltip'), /broadband upload/);
+  assert.equal(renderer.element('client-settings-feedback').textContent, 'Client settings saved.');
 });

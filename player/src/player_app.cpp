@@ -1,0 +1,1440 @@
+/**
+ * @file player/src/player_app.cpp
+ * @brief Main-thread SDL3 presentation/input loop and moonlight-common-c session lifecycle.
+ */
+#include "player_app.h"
+
+#include "stats_overlay.h"
+#include "stream_config.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdarg>
+#include <cstdio>
+#include <optional>
+
+namespace sidelantern::player {
+
+  namespace {
+
+    std::atomic<PlayerApp *> g_active_player {nullptr};
+
+    /**
+     * @brief Clamp an integer into the signed 16-bit range.
+     *
+     * @param value Input integer.
+     * @return Clamped `short`.
+     */
+    short clamp_short(int value) {
+      return static_cast<short>(std::clamp(value, -32768, 32767));
+    }
+
+    /**
+     * @brief Convert an SDL trigger axis (`[0, 32767]`) into Moonlight's `[0, 255]` range.
+     *
+     * @param axis_value Raw SDL trigger value.
+     * @return Scaled unsigned byte.
+     */
+    uint8_t sdl_trigger_to_byte(int16_t axis_value) {
+      if (axis_value <= 0) {
+        return 0;
+      }
+      return static_cast<uint8_t>(std::min(255, (static_cast<int>(axis_value) * 255) / 32767));
+    }
+
+    /**
+     * @brief Invert an SDL Y-axis stick value (down-positive -> Moonlight up-positive).
+     *
+     * @param axis_value Raw SDL stick Y value.
+     * @return Inverted signed 16-bit stick value.
+     */
+    int16_t invert_stick_y(int16_t axis_value) {
+      if (axis_value == -32768) {
+        return 32767;
+      }
+      return static_cast<int16_t>(-axis_value);
+    }
+
+  }  // namespace
+
+  SDL_Rect compute_video_dst_rect(int output_w, int output_h, int video_w, int video_h) {
+    if (output_w <= 0 || output_h <= 0) {
+      return {0, 0, 0, 0};
+    }
+    if (video_w <= 0 || video_h <= 0) {
+      return {0, 0, output_w, output_h};
+    }
+
+    const double out_aspect = static_cast<double>(output_w) / static_cast<double>(output_h);
+    const double vid_aspect = static_cast<double>(video_w) / static_cast<double>(video_h);
+
+    SDL_Rect dst {};
+    if (out_aspect > vid_aspect) {
+      dst.h = output_h;
+      dst.w = std::max(1, static_cast<int>(std::lround(static_cast<double>(output_h) * vid_aspect)));
+      dst.x = (output_w - dst.w) / 2;
+      dst.y = 0;
+    } else {
+      dst.w = output_w;
+      dst.h = std::max(1, static_cast<int>(std::lround(static_cast<double>(output_w) / vid_aspect)));
+      dst.x = 0;
+      dst.y = (output_h - dst.h) / 2;
+    }
+    return dst;
+  }
+
+  PlayerApp::PlayerApp(std::istream &input, std::ostream &output):
+      input_(input),
+      shared_(std::make_shared<SharedIpcState>()) {
+    shared_->emitter = std::make_shared<IpcEmitter>(output);
+  }
+
+  PlayerApp::~PlayerApp() {
+    stop_connection_worker();
+    shutdown_sdl_session();
+    if (stdin_thread_.joinable()) {
+      if (exited_by_stdin_) {
+        stdin_thread_.join();
+      } else {
+        stdin_thread_.detach();
+      }
+    }
+  }
+
+  void PlayerApp::push_sdl_wake_event(const std::shared_ptr<SharedIpcState> &shared) {
+    std::lock_guard<std::mutex> lock(shared->sdl_mutex);
+    if (!shared->sdl_alive || shared->sdl_wake_event == 0) {
+      return;
+    }
+    SDL_Event ev {};
+    ev.type = shared->sdl_wake_event;
+    SDL_PushEvent(&ev);
+  }
+
+  void PlayerApp::stdin_reader_loop(std::istream *input, std::shared_ptr<SharedIpcState> shared) {
+    std::string line;
+    while (!shared->stop_requested.load(std::memory_order_acquire) && std::getline(*input, line)) {
+      if (!line.empty() && line.back() == '\r') {
+        line.pop_back();
+      }
+      if (line.find_first_not_of(" \t\r\n") == std::string::npos) {
+        continue;
+      }
+
+      IpcCommand cmd;
+      std::string err_code;
+      std::string err_msg;
+      if (!parse_ipc_command(line, cmd, err_code, err_msg)) {
+        shared->emitter->emit_error(err_code, err_msg);
+        continue;
+      }
+
+      const bool is_stop = cmd.type == IpcCommandType::Stop;
+      {
+        std::lock_guard<std::mutex> lock(shared->mutex);
+        shared->commands.push(std::move(cmd));
+      }
+      if (is_stop) {
+        shared->stop_requested.store(true, std::memory_order_release);
+      }
+      shared->cv.notify_one();
+      push_sdl_wake_event(shared);
+      if (is_stop) {
+        return;
+      }
+    }
+
+    {
+      std::lock_guard<std::mutex> lock(shared->mutex);
+      shared->stdin_eof = true;
+    }
+    shared->stop_requested.store(true, std::memory_order_release);
+    shared->cv.notify_one();
+    push_sdl_wake_event(shared);
+  }
+
+  int PlayerApp::run() {
+    stdin_thread_ = std::thread(&PlayerApp::stdin_reader_loop, &input_, shared_);
+
+    bool have_start = false;
+    bool capture_override_seen = false;
+    bool capture_override = false;
+
+    // Wait on the main thread for the initial `start` command (or `stop` / stdin EOF)
+    // before touching SDL video, keeping headless startup and shutdown clean.
+    while (!have_start) {
+      std::unique_lock<std::mutex> lock(shared_->mutex);
+      shared_->cv.wait(lock, [&]() {
+        return !shared_->commands.empty() || shared_->stdin_eof;
+      });
+
+      while (!shared_->commands.empty()) {
+        IpcCommand cmd = std::move(shared_->commands.front());
+        shared_->commands.pop();
+        if (cmd.type == IpcCommandType::Stop) {
+          exited_by_stdin_ = true;
+          lock.unlock();
+          std::fprintf(stderr, "[player] received stop before start; exiting cleanly\n");
+          std::fflush(stderr);
+          shared_->emitter->emit_state("stopped", "Stopped");
+          if (stdin_thread_.joinable()) {
+            stdin_thread_.join();
+          }
+          return 0;
+        }
+        if (cmd.type == IpcCommandType::SetCaptureKeys) {
+          capture_override_seen = true;
+          capture_override = cmd.capture_keys_enabled;
+          continue;
+        }
+        if (cmd.type == IpcCommandType::Start) {
+          active_start_ = std::move(cmd.start);
+          if (capture_override_seen) {
+            active_start_.capture_system_keys = capture_override;
+          }
+          have_start = true;
+          break;
+        }
+      }
+
+      if (!have_start && shared_->stdin_eof) {
+        exited_by_stdin_ = true;
+        lock.unlock();
+        std::fprintf(stderr, "[player] stdin EOF before start; exiting cleanly\n");
+        std::fflush(stderr);
+        shared_->emitter->emit_state("stopped", "Stopped");
+        if (stdin_thread_.joinable()) {
+          stdin_thread_.join();
+        }
+        return 0;
+      }
+    }
+
+    std::fprintf(
+      stderr,
+      "[player] session start host=%s:%d %dx%d@%dfps bitrate=%dkbps codec=%s hdr=%s mouseMode=%s fullscreen=%s captureSystemKeys=%s showStatsOverlay=%s\n",
+      active_start_.host_address.c_str(),
+      active_start_.http_port,
+      active_start_.width,
+      active_start_.height,
+      active_start_.fps,
+      active_start_.bitrate_kbps,
+      active_start_.codec.c_str(),
+      active_start_.hdr ? "true" : "false",
+      active_start_.mouse_mode.c_str(),
+      active_start_.fullscreen ? "true" : "false",
+      active_start_.capture_system_keys ? "true" : "false",
+      active_start_.show_stats_overlay ? "true" : "false"
+    );
+    std::fflush(stderr);
+
+    shared_->emitter->emit_state("connecting", "Initializing player...");
+
+    std::string sdl_err;
+    if (!init_sdl_session(active_start_, sdl_err)) {
+      std::fprintf(stderr, "[player] SDL init failed: %s\n", sdl_err.c_str());
+      std::fflush(stderr);
+      terminal_event_emitted_.store(true);
+      shared_->emitter->emit_error("SDL_INIT_FAILED", sdl_err);
+      shared_->stop_requested.store(true);
+      return 1;
+    }
+
+    start_connection_worker();
+
+    running_ = true;
+    last_stats_time_ = std::chrono::steady_clock::now();
+
+    while (running_) {
+      drain_ipc_commands();
+      if (!running_) {
+        break;
+      }
+
+      SDL_Event ev {};
+      bool force_redraw = false;
+      if (SDL_WaitEventTimeout(&ev, 8)) {
+        do {
+          if (ev.type == SDL_EVENT_WINDOW_EXPOSED || ev.type == SDL_EVENT_WINDOW_RESIZED || ev.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED || ev.type == SDL_EVENT_WINDOW_METAL_VIEW_RESIZED || ev.type == SDL_EVENT_WINDOW_HDR_STATE_CHANGED) {
+            force_redraw = true;
+          }
+          handle_sdl_event(ev);
+        } while (running_ && SDL_PollEvent(&ev));
+      }
+
+      if (!running_) {
+        break;
+      }
+
+      drain_ipc_commands();
+      render_if_needed(force_redraw);
+      maybe_emit_stats();
+    }
+
+    shared_->stop_requested.store(true, std::memory_order_release);
+    release_pressed_keys();
+    stop_connection_worker();
+    shutdown_sdl_session();
+
+    if (!terminal_event_emitted_.exchange(true)) {
+      shared_->emitter->emit_state("stopped", "Stopped");
+    }
+
+    if (stdin_thread_.joinable()) {
+      if (exited_by_stdin_) {
+        stdin_thread_.join();
+      } else {
+        stdin_thread_.detach();
+      }
+    }
+
+    const int final_code = exit_code_.load();
+    std::fprintf(stderr, "[player] exiting cleanly (exit_code=%d)\n", final_code);
+    std::fflush(stderr);
+    return final_code;
+  }
+
+  bool PlayerApp::init_sdl_session(const StartCommand &cmd, std::string &error_out) {
+#if defined(__APPLE__)
+    SDL_SetHint(SDL_HINT_MAC_CTRL_CLICK_EMULATE_RIGHT_CLICK, "0");
+#endif
+
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) {
+      error_out = std::string("SDL_Init failed: ") + SDL_GetError();
+      return false;
+    }
+    sdl_initialized_ = true;
+
+    sdl_wake_event_ = SDL_RegisterEvents(1);
+    {
+      std::lock_guard<std::mutex> lock(shared_->sdl_mutex);
+      shared_->sdl_wake_event = sdl_wake_event_;
+      shared_->sdl_alive = true;
+    }
+
+    int win_w = cmd.width;
+    int win_h = cmd.height;
+    SDL_Rect usable {};
+    const SDL_DisplayID primary_display = SDL_GetPrimaryDisplay();
+    if (primary_display != 0 && SDL_GetDisplayUsableBounds(primary_display, &usable) && usable.w > 0 && usable.h > 0) {
+      const double scale_w = static_cast<double>(usable.w * 9 / 10) / static_cast<double>(win_w);
+      const double scale_h = static_cast<double>(usable.h * 9 / 10) / static_cast<double>(win_h);
+      const double scale = std::min({1.0, scale_w, scale_h});
+      if (scale < 1.0) {
+        win_w = std::max(640, static_cast<int>(std::lround(static_cast<double>(win_w) * scale)));
+        win_h = std::max(360, static_cast<int>(std::lround(static_cast<double>(win_h) * scale)));
+      }
+    }
+
+    SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+    if (cmd.fullscreen) {
+      flags |= SDL_WINDOW_FULLSCREEN;
+    }
+
+    const std::string base_title = cmd.title.empty() ? "SideLantern" : cmd.title;
+    const std::string window_title = base_title + " [Ctrl+Alt+Shift+Z: Mouse | Q: Quit | S: HUD]";
+    window_ = SDL_CreateWindow(window_title.c_str(), win_w, win_h, flags);
+    if (window_ == nullptr) {
+      error_out = std::string("SDL_CreateWindow failed: ") + SDL_GetError();
+      shutdown_sdl_session();
+      return false;
+    }
+
+    // Disable SDL text-input/IME composition so Windows Chinese IME never intercepts
+    // Ctrl+Shift or Ctrl+Alt+Shift+Q/Z/F/S hotkeys or swallows game keystrokes.
+    SDL_StopTextInput(window_);
+
+    const auto create_renderer = [&](std::optional<SDL_Colorspace> output_colorspace) -> SDL_Renderer * {
+      const SDL_PropertiesID props = SDL_CreateProperties();
+      if (props == 0) {
+        return nullptr;
+      }
+      SDL_SetPointerProperty(props, SDL_PROP_RENDERER_CREATE_WINDOW_POINTER, window_);
+      SDL_SetNumberProperty(props, SDL_PROP_RENDERER_CREATE_PRESENT_VSYNC_NUMBER, 1);
+      if (output_colorspace.has_value()) {
+        SDL_SetNumberProperty(
+          props,
+          SDL_PROP_RENDERER_CREATE_OUTPUT_COLORSPACE_NUMBER,
+          static_cast<Sint64>(*output_colorspace)
+        );
+      }
+      SDL_Renderer *ren = SDL_CreateRendererWithProperties(props);
+      SDL_DestroyProperties(props);
+      return ren;
+    };
+
+    const char *renderer_colorspace_label = "sdr";
+    if (cmd.hdr) {
+      renderer_ = create_renderer(SDL_COLORSPACE_HDR10);
+      if (renderer_ != nullptr) {
+        renderer_colorspace_label = "hdr10";
+      } else {
+        std::fprintf(
+          stderr,
+          "[player] HDR10 swapchain unavailable (%s); trying extended linear HDR (EDR/scRGB)\n",
+          SDL_GetError()
+        );
+        std::fflush(stderr);
+        renderer_ = create_renderer(SDL_COLORSPACE_SRGB_LINEAR);
+        if (renderer_ != nullptr) {
+          renderer_colorspace_label = "srgb-linear-hdr";
+        } else {
+          std::fprintf(
+            stderr,
+            "[player] extended linear HDR renderer unavailable (%s); falling back to SDR\n",
+            SDL_GetError()
+          );
+          std::fflush(stderr);
+        }
+      }
+    }
+    if (renderer_ == nullptr) {
+      renderer_ = create_renderer(std::nullopt);
+      renderer_colorspace_label = "sdr";
+    }
+    if (renderer_ == nullptr) {
+      error_out = std::string("SDL_CreateRendererWithProperties failed: ") + SDL_GetError();
+      shutdown_sdl_session();
+      return false;
+    }
+
+    const char *renderer_name = SDL_GetRendererName(renderer_);
+    std::fprintf(
+      stderr,
+      "[player] SDL3 renderer=%s colorspace=%s\n",
+      renderer_name != nullptr ? renderer_name : "unknown",
+      renderer_colorspace_label
+    );
+    std::fflush(stderr);
+
+    SDL_SetRenderDrawColor(renderer_, 0, 0, 0, 255);
+    SDL_RenderClear(renderer_);
+    SDL_RenderPresent(renderer_);
+
+    capture_system_keys_ = cmd.capture_system_keys;
+    show_stats_overlay_ = cmd.show_stats_overlay;
+    absolute_mouse_mode_ = (cmd.mouse_mode == "absolute");
+    fullscreen_ = cmd.fullscreen;
+    mouse_captured_ = false;
+    rel_mouse_x_acc_ = 0.0f;
+    rel_mouse_y_acc_ = 0.0f;
+    initial_grab_applied_ = false;
+    initial_gamepads_announced_ = false;
+    hdr_active_.store(false, std::memory_order_release);
+    texture_hdr_ = false;
+    last_stats_ = PlayerStats {};
+    last_stats_.width = cmd.width;
+    last_stats_.height = cmd.height;
+    stats_clock_initialized_ = false;
+    last_rtp_video_packets_ = 0;
+    last_rtp_fec_packets_ = 0;
+    stall_detected_ = false;
+    render_time_us_sum_ = 0;
+    render_time_samples_ = 0;
+    measured_bitrate_mbps_ = static_cast<double>(cmd.bitrate_kbps) / 1000.0;
+    active_video_format_.store(0, std::memory_order_release);
+    pressed_keys_.clear();
+    apply_input_grab();
+
+    int gamepad_count = 0;
+    if (SDL_JoystickID *gamepad_ids = SDL_GetGamepads(&gamepad_count); gamepad_ids != nullptr) {
+      for (int i = 0; i < gamepad_count; ++i) {
+        add_gamepad(gamepad_ids[i]);
+      }
+      SDL_free(gamepad_ids);
+    }
+
+    auto shared_copy = shared_;
+    video_decoder_.set_frame_ready_callback([shared_copy]() {
+      push_sdl_wake_event(shared_copy);
+    });
+
+    return true;
+  }
+
+  void PlayerApp::shutdown_sdl_session() {
+    {
+      std::lock_guard<std::mutex> lock(shared_->sdl_mutex);
+      shared_->sdl_alive = false;
+      shared_->sdl_wake_event = 0;
+    }
+    sdl_wake_event_ = 0;
+    video_decoder_.set_frame_ready_callback(nullptr);
+
+    {
+      std::lock_guard<std::mutex> lock(gamepads_mutex_);
+      for (auto &slot : gamepads_) {
+        if (slot.controller != nullptr) {
+          SDL_CloseGamepad(slot.controller);
+          slot = GamepadSlot {};
+        }
+      }
+    }
+
+    if (window_ != nullptr) {
+      SDL_SetWindowRelativeMouseMode(window_, false);
+      SDL_SetWindowKeyboardGrab(window_, false);
+    }
+    if (texture_ != nullptr) {
+      SDL_DestroyTexture(texture_);
+      texture_ = nullptr;
+      texture_width_ = 0;
+      texture_height_ = 0;
+      texture_format_ = FramePixelFormat::None;
+      texture_hdr_ = false;
+    }
+    if (renderer_ != nullptr) {
+      SDL_DestroyRenderer(renderer_);
+      renderer_ = nullptr;
+    }
+    if (window_ != nullptr) {
+      SDL_DestroyWindow(window_);
+      window_ = nullptr;
+    }
+    if (sdl_initialized_) {
+      SDL_Quit();
+      sdl_initialized_ = false;
+    }
+  }
+
+  void PlayerApp::start_connection_worker() {
+    g_active_player.store(this, std::memory_order_release);
+    connecting_.store(true, std::memory_order_release);
+
+    connection_thread_ = std::thread([this]() {
+      SERVER_INFORMATION server_info {};
+      STREAM_CONFIGURATION stream_config {};
+      populate_server_information(active_start_, server_info);
+      populate_stream_configuration(active_start_, stream_config);
+
+      CONNECTION_LISTENER_CALLBACKS cl_callbacks {};
+      LiInitializeConnectionCallbacks(&cl_callbacks);
+      cl_callbacks.stageStarting = &PlayerApp::cb_stage_starting;
+      cl_callbacks.stageComplete = &PlayerApp::cb_stage_complete;
+      cl_callbacks.stageFailed = &PlayerApp::cb_stage_failed;
+      cl_callbacks.connectionStarted = &PlayerApp::cb_connection_started;
+      cl_callbacks.connectionTerminated = &PlayerApp::cb_connection_terminated;
+      cl_callbacks.logMessage = &PlayerApp::cb_log_message;
+      cl_callbacks.setHdrMode = &PlayerApp::cb_set_hdr_mode;
+      cl_callbacks.rumble = &PlayerApp::cb_rumble;
+      cl_callbacks.rumbleTriggers = &PlayerApp::cb_rumble_triggers;
+
+      DECODER_RENDERER_CALLBACKS dr_callbacks {};
+      LiInitializeVideoCallbacks(&dr_callbacks);
+      dr_callbacks.setup = &PlayerApp::cb_video_setup;
+      dr_callbacks.start = &PlayerApp::cb_video_start;
+      dr_callbacks.stop = &PlayerApp::cb_video_stop;
+      dr_callbacks.cleanup = &PlayerApp::cb_video_cleanup;
+      dr_callbacks.submitDecodeUnit = &PlayerApp::cb_video_submit;
+      dr_callbacks.capabilities = 0;
+
+      AUDIO_RENDERER_CALLBACKS ar_callbacks {};
+      LiInitializeAudioCallbacks(&ar_callbacks);
+      ar_callbacks.init = &PlayerApp::cb_audio_init;
+      ar_callbacks.start = &PlayerApp::cb_audio_start;
+      ar_callbacks.stop = &PlayerApp::cb_audio_stop;
+      ar_callbacks.cleanup = &PlayerApp::cb_audio_cleanup;
+      ar_callbacks.decodeAndPlaySample = &PlayerApp::cb_audio_decode_and_play;
+      ar_callbacks.capabilities = CAPABILITY_DIRECT_SUBMIT | CAPABILITY_SUPPORTS_ARBITRARY_AUDIO_DURATION;
+
+      const int rc = LiStartConnection(
+        &server_info,
+        &stream_config,
+        &cl_callbacks,
+        &dr_callbacks,
+        &ar_callbacks,
+        this,
+        0,
+        this,
+        0
+      );
+
+      // Scrub sensitive key copies from stack struct immediately after handshake setup.
+      secure_zero(stream_config.remoteInputAesKey, sizeof(stream_config.remoteInputAesKey));
+      secure_zero(stream_config.remoteInputAesIv, sizeof(stream_config.remoteInputAesIv));
+
+      connecting_.store(false, std::memory_order_release);
+      if (rc == 0) {
+        connection_started_.store(true, std::memory_order_release);
+      } else {
+        std::fprintf(stderr, "[player] LiStartConnection failed (rc=%d)\n", rc);
+        std::fflush(stderr);
+        if (!shared_->stop_requested.load(std::memory_order_acquire) && !terminal_event_emitted_.exchange(true)) {
+          shared_->emitter->emit_error(
+            "CONNECTION_FAILED",
+            "LiStartConnection failed with code " + std::to_string(rc)
+          );
+          exit_code_.store(1, std::memory_order_release);
+        }
+        shared_->stop_requested.store(true, std::memory_order_release);
+        push_sdl_wake_event(shared_);
+      }
+    });
+  }
+
+  void PlayerApp::stop_connection_worker() {
+    if (connecting_.load(std::memory_order_acquire)) {
+      LiInterruptConnection();
+    }
+    if (connection_thread_.joinable()) {
+      connection_thread_.join();
+    }
+    if (connection_started_.exchange(false, std::memory_order_acq_rel)) {
+      LiStopConnection();
+    }
+    streaming_.store(false, std::memory_order_release);
+    g_active_player.store(nullptr, std::memory_order_release);
+  }
+
+  void PlayerApp::drain_ipc_commands() {
+    std::queue<IpcCommand> pending;
+    bool eof = false;
+    {
+      std::lock_guard<std::mutex> lock(shared_->mutex);
+      std::swap(pending, shared_->commands);
+      eof = shared_->stdin_eof;
+    }
+
+    while (!pending.empty()) {
+      IpcCommand cmd = std::move(pending.front());
+      pending.pop();
+      switch (cmd.type) {
+        case IpcCommandType::SetCaptureKeys:
+          capture_system_keys_ = cmd.capture_keys_enabled;
+          apply_input_grab();
+          break;
+        case IpcCommandType::SetStatsOverlay:
+          show_stats_overlay_ = cmd.stats_overlay_enabled;
+          render_if_needed(true);
+          break;
+        case IpcCommandType::Stop:
+          exited_by_stdin_ = true;
+          running_ = false;
+          return;
+        case IpcCommandType::Start:
+          shared_->emitter->emit_error("ALREADY_STARTED", "Session is already active.");
+          break;
+      }
+    }
+
+    if (eof) {
+      exited_by_stdin_ = true;
+      running_ = false;
+      return;
+    }
+    if (shared_->stop_requested.load(std::memory_order_acquire)) {
+      running_ = false;
+    }
+  }
+
+  void PlayerApp::apply_input_grab() {
+    if (window_ == nullptr) {
+      return;
+    }
+    // Only grab OS system shortcuts (Alt+Tab, Win, Alt+F4) when captureSystemKeys is explicitly enabled;
+    // relative mouse capture must never trap Windows users who left captureSystemKeys disabled.
+    SDL_SetWindowKeyboardGrab(window_, capture_system_keys_);
+    SDL_SetWindowRelativeMouseMode(window_, mouse_captured_);
+    if (!mouse_captured_) {
+      rel_mouse_x_acc_ = 0.0f;
+      rel_mouse_y_acc_ = 0.0f;
+    }
+  }
+
+  void PlayerApp::toggle_fullscreen() {
+    if (window_ == nullptr) {
+      return;
+    }
+    fullscreen_ = !fullscreen_;
+    SDL_SetWindowFullscreen(window_, fullscreen_);
+  }
+
+  void PlayerApp::release_pressed_keys() {
+    if (pressed_keys_.empty()) {
+      return;
+    }
+    const bool is_streaming = streaming_.load(std::memory_order_acquire);
+    for (const auto &entry : pressed_keys_) {
+      const KeyMapping &mapping = entry.second;
+      if (is_streaming && mapping.vk != 0) {
+        const char modifiers = mapping.extended ? MODIFIER_EXTENDED : 0;
+        LiSendKeyboardEvent2(static_cast<short>(0x8000 | mapping.vk), KEY_ACTION_UP, modifiers, 0);
+      }
+    }
+    pressed_keys_.clear();
+  }
+
+  void PlayerApp::announce_connected_gamepads() {
+    if (!streaming_.load(std::memory_order_acquire)) {
+      return;
+    }
+    uint16_t mask = 0;
+    std::array<bool, 16> present {};
+    {
+      std::lock_guard<std::mutex> lock(gamepads_mutex_);
+      mask = active_gamepad_mask();
+      for (int i = 0; i < static_cast<int>(gamepads_.size()); ++i) {
+        present[i] = (gamepads_[i].controller != nullptr);
+      }
+    }
+    for (int i = 0; i < static_cast<int>(present.size()); ++i) {
+      if (!present[i]) {
+        continue;
+      }
+      LiSendControllerArrivalEvent(
+        static_cast<uint8_t>(i),
+        mask,
+        LI_CTYPE_XBOX,
+        0xFFFF,
+        LI_CCAP_ANALOG_TRIGGERS | LI_CCAP_RUMBLE
+      );
+      send_gamepad_state(i);
+    }
+  }
+
+  void PlayerApp::handle_sdl_event(const SDL_Event &ev) {
+    if (sdl_wake_event_ != 0 && ev.type == sdl_wake_event_) {
+      if (streaming_.load(std::memory_order_acquire)) {
+        if (!initial_gamepads_announced_) {
+          initial_gamepads_announced_ = true;
+          announce_connected_gamepads();
+        }
+        if (!absolute_mouse_mode_ && !initial_grab_applied_ && window_ != nullptr && (SDL_GetWindowFlags(window_) & SDL_WINDOW_INPUT_FOCUS) != 0) {
+          initial_grab_applied_ = true;
+          mouse_captured_ = true;
+          apply_input_grab();
+        }
+      }
+      return;
+    }
+
+    switch (ev.type) {
+      case SDL_EVENT_QUIT:
+      case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
+        running_ = false;
+        return;
+
+      case SDL_EVENT_WINDOW_FOCUS_LOST:
+        release_pressed_keys();
+        if (mouse_captured_) {
+          mouse_captured_ = false;
+          apply_input_grab();
+        }
+        return;
+
+      case SDL_EVENT_KEY_DOWN:
+      case SDL_EVENT_KEY_UP:
+        {
+          const bool is_down = (ev.type == SDL_EVENT_KEY_DOWN);
+          if (is_down && ev.key.repeat) {
+            return;
+          }
+          if (is_down) {
+            int num_keys = 0;
+            const bool *kb = SDL_GetKeyboardState(&num_keys);
+            const auto scancode_down = [&](SDL_Scancode sc) -> bool {
+              return kb != nullptr && static_cast<int>(sc) < num_keys && kb[sc];
+            };
+            const uint16_t effective_mod = combine_physical_modifier_mask(
+              static_cast<uint16_t>(ev.key.mod),
+              static_cast<uint16_t>(SDL_GetModState()),
+              scancode_down(SDL_SCANCODE_LCTRL) || scancode_down(SDL_SCANCODE_RCTRL),
+              scancode_down(SDL_SCANCODE_LALT) || scancode_down(SDL_SCANCODE_RALT),
+              scancode_down(SDL_SCANCODE_LSHIFT) || scancode_down(SDL_SCANCODE_RSHIFT)
+            );
+            const LocalHotkey hotkey = detect_local_hotkey(ev.key.scancode, effective_mod);
+            if (hotkey == LocalHotkey::Quit) {
+              release_pressed_keys();
+              running_ = false;
+              return;
+            }
+            if (hotkey == LocalHotkey::ToggleGrab) {
+              release_pressed_keys();
+              mouse_captured_ = !mouse_captured_;
+              apply_input_grab();
+              return;
+            }
+            if (hotkey == LocalHotkey::ToggleFullscreen) {
+              release_pressed_keys();
+              toggle_fullscreen();
+              return;
+            }
+            if (hotkey == LocalHotkey::ToggleStatsOverlay) {
+              release_pressed_keys();
+              show_stats_overlay_ = !show_stats_overlay_;
+              render_if_needed(true);
+              return;
+            }
+          }
+
+          if (!streaming_.load(std::memory_order_acquire)) {
+            if (!is_down) {
+              pressed_keys_.erase(static_cast<int>(ev.key.scancode));
+            }
+            return;
+          }
+
+          const KeyMapping mapping = sdl_scancode_to_vk(ev.key.scancode);
+          if (mapping.vk == 0) {
+            return;
+          }
+          const int scancode_key = static_cast<int>(ev.key.scancode);
+          if (is_down) {
+            pressed_keys_[scancode_key] = mapping;
+          } else if (pressed_keys_.erase(scancode_key) == 0) {
+            return;
+          }
+          const char modifiers = sdl_keymod_to_li_modifiers(static_cast<uint16_t>(ev.key.mod), mapping.extended);
+          const char action = is_down ? KEY_ACTION_DOWN : KEY_ACTION_UP;
+          LiSendKeyboardEvent2(static_cast<short>(0x8000 | mapping.vk), action, modifiers, 0);
+          return;
+        }
+
+      case SDL_EVENT_MOUSE_MOTION:
+        {
+          if (!streaming_.load(std::memory_order_acquire)) {
+            return;
+          }
+          if (mouse_captured_) {
+            rel_mouse_x_acc_ += ev.motion.xrel;
+            rel_mouse_y_acc_ += ev.motion.yrel;
+            const int dx = static_cast<int>(std::trunc(rel_mouse_x_acc_));
+            const int dy = static_cast<int>(std::trunc(rel_mouse_y_acc_));
+            rel_mouse_x_acc_ -= static_cast<float>(dx);
+            rel_mouse_y_acc_ -= static_cast<float>(dy);
+            if (dx != 0 || dy != 0) {
+              LiSendMouseMoveEvent(clamp_short(dx), clamp_short(dy));
+            }
+          } else if (window_ != nullptr) {
+            int win_w = 0;
+            int win_h = 0;
+            SDL_GetWindowSize(window_, &win_w, &win_h);
+            const int vid_w = video_decoder_.active_width() > 0 ? video_decoder_.active_width() : active_start_.width;
+            const int vid_h = video_decoder_.active_height() > 0 ? video_decoder_.active_height() : active_start_.height;
+            const SDL_Rect dst = compute_video_dst_rect(win_w, win_h, vid_w, vid_h);
+            if (dst.w > 0 && dst.h > 0) {
+              const int mx = static_cast<int>(std::lround(ev.motion.x));
+              const int my = static_cast<int>(std::lround(ev.motion.y));
+              const int rel_x = std::clamp(mx - dst.x, 0, dst.w);
+              const int rel_y = std::clamp(my - dst.y, 0, dst.h);
+              LiSendMousePositionEvent(
+                clamp_short(rel_x),
+                clamp_short(rel_y),
+                clamp_short(dst.w),
+                clamp_short(dst.h)
+              );
+            }
+          }
+          return;
+        }
+
+      case SDL_EVENT_MOUSE_BUTTON_DOWN:
+      case SDL_EVENT_MOUSE_BUTTON_UP:
+        {
+          if (!streaming_.load(std::memory_order_acquire)) {
+            return;
+          }
+          if (ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN && !mouse_captured_ && !absolute_mouse_mode_) {
+            mouse_captured_ = true;
+            apply_input_grab();
+          }
+          const int li_button = sdl_mouse_button_to_li(ev.button.button);
+          if (li_button != 0) {
+            const char action = (ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN) ? BUTTON_ACTION_PRESS : BUTTON_ACTION_RELEASE;
+            LiSendMouseButtonEvent(action, li_button);
+          }
+          return;
+        }
+
+      case SDL_EVENT_MOUSE_WHEEL:
+        {
+          if (!streaming_.load(std::memory_order_acquire)) {
+            return;
+          }
+          const float direction = (ev.wheel.direction == SDL_MOUSEWHEEL_FLIPPED) ? -1.0f : 1.0f;
+          const int v_delta = static_cast<int>(std::lround(ev.wheel.y * 120.0f * direction));
+          const int h_delta = static_cast<int>(std::lround(ev.wheel.x * 120.0f * direction));
+          if (v_delta != 0) {
+            LiSendHighResScrollEvent(clamp_short(v_delta));
+          }
+          if (h_delta != 0) {
+            LiSendHighResHScrollEvent(clamp_short(h_delta));
+          }
+          return;
+        }
+
+      case SDL_EVENT_GAMEPAD_ADDED:
+        add_gamepad(ev.gdevice.which);
+        return;
+
+      case SDL_EVENT_GAMEPAD_REMOVED:
+        remove_gamepad(ev.gdevice.which);
+        return;
+
+      case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+      case SDL_EVENT_GAMEPAD_BUTTON_UP:
+        {
+          const int slot = find_gamepad_slot(ev.gbutton.which);
+          if (slot < 0) {
+            return;
+          }
+          const int flag = sdl_controller_button_to_li_flag(static_cast<SDL_GamepadButton>(ev.gbutton.button));
+          if (flag == 0) {
+            return;
+          }
+          if (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
+            gamepads_[slot].buttons |= flag;
+          } else {
+            gamepads_[slot].buttons &= ~flag;
+          }
+          send_gamepad_state(slot);
+          return;
+        }
+
+      case SDL_EVENT_GAMEPAD_AXIS_MOTION:
+        {
+          const int slot = find_gamepad_slot(ev.gaxis.which);
+          if (slot < 0) {
+            return;
+          }
+          auto &gp = gamepads_[slot];
+          switch (ev.gaxis.axis) {
+            case SDL_GAMEPAD_AXIS_LEFTX:
+              gp.lx = ev.gaxis.value;
+              break;
+            case SDL_GAMEPAD_AXIS_LEFTY:
+              gp.ly = invert_stick_y(ev.gaxis.value);
+              break;
+            case SDL_GAMEPAD_AXIS_RIGHTX:
+              gp.rx = ev.gaxis.value;
+              break;
+            case SDL_GAMEPAD_AXIS_RIGHTY:
+              gp.ry = invert_stick_y(ev.gaxis.value);
+              break;
+            case SDL_GAMEPAD_AXIS_LEFT_TRIGGER:
+              gp.left_trigger = sdl_trigger_to_byte(ev.gaxis.value);
+              break;
+            case SDL_GAMEPAD_AXIS_RIGHT_TRIGGER:
+              gp.right_trigger = sdl_trigger_to_byte(ev.gaxis.value);
+              break;
+            default:
+              return;
+          }
+          send_gamepad_state(slot);
+          return;
+        }
+
+      default:
+        return;
+    }
+  }
+
+  void PlayerApp::render_if_needed(bool force_redraw) {
+    if (renderer_ == nullptr) {
+      return;
+    }
+
+    const bool current_hdr = hdr_active_.load(std::memory_order_acquire);
+    const bool got_frame = video_decoder_.consume_latest_frame(render_frame_);
+    const bool hdr_changed = (texture_ != nullptr && texture_hdr_ != current_hdr);
+    if (!got_frame && !force_redraw && !hdr_changed) {
+      return;
+    }
+
+    const auto render_start = got_frame ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point {};
+
+    if ((got_frame || hdr_changed) && render_frame_.width > 0 && render_frame_.height > 0 && render_frame_.format != FramePixelFormat::None) {
+      if (texture_ == nullptr || texture_width_ != render_frame_.width || texture_height_ != render_frame_.height || texture_format_ != render_frame_.format || texture_hdr_ != current_hdr) {
+        if (texture_ != nullptr) {
+          SDL_DestroyTexture(texture_);
+          texture_ = nullptr;
+        }
+        SDL_PixelFormat sdl_fmt = SDL_PIXELFORMAT_IYUV;
+        if (render_frame_.format == FramePixelFormat::P010) {
+          sdl_fmt = SDL_PIXELFORMAT_P010;
+        } else if (render_frame_.format == FramePixelFormat::NV12) {
+          sdl_fmt = SDL_PIXELFORMAT_NV12;
+        }
+        const SDL_Colorspace tex_colorspace = current_hdr ? SDL_COLORSPACE_BT2020_LIMITED : SDL_COLORSPACE_BT709_LIMITED;
+        const SDL_PropertiesID tex_props = SDL_CreateProperties();
+        if (tex_props != 0) {
+          SDL_SetNumberProperty(tex_props, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER, static_cast<Sint64>(sdl_fmt));
+          SDL_SetNumberProperty(tex_props, SDL_PROP_TEXTURE_CREATE_ACCESS_NUMBER, SDL_TEXTUREACCESS_STREAMING);
+          SDL_SetNumberProperty(tex_props, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, render_frame_.width);
+          SDL_SetNumberProperty(tex_props, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, render_frame_.height);
+          SDL_SetNumberProperty(tex_props, SDL_PROP_TEXTURE_CREATE_COLORSPACE_NUMBER, static_cast<Sint64>(tex_colorspace));
+          texture_ = SDL_CreateTextureWithProperties(renderer_, tex_props);
+          SDL_DestroyProperties(tex_props);
+        }
+        if (texture_ != nullptr) {
+          SDL_SetTextureScaleMode(texture_, SDL_SCALEMODE_LINEAR);
+          texture_width_ = render_frame_.width;
+          texture_height_ = render_frame_.height;
+          texture_format_ = render_frame_.format;
+          texture_hdr_ = current_hdr;
+        } else {
+          std::fprintf(
+            stderr,
+            "[player] SDL_CreateTextureWithProperties failed (%dx%d fmt=%d hdr=%s): %s\n",
+            render_frame_.width,
+            render_frame_.height,
+            static_cast<int>(render_frame_.format),
+            current_hdr ? "true" : "false",
+            SDL_GetError()
+          );
+          std::fflush(stderr);
+          texture_width_ = 0;
+          texture_height_ = 0;
+          texture_format_ = FramePixelFormat::None;
+          texture_hdr_ = false;
+        }
+      }
+
+      if (texture_ != nullptr) {
+        if (render_frame_.format == FramePixelFormat::P010 || render_frame_.format == FramePixelFormat::NV12) {
+          SDL_UpdateNVTexture(
+            texture_,
+            nullptr,
+            render_frame_.y_plane.data(),
+            render_frame_.y_pitch,
+            render_frame_.u_or_uv_plane.data(),
+            render_frame_.uv_pitch
+          );
+        } else {
+          SDL_UpdateYUVTexture(
+            texture_,
+            nullptr,
+            render_frame_.y_plane.data(),
+            render_frame_.y_pitch,
+            render_frame_.u_or_uv_plane.data(),
+            render_frame_.uv_pitch,
+            render_frame_.v_plane.data(),
+            render_frame_.uv_pitch
+          );
+        }
+      }
+    }
+
+    int out_w = 0;
+    int out_h = 0;
+    SDL_GetCurrentRenderOutputSize(renderer_, &out_w, &out_h);
+    SDL_SetRenderDrawColor(renderer_, 0, 0, 0, 255);
+    SDL_RenderClear(renderer_);
+    if (texture_ != nullptr && texture_width_ > 0 && texture_height_ > 0) {
+      const SDL_Rect dst = compute_video_dst_rect(out_w, out_h, texture_width_, texture_height_);
+      const SDL_FRect dst_f {
+        static_cast<float>(dst.x),
+        static_cast<float>(dst.y),
+        static_cast<float>(dst.w),
+        static_cast<float>(dst.h),
+      };
+      SDL_RenderTexture(renderer_, texture_, nullptr, &dst_f);
+    }
+    // Measure client upload + draw submission time before HUD drawing and VSync present wait.
+    if (got_frame) {
+      const auto render_us = std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now() - render_start
+      ).count();
+      if (render_us >= 0) {
+        render_time_us_sum_ += static_cast<uint64_t>(render_us);
+        render_time_samples_ += 1;
+      }
+    }
+    if (show_stats_overlay_) {
+      OverlayMetrics metrics;
+      metrics.width = last_stats_.width > 0 ? last_stats_.width : (texture_width_ > 0 ? texture_width_ : active_start_.width);
+      metrics.height = last_stats_.height > 0 ? last_stats_.height : (texture_height_ > 0 ? texture_height_ : active_start_.height);
+      metrics.rx_fps = last_stats_.fps;
+      metrics.dec_fps = last_stats_.decoded_fps;
+      metrics.pending_frames = last_stats_.pending_frames;
+      metrics.rtt_ms = last_stats_.rtt_ms;
+      metrics.rtt_variance_ms = last_stats_.rtt_variance_ms;
+      metrics.bitrate_mbps = measured_bitrate_mbps_;
+      metrics.frame_loss_pct = last_stats_.frame_loss_pct;
+      metrics.total_dropped_frames = last_stats_.dropped_frames;
+      metrics.rtp_video_pps = last_stats_.rtp_video_pps;
+      metrics.rtp_fec_pps = last_stats_.rtp_fec_pps;
+      metrics.stall_detected = stall_detected_;
+      metrics.host_latency_ms = last_stats_.host_latency_ms;
+      metrics.decode_latency_ms = last_stats_.decode_latency_ms;
+      metrics.render_latency_ms = last_stats_.render_latency_ms;
+      metrics.codec_label = video_format_label(active_video_format_.load(std::memory_order_acquire));
+      metrics.hardware_decode = video_decoder_.using_hardware();
+      metrics.hdr_active = current_hdr;
+      metrics.is_10bit = video_decoder_.is_10bit();
+      render_stats_overlay(renderer_, out_w, out_h, metrics);
+    }
+    SDL_RenderPresent(renderer_);
+  }
+
+  void PlayerApp::maybe_emit_stats() {
+    if (!streaming_.load(std::memory_order_acquire)) {
+      return;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    if (!stats_clock_initialized_) {
+      // Anchor the first stats interval once streaming begins so handshake time doesn't skew tick #1.
+      last_stats_time_ = now;
+      stats_clock_initialized_ = true;
+      (void) video_decoder_.take_stats();
+      RTP_VIDEO_STATS baseline {};
+      LiGetRTPVideoStats(&baseline);
+      last_rtp_video_packets_ = baseline.packetCountVideo;
+      last_rtp_fec_packets_ = baseline.packetCountFec;
+      render_time_us_sum_ = 0;
+      render_time_samples_ = 0;
+      return;
+    }
+
+    const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - last_stats_time_).count();
+    if (elapsed_ms < 1000) {
+      return;
+    }
+
+    const double elapsed_sec = static_cast<double>(elapsed_ms) / 1000.0;
+    const VideoDecodeStats dec_stats = video_decoder_.take_stats();
+
+    uint32_t rtt_ms = 0;
+    uint32_t rtt_var = 0;
+    LiGetEstimatedRttInfo(&rtt_ms, &rtt_var);
+
+    RTP_VIDEO_STATS rtp_stats {};
+    LiGetRTPVideoStats(&rtp_stats);
+    const uint32_t delta_video_pkts = rtp_stats.packetCountVideo - last_rtp_video_packets_;
+    const uint32_t delta_fec_pkts = rtp_stats.packetCountFec - last_rtp_fec_packets_;
+    last_rtp_video_packets_ = rtp_stats.packetCountVideo;
+    last_rtp_fec_packets_ = rtp_stats.packetCountFec;
+
+    const int pending_frames = std::max(0, LiGetPendingVideoFrames());
+
+    double frame_loss_pct = 0.0;
+    bool stall_detected = false;
+    const uint64_t total_expected = dec_stats.received_frames + dec_stats.dropped_frames;
+    if (total_expected > 0) {
+      frame_loss_pct = (static_cast<double>(dec_stats.dropped_frames) * 100.0) / static_cast<double>(total_expected);
+    } else if (delta_video_pkts > 0) {
+      // RTP video packets arrived during this interval yet zero complete frames assembled (FEC blackout).
+      frame_loss_pct = 100.0;
+      stall_detected = true;
+    }
+    stall_detected_ = stall_detected;
+
+    double render_latency_ms = 0.0;
+    if (render_time_samples_ > 0) {
+      render_latency_ms = static_cast<double>(render_time_us_sum_) / (1000.0 * static_cast<double>(render_time_samples_));
+    }
+    render_time_us_sum_ = 0;
+    render_time_samples_ = 0;
+
+    measured_bitrate_mbps_ = (static_cast<double>(dec_stats.received_bytes) * 8.0) / (elapsed_sec * 1000000.0);
+
+    PlayerStats stats;
+    stats.fps = static_cast<double>(dec_stats.received_frames) / elapsed_sec;
+    stats.decoded_fps = static_cast<double>(dec_stats.decoded_frames) / elapsed_sec;
+    stats.rtt_ms = rtt_ms;
+    stats.width = video_decoder_.active_width() > 0 ? video_decoder_.active_width() : active_start_.width;
+    stats.height = video_decoder_.active_height() > 0 ? video_decoder_.active_height() : active_start_.height;
+    stats.rtt_variance_ms = rtt_var;
+    stats.bitrate_mbps = measured_bitrate_mbps_;
+    stats.frame_loss_pct = frame_loss_pct;
+    stats.dropped_frames = dec_stats.total_dropped_frames;
+    stats.rtp_video_pps = static_cast<double>(delta_video_pkts) / elapsed_sec;
+    stats.rtp_fec_pps = static_cast<double>(delta_fec_pkts) / elapsed_sec;
+    stats.pending_frames = pending_frames;
+    stats.host_latency_ms = dec_stats.host_latency_ms;
+    stats.decode_latency_ms = dec_stats.decode_latency_ms;
+    stats.render_latency_ms = render_latency_ms;
+    last_stats_ = stats;
+    shared_->emitter->emit_stats(stats);
+    last_stats_time_ = now;
+    // Only force an idle redraw when no frames decoded in this interval; active streams
+    // pick up the refreshed HUD values on the next decoded frame without adding a VSync stall.
+    if (show_stats_overlay_ && dec_stats.decoded_frames == 0) {
+      render_if_needed(true);
+    }
+  }
+
+  void PlayerApp::add_gamepad(SDL_JoystickID instance_id) {
+    SDL_Gamepad *controller = SDL_OpenGamepad(instance_id);
+    if (controller == nullptr) {
+      return;
+    }
+    const SDL_JoystickID opened_id = SDL_GetGamepadID(controller);
+    int free_slot = -1;
+    uint16_t mask = 0;
+    {
+      std::lock_guard<std::mutex> lock(gamepads_mutex_);
+      if (find_gamepad_slot(opened_id) >= 0) {
+        SDL_CloseGamepad(controller);
+        return;
+      }
+      for (int i = 0; i < static_cast<int>(gamepads_.size()); ++i) {
+        if (gamepads_[i].controller == nullptr) {
+          free_slot = i;
+          break;
+        }
+      }
+      if (free_slot < 0) {
+        SDL_CloseGamepad(controller);
+        return;
+      }
+
+      gamepads_[free_slot] = GamepadSlot {};
+      gamepads_[free_slot].controller = controller;
+      gamepads_[free_slot].instance_id = opened_id;
+      mask = active_gamepad_mask();
+    }
+
+    if (streaming_.load(std::memory_order_acquire)) {
+      LiSendControllerArrivalEvent(
+        static_cast<uint8_t>(free_slot),
+        mask,
+        LI_CTYPE_XBOX,
+        0xFFFF,
+        LI_CCAP_ANALOG_TRIGGERS | LI_CCAP_RUMBLE
+      );
+      send_gamepad_state(free_slot);
+    }
+  }
+
+  void PlayerApp::remove_gamepad(SDL_JoystickID instance_id) {
+    int slot = -1;
+    uint16_t mask = 0;
+    {
+      std::lock_guard<std::mutex> lock(gamepads_mutex_);
+      slot = find_gamepad_slot(instance_id);
+      if (slot < 0) {
+        return;
+      }
+      SDL_CloseGamepad(gamepads_[slot].controller);
+      gamepads_[slot] = GamepadSlot {};
+      mask = active_gamepad_mask();
+    }
+
+    if (streaming_.load(std::memory_order_acquire)) {
+      LiSendMultiControllerEvent(
+        static_cast<uint8_t>(slot),
+        mask,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      );
+    }
+  }
+
+  int PlayerApp::find_gamepad_slot(SDL_JoystickID instance_id) const {
+    for (int i = 0; i < static_cast<int>(gamepads_.size()); ++i) {
+      if (gamepads_[i].controller != nullptr && gamepads_[i].instance_id == instance_id) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  uint16_t PlayerApp::active_gamepad_mask() const {
+    uint16_t mask = 0;
+    for (int i = 0; i < static_cast<int>(gamepads_.size()); ++i) {
+      if (gamepads_[i].controller != nullptr) {
+        mask |= static_cast<uint16_t>(1U << i);
+      }
+    }
+    return mask;
+  }
+
+  void PlayerApp::send_gamepad_state(int slot_index) {
+    if (!streaming_.load(std::memory_order_acquire) || slot_index < 0 || slot_index >= static_cast<int>(gamepads_.size())) {
+      return;
+    }
+    const auto &gp = gamepads_[slot_index];
+    LiSendMultiControllerEvent(
+      static_cast<uint8_t>(slot_index),
+      active_gamepad_mask(),
+      gp.buttons,
+      gp.left_trigger,
+      gp.right_trigger,
+      gp.lx,
+      gp.ly,
+      gp.rx,
+      gp.ry
+    );
+  }
+
+  void PlayerApp::cb_stage_starting(int stage) {
+    auto *self = g_active_player.load(std::memory_order_acquire);
+    if (self == nullptr) {
+      return;
+    }
+    const char *name = LiGetStageName(stage);
+    self->shared_->emitter->emit_state("connecting", name != nullptr ? name : "Connecting");
+  }
+
+  void PlayerApp::cb_stage_complete(int /*stage*/) {
+  }
+
+  void PlayerApp::cb_stage_failed(int stage, int error_code) {
+    auto *self = g_active_player.load(std::memory_order_acquire);
+    if (self == nullptr) {
+      return;
+    }
+    const char *name = LiGetStageName(stage);
+    std::fprintf(
+      stderr,
+      "[player] stage failed: %s (stage=%d, error=%d)\n",
+      name != nullptr ? name : "unknown",
+      stage,
+      error_code
+    );
+    std::fflush(stderr);
+    if (!self->shared_->stop_requested.load(std::memory_order_acquire) && !self->terminal_event_emitted_.exchange(true)) {
+      std::string msg = std::string("Stage ") + (name != nullptr ? name : std::to_string(stage)) +
+                        " failed (error " + std::to_string(error_code) + ")";
+      self->shared_->emitter->emit_error("STAGE_FAILED", msg);
+      self->exit_code_.store(1, std::memory_order_release);
+    }
+    self->shared_->stop_requested.store(true, std::memory_order_release);
+    push_sdl_wake_event(self->shared_);
+  }
+
+  void PlayerApp::cb_connection_started() {
+    auto *self = g_active_player.load(std::memory_order_acquire);
+    if (self == nullptr) {
+      return;
+    }
+    std::fprintf(stderr, "[player] connection started\n");
+    std::fflush(stderr);
+    self->streaming_.store(true, std::memory_order_release);
+    self->shared_->emitter->emit_state("streaming", "Streaming");
+    push_sdl_wake_event(self->shared_);
+  }
+
+  void PlayerApp::cb_connection_terminated(int error_code) {
+    auto *self = g_active_player.load(std::memory_order_acquire);
+    if (self == nullptr) {
+      return;
+    }
+    std::fprintf(stderr, "[player] connection terminated (code=%d)\n", error_code);
+    std::fflush(stderr);
+    self->streaming_.store(false, std::memory_order_release);
+    if (!self->terminal_event_emitted_.exchange(true)) {
+      if (error_code == ML_ERROR_GRACEFUL_TERMINATION) {
+        self->shared_->emitter->emit_state("stopped", "Stream ended by host");
+      } else {
+        self->shared_->emitter->emit_error(
+          "CONNECTION_TERMINATED",
+          "Connection terminated (error " + std::to_string(error_code) + ")"
+        );
+        self->exit_code_.store(1, std::memory_order_release);
+      }
+    }
+    self->shared_->stop_requested.store(true, std::memory_order_release);
+    push_sdl_wake_event(self->shared_);
+  }
+
+  void PlayerApp::cb_log_message(const char *format, ...) {
+    va_list args;
+    va_start(args, format);
+    std::vfprintf(stderr, format, args);
+    va_end(args);
+  }
+
+  void PlayerApp::cb_set_hdr_mode(bool hdr_enabled) {
+    auto *self = g_active_player.load(std::memory_order_acquire);
+    if (self == nullptr) {
+      return;
+    }
+    self->hdr_active_.store(hdr_enabled, std::memory_order_release);
+    std::fprintf(stderr, "[player] HDR mode %s by host\n", hdr_enabled ? "enabled" : "disabled");
+    std::fflush(stderr);
+    push_sdl_wake_event(self->shared_);
+  }
+
+  void PlayerApp::cb_rumble(unsigned short controller_number, unsigned short low_freq, unsigned short high_freq) {
+    auto *self = g_active_player.load(std::memory_order_acquire);
+    if (self == nullptr || controller_number >= self->gamepads_.size()) {
+      return;
+    }
+    std::lock_guard<std::mutex> lock(self->gamepads_mutex_);
+    if (SDL_Gamepad *ctrl = self->gamepads_[controller_number].controller; ctrl != nullptr) {
+      SDL_RumbleGamepad(ctrl, low_freq, high_freq, 10000);
+    }
+  }
+
+  void PlayerApp::cb_rumble_triggers(uint16_t controller_number, uint16_t left_trigger, uint16_t right_trigger) {
+    auto *self = g_active_player.load(std::memory_order_acquire);
+    if (self == nullptr || controller_number >= self->gamepads_.size()) {
+      return;
+    }
+    std::lock_guard<std::mutex> lock(self->gamepads_mutex_);
+    if (SDL_Gamepad *ctrl = self->gamepads_[controller_number].controller; ctrl != nullptr) {
+      SDL_RumbleGamepadTriggers(ctrl, left_trigger, right_trigger, 10000);
+    }
+  }
+
+  int PlayerApp::cb_video_setup(int video_format, int width, int height, int redraw_rate, void *context, int /*dr_flags*/) {
+    auto *self = static_cast<PlayerApp *>(context);
+    if (self == nullptr) {
+      self = g_active_player.load(std::memory_order_acquire);
+    }
+    if (self == nullptr) {
+      return -1;
+    }
+    self->active_video_format_.store(video_format, std::memory_order_release);
+    return self->video_decoder_.setup(video_format, width, height, redraw_rate);
+  }
+
+  void PlayerApp::cb_video_start() {
+  }
+
+  void PlayerApp::cb_video_stop() {
+  }
+
+  void PlayerApp::cb_video_cleanup() {
+    auto *self = g_active_player.load(std::memory_order_acquire);
+    if (self != nullptr) {
+      self->video_decoder_.cleanup();
+    }
+  }
+
+  int PlayerApp::cb_video_submit(PDECODE_UNIT decode_unit) {
+    auto *self = g_active_player.load(std::memory_order_acquire);
+    return self != nullptr ? self->video_decoder_.submit_decode_unit(decode_unit) : DR_OK;
+  }
+
+  int PlayerApp::cb_audio_init(
+    int audio_config,
+    const POPUS_MULTISTREAM_CONFIGURATION opus_config,
+    void *context,
+    int /*ar_flags*/
+  ) {
+    auto *self = static_cast<PlayerApp *>(context);
+    if (self == nullptr) {
+      self = g_active_player.load(std::memory_order_acquire);
+    }
+    return self != nullptr ? self->audio_player_.init(audio_config, opus_config) : -1;
+  }
+
+  void PlayerApp::cb_audio_start() {
+  }
+
+  void PlayerApp::cb_audio_stop() {
+  }
+
+  void PlayerApp::cb_audio_cleanup() {
+    auto *self = g_active_player.load(std::memory_order_acquire);
+    if (self != nullptr) {
+      self->audio_player_.cleanup();
+    }
+  }
+
+  void PlayerApp::cb_audio_decode_and_play(char *sample_data, int sample_length) {
+    auto *self = g_active_player.load(std::memory_order_acquire);
+    if (self != nullptr) {
+      self->audio_player_.decode_and_play(sample_data, sample_length);
+    }
+  }
+
+}  // namespace sidelantern::player

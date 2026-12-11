@@ -21,11 +21,16 @@ public static class SetupFirewallTest
         try
         {
             var setup = Assembly.LoadFrom(Path.GetFullPath(args[0]));
-            var add = setup.GetType("SetupSupport", true).GetMethod("AddRule", BindingFlags.Static | BindingFlags.NonPublic);
-            string engine = Path.Combine(Path.GetDirectoryName(setup.Location), "engine", "sunshine.exe");
+            var setupType = setup.GetType("SetupSupport", true);
+            var add = setupType.GetMethod("AddRule", BindingFlags.Static | BindingFlags.NonPublic);
+            var addApp = setupType.GetMethod("AddAppRule", BindingFlags.Static | BindingFlags.NonPublic);
+            string engineDir = Path.Combine(Path.GetDirectoryName(setup.Location), "engine");
+            string engine = Path.Combine(engineDir, "sunshine.exe");
+            string tsnet = Path.Combine(engineDir, "side-lantern-tsnet.exe");
             Verify(add, engine, "SideLantern-Host-In-TCP", 6, "47984,47989,48010");
             Verify(add, engine, "SideLantern-Host-In-UDP", 17, "47998-48000,48002");
-            Console.WriteLine("Both SideLantern rules allow direct streaming on all network profiles and scope access to the engine and streaming ports.");
+            VerifyApp(addApp, tsnet, "SideLantern-Tsnet-In-UDP", 17, "41642-41649");
+            Console.WriteLine("All SideLantern firewall rules allow direct streaming and tsnet UDP hole punching on all network profiles.");
             return 0;
         }
         catch (Exception error)
@@ -40,8 +45,19 @@ public static class SetupFirewallTest
     {
         var rules = new RecordingRules();
         add.Invoke(null, new object[] { rules, name, protocol, ports });
-        dynamic rule = rules.Rule;
-        if (rule.Name != name || rule.Grouping != "SideLantern Windows Host" || rule.ApplicationName != engine ||
+        AssertRule(rules.Rule, engine, name, protocol, ports);
+    }
+
+    private static void VerifyApp(MethodInfo addApp, string appPath, string name, int protocol, string ports)
+    {
+        var rules = new RecordingRules();
+        addApp.Invoke(null, new object[] { rules, name, appPath, protocol, ports });
+        AssertRule(rules.Rule, appPath, name, protocol, ports);
+    }
+
+    private static void AssertRule(dynamic rule, string appPath, string name, int protocol, string ports)
+    {
+        if (rule.Name != name || rule.Grouping != "SideLantern Windows Host" || rule.ApplicationName != appPath ||
             rule.Protocol != protocol || rule.LocalPorts != ports || rule.Direction != 1 || rule.Action != 1 ||
             rule.RemoteAddresses != "*" || rule.Profiles != 0x7fffffff || !rule.Enabled)
             throw new InvalidOperationException("Unexpected firewall defaults for " + name + " (remote addresses: " + rule.RemoteAddresses + ", profiles: " + rule.Profiles + ").");

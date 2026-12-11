@@ -1,0 +1,394 @@
+const crypto = require('node:crypto');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+
+const DEFAULT_HOST_PORT = 47989;
+const PRESET_RESOLUTIONS = Object.freeze([
+  '1280x720',
+  '1920x1080',
+  '2560x1440',
+  '2560x1600',
+  '3440x1440',
+  '3840x2160'
+]);
+const MIN_RESOLUTION_WIDTH = 640;
+const MAX_RESOLUTION_WIDTH = 7680;
+const MIN_RESOLUTION_HEIGHT = 360;
+const MAX_RESOLUTION_HEIGHT = 4320;
+const VALID_FPS = [30, 60, 120];
+const VALID_CODECS = ['auto', 'h264', 'hevc', 'av1'];
+const VALID_DISPLAY_MODES = ['primary', 'secondary', 'extend'];
+const VALID_MOUSE_MODES = ['relative', 'absolute'];
+const VALID_WINDOW_MODES = ['windowed', 'fullscreen'];
+const VALID_ROUTES = ['lan', 'tailscale', 'manual'];
+
+const DEFAULT_STREAM_SETTINGS = Object.freeze({
+  resolution: '2560x1440',
+  fps: 60,
+  bitrateKbps: 20000,
+  remoteBitrateKbps: 30000,
+  codec: 'auto',
+  hdr: false,
+  displayMode: 'primary',
+  captureSystemKeys: false,
+  showStatsOverlay: false,
+  mouseMode: 'relative',
+  windowMode: 'windowed',
+  hostAudio: false
+});
+
+function parseAndValidateResolution(raw) {
+  if (typeof raw !== 'string') {
+    throw new Error(`无效的分辨率设置（请使用 宽x高 格式，例如 1920x1080）：${raw}`);
+  }
+  const trimmed = raw.trim();
+  const match = /^(\d+)\s*[xX×]\s*(\d+)$/.exec(trimmed);
+  if (!match) {
+    throw new Error(`无效的分辨率格式（请使用 宽x高，例如 1920x1080）：${raw}`);
+  }
+  const width = Number(match[1]);
+  const height = Number(match[2]);
+  if (
+    !Number.isInteger(width) ||
+    !Number.isInteger(height) ||
+    width < MIN_RESOLUTION_WIDTH ||
+    width > MAX_RESOLUTION_WIDTH ||
+    height < MIN_RESOLUTION_HEIGHT ||
+    height > MAX_RESOLUTION_HEIGHT
+  ) {
+    throw new Error(
+      `分辨率超出支持范围（宽 ${MIN_RESOLUTION_WIDTH}–${MAX_RESOLUTION_WIDTH}，高 ${MIN_RESOLUTION_HEIGHT}–${MAX_RESOLUTION_HEIGHT}）：${width}x${height}`
+    );
+  }
+  if (width % 2 !== 0 || height % 2 !== 0) {
+    throw new Error(`视频编码器要求分辨率的宽和高必须为偶数：${width}x${height}`);
+  }
+  return {
+    width,
+    height,
+    normalized: `${width}x${height}`
+  };
+}
+
+function validateStreamSettings(input, base = DEFAULT_STREAM_SETTINGS) {
+  const merged = { ...DEFAULT_STREAM_SETTINGS, ...base, ...(input || {}) };
+  const { normalized: resolution } = parseAndValidateResolution(merged.resolution);
+  const fps = Number(merged.fps);
+  if (!VALID_FPS.includes(fps)) {
+    throw new Error(`无效的帧率设置：${merged.fps}`);
+  }
+  const bitrateKbps = Math.round(Number(merged.bitrateKbps));
+  if (!Number.isFinite(bitrateKbps) || bitrateKbps < 2000 || bitrateKbps > 150000) {
+    throw new Error(`局域网码率必须在 2000–150000 Kbps 之间：${merged.bitrateKbps}`);
+  }
+  const remoteBitrateKbps = Math.round(Number(merged.remoteBitrateKbps));
+  if (!Number.isFinite(remoteBitrateKbps) || remoteBitrateKbps < 2000 || remoteBitrateKbps > 150000) {
+    throw new Error(`远程码率必须在 2000–150000 Kbps 之间：${merged.remoteBitrateKbps}`);
+  }
+  if (!VALID_CODECS.includes(merged.codec)) {
+    throw new Error(`无效的解码器偏好：${merged.codec}`);
+  }
+  if (!VALID_DISPLAY_MODES.includes(merged.displayMode)) {
+    throw new Error(`无效的显示模式：${merged.displayMode}`);
+  }
+  if (!VALID_MOUSE_MODES.includes(merged.mouseMode)) {
+    throw new Error(`无效的鼠标模式：${merged.mouseMode}`);
+  }
+  if (!VALID_WINDOW_MODES.includes(merged.windowMode)) {
+    throw new Error(`无效的窗口模式：${merged.windowMode}`);
+  }
+  return {
+    resolution,
+    fps,
+    bitrateKbps,
+    remoteBitrateKbps,
+    codec: merged.codec,
+    hdr: Boolean(merged.hdr),
+    displayMode: merged.displayMode,
+    captureSystemKeys: Boolean(merged.captureSystemKeys),
+    showStatsOverlay: Boolean(merged.showStatsOverlay),
+    mouseMode: merged.mouseMode,
+    windowMode: merged.windowMode,
+    hostAudio: Boolean(merged.hostAudio)
+  };
+}
+
+function resolveStreamBitrateKbps(streamSettings, route) {
+  const settings = streamSettings || DEFAULT_STREAM_SETTINGS;
+  if (route === 'tailscale') {
+    return Number.isFinite(settings.remoteBitrateKbps)
+      ? settings.remoteBitrateKbps
+      : DEFAULT_STREAM_SETTINGS.remoteBitrateKbps;
+  }
+  return Number.isFinite(settings.bitrateKbps)
+    ? settings.bitrateKbps
+    : DEFAULT_STREAM_SETTINGS.bitrateKbps;
+}
+
+function normalizeHostEntry(raw) {
+  if (!raw || typeof raw !== 'object') throw new Error('无效的远程设备信息。');
+  const address = typeof raw.address === 'string' ? raw.address.trim() : '';
+  if (!address || address.length > 253 || /[\s/\\]/.test(address)) {
+    throw new Error('请输入有效的 IP 地址或主机名。');
+  }
+  const port = raw.port === undefined || raw.port === null || raw.port === ''
+    ? DEFAULT_HOST_PORT
+    : Number(raw.port);
+  if (!Number.isInteger(port) || port < 1024 || port > 65000) {
+    throw new Error('端口必须在 1024 到 65000 之间。');
+  }
+  const httpsPort = Number.isInteger(raw.httpsPort) && raw.httpsPort >= 1 && raw.httpsPort <= 65535
+    ? raw.httpsPort
+    : port - 5;
+  const name = (typeof raw.name === 'string' ? raw.name.trim() : '').slice(0, 64) || address;
+  const route = VALID_ROUTES.includes(raw.route) ? raw.route : 'manual';
+  const id = typeof raw.id === 'string' && raw.id.trim()
+    ? raw.id.trim()
+    : `host:${crypto.randomBytes(6).toString('hex')}`;
+
+  return {
+    id,
+    name,
+    address,
+    port,
+    httpsPort,
+    route,
+    uniqueId: typeof raw.uniqueId === 'string' ? raw.uniqueId.trim() : '',
+    platform: typeof raw.platform === 'string' ? raw.platform.trim().toLowerCase() : '',
+    paired: Boolean(raw.paired),
+    serverCertPem: typeof raw.serverCertPem === 'string' ? raw.serverCertPem : '',
+    manual: Boolean(raw.manual),
+    lastConnectedAt: Number.isFinite(raw.lastConnectedAt) ? raw.lastConnectedAt : 0
+  };
+}
+
+function parseResolution(resolution) {
+  try {
+    const { width, height } = parseAndValidateResolution(resolution);
+    return { width, height };
+  } catch {
+    const [w, h] = String(resolution || '2560x1440').split('x').map(Number);
+    if (Number.isInteger(w) && Number.isInteger(h) && w > 0 && h > 0) {
+      return { width: w, height: h };
+    }
+    return { width: 2560, height: 1440 };
+  }
+}
+
+function createClientStore({ dataDirectory, onChange = () => {} }) {
+  const storeFile = path.join(dataDirectory, 'client-state.json');
+  const legacyHostStateFile = path.join(dataDirectory, 'host', 'config', 'sunshine_state.json');
+
+  let state = {
+    allowRemoteControl: false,
+    migratedFromLegacyHost: false,
+    recentHostId: null,
+    hosts: [],
+    streamSettings: { ...DEFAULT_STREAM_SETTINGS }
+  };
+  let writeQueue = Promise.resolve();
+
+  function cloneState() {
+    return {
+      allowRemoteControl: state.allowRemoteControl,
+      migratedFromLegacyHost: state.migratedFromLegacyHost,
+      recentHostId: state.recentHostId,
+      hosts: state.hosts.map(h => ({ ...h })),
+      streamSettings: { ...state.streamSettings }
+    };
+  }
+
+  async function persist() {
+    await fs.mkdir(dataDirectory, { recursive: true });
+    const tmpFile = `${storeFile}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+    await fs.writeFile(tmpFile, JSON.stringify(state, null, 2), { mode: 0o600 });
+    await fs.rename(tmpFile, storeFile);
+  }
+
+  function enqueue(operation) {
+    const job = writeQueue.then(async () => {
+      const result = await operation();
+      onChange(cloneState());
+      return result;
+    });
+    writeQueue = job.catch(() => {});
+    return job;
+  }
+
+  async function legacyHostExists() {
+    try {
+      await fs.access(legacyHostStateFile);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  return {
+    getState: cloneState,
+
+    async load() {
+      try {
+        const raw = JSON.parse(await fs.readFile(storeFile, 'utf8'));
+        const hosts = Array.isArray(raw.hosts)
+          ? raw.hosts.map((entry) => {
+              try {
+                return normalizeHostEntry(entry);
+              } catch {
+                return null;
+              }
+            }).filter(Boolean)
+          : [];
+        let streamSettings = { ...DEFAULT_STREAM_SETTINGS };
+        try {
+          streamSettings = validateStreamSettings(raw.streamSettings);
+        } catch {
+          // Keep safe defaults if persisted streamSettings has an invalid field.
+        }
+        state = {
+          allowRemoteControl: raw.allowRemoteControl === true,
+          migratedFromLegacyHost: raw.migratedFromLegacyHost === true,
+          recentHostId: typeof raw.recentHostId === 'string' ? raw.recentHostId : null,
+          hosts,
+          streamSettings
+        };
+      } catch (error) {
+        if (error.code !== 'ENOENT') {
+          console.error('Could not read client store, using defaults:', error.message);
+        }
+        const upgraded = await legacyHostExists();
+        state = {
+          allowRemoteControl: upgraded,
+          migratedFromLegacyHost: upgraded,
+          recentHostId: null,
+          hosts: [],
+          streamSettings: { ...DEFAULT_STREAM_SETTINGS }
+        };
+        if (upgraded) {
+          await persist().catch(() => {});
+        }
+      }
+      onChange(cloneState());
+      return cloneState();
+    },
+
+    setAllowRemoteControl(enabled) {
+      return enqueue(async () => {
+        state = { ...state, allowRemoteControl: Boolean(enabled) };
+        await persist();
+        return cloneState();
+      });
+    },
+
+    updateStreamSettings(patch) {
+      return enqueue(async () => {
+        const next = validateStreamSettings(patch, state.streamSettings);
+        state = { ...state, streamSettings: next };
+        await persist();
+        return cloneState();
+      });
+    },
+
+    upsertHost(rawHost) {
+      return enqueue(async () => {
+        const normalized = normalizeHostEntry(rawHost);
+        const existingIndex = state.hosts.findIndex(h =>
+          h.id === normalized.id ||
+          (normalized.uniqueId && h.uniqueId && h.uniqueId === normalized.uniqueId) ||
+          (h.address.toLowerCase() === normalized.address.toLowerCase() && h.port === normalized.port)
+        );
+        let saved;
+        if (existingIndex >= 0) {
+          const prev = state.hosts[existingIndex];
+          saved = {
+            ...prev,
+            ...normalized,
+            id: prev.id,
+            paired: normalized.paired || prev.paired,
+            serverCertPem: normalized.serverCertPem || prev.serverCertPem,
+            uniqueId: normalized.uniqueId || prev.uniqueId,
+            platform: normalized.platform || prev.platform,
+            manual: normalized.manual || prev.manual,
+            lastConnectedAt: normalized.lastConnectedAt || prev.lastConnectedAt
+          };
+          const nextHosts = state.hosts.slice();
+          nextHosts[existingIndex] = saved;
+          state = { ...state, hosts: nextHosts };
+        } else {
+          saved = normalized;
+          state = { ...state, hosts: [saved, ...state.hosts] };
+        }
+        await persist();
+        return { ...saved };
+      });
+    },
+
+    removeHost(id) {
+      return enqueue(async () => {
+        const nextHosts = state.hosts.filter(h => h.id !== id);
+        const recentHostId = state.recentHostId === id ? null : state.recentHostId;
+        state = { ...state, hosts: nextHosts, recentHostId };
+        await persist();
+        return cloneState();
+      });
+    },
+
+    markHostPaired(id, details) {
+      return enqueue(async () => {
+        const idx = state.hosts.findIndex(h => h.id === id);
+        if (idx < 0) throw new Error('找不到需要配对的远程设备。');
+        const nextHosts = state.hosts.slice();
+        nextHosts[idx] = {
+          ...nextHosts[idx],
+          paired: true,
+          serverCertPem: details.serverCertPem || nextHosts[idx].serverCertPem,
+          uniqueId: details.uniqueId || nextHosts[idx].uniqueId,
+          name: details.hostname && nextHosts[idx].name === nextHosts[idx].address ? details.hostname : nextHosts[idx].name,
+          platform: details.platform || nextHosts[idx].platform,
+          httpsPort: details.httpsPort || nextHosts[idx].httpsPort
+        };
+        state = { ...state, hosts: nextHosts };
+        await persist();
+        return { ...nextHosts[idx] };
+      });
+    },
+
+    markHostUnpaired(id) {
+      return enqueue(async () => {
+        const idx = state.hosts.findIndex(h => h.id === id);
+        if (idx < 0) return cloneState();
+        const nextHosts = state.hosts.slice();
+        nextHosts[idx] = {
+          ...nextHosts[idx],
+          paired: false,
+          serverCertPem: ''
+        };
+        state = { ...state, hosts: nextHosts };
+        await persist();
+        return cloneState();
+      });
+    },
+
+    markRecentHost(id) {
+      return enqueue(async () => {
+        const nowTs = Date.now();
+        const nextHosts = state.hosts.map(h => (h.id === id ? { ...h, lastConnectedAt: nowTs } : h));
+        state = { ...state, recentHostId: id, hosts: nextHosts };
+        await persist();
+        return cloneState();
+      });
+    }
+  };
+}
+
+module.exports = {
+  DEFAULT_HOST_PORT,
+  DEFAULT_STREAM_SETTINGS,
+  PRESET_RESOLUTIONS,
+  createClientStore,
+  normalizeHostEntry,
+  parseAndValidateResolution,
+  parseResolution,
+  resolveStreamBitrateKbps,
+  validateStreamSettings
+};

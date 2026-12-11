@@ -158,3 +158,164 @@ test('createTailscaleController surfaces unexpected helper crashes', async (t) =
   assert.equal(controller.getState().phase, 'error');
   assert.match(controller.getState().error, /意外退出/);
 });
+
+test('createTailscaleController supports bidirectional setHosting, refreshPeers, probeHost, selectTarget, and clearTarget', async (t) => {
+  const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'sl-tsnet-bi-')));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+
+  let proc;
+  const controller = createTailscaleController({
+    binaryPath: '/usr/local/bin/side-lantern-tsnet',
+    stateDirectory: dir,
+    port: 47989,
+    hostname: 'macbook-sl-server',
+    initialHostingEnabled: false,
+    spawn() {
+      proc = new FakeHelperProcess();
+      return proc;
+    }
+  });
+
+  await controller.setEnabled(true);
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(proc.commands[0], {
+    type: 'start',
+    stateDir: dir,
+    hostname: 'macbook-sl-server',
+    basePort: 47989,
+    hostingEnabled: false
+  });
+  assert.equal(controller.getState().hostingEnabled, false);
+
+  proc.emitEvent({
+    type: 'status',
+    phase: 'running',
+    ip: '100.64.0.10',
+    dnsName: 'macbook.tailnet.ts.net',
+    hostname: 'macbook-sl-server',
+    hostingEnabled: false
+  });
+  await new Promise((r) => setImmediate(r));
+
+  await controller.setHosting(true, 47989);
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(proc.commands.at(-1), { type: 'set_hosting', enabled: true, basePort: 47989 });
+  assert.equal(controller.getState().hostingEnabled, true);
+
+  const peersPromise = controller.refreshPeers();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(proc.commands.at(-1).type, 'refresh_peers');
+  proc.emitEvent({
+    type: 'peers',
+    peers: [
+      { id: 'n1', hostname: 'studio-sl-server', dnsName: 'studio.ts.net', ip: '100.64.0.27', os: 'windows', online: true, sideLanternHost: true, connectionMode: 'direct' }
+    ]
+  });
+  const peers = await peersPromise;
+  assert.equal(peers.length, 1);
+  assert.equal(controller.getState().peers[0].sideLanternHost, true);
+
+  const probePromise = controller.probeHost({ targetIp: '100.64.0.27', basePort: 47989, timeoutMs: 1500 });
+  await new Promise((r) => setImmediate(r));
+  const probeCmd = proc.commands.at(-1);
+  assert.equal(probeCmd.type, 'probe_host');
+  assert.equal(probeCmd.targetIp, '100.64.0.27');
+  proc.emitEvent({ type: 'probe_result', requestId: probeCmd.requestId, ok: true });
+  const probeResult = await probePromise;
+  assert.equal(probeResult.ok, true);
+
+  const selectPromise = controller.selectTarget({ targetIp: '100.64.0.27', basePort: 47989 });
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(proc.commands.at(-1), { type: 'select_target', targetIp: '100.64.0.27', basePort: 47989 });
+  proc.emitEvent({
+    type: 'target_ready',
+    targetIp: '100.64.0.27',
+    basePort: 47989,
+    localPorts: { https: 50001, http: 50002, rtsp: 50003, video: 50004, control: 50005, audio: 50006 }
+  });
+  const target = await selectPromise;
+  assert.equal(target.localPorts.http, 50002);
+  assert.equal(controller.getState().activeTarget.targetIp, '100.64.0.27');
+
+  const keyHex = '0123456789ABCDEF0123456789ABCDEF';
+  const keyPromise = controller.setTargetRtspKey(keyHex);
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(proc.commands.at(-1), { type: 'set_target_rtsp_key', riKeyHex: keyHex });
+  proc.emitEvent({ type: 'target_key_ready' });
+  await keyPromise;
+
+  const clearPromise = controller.clearTarget();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(proc.commands.at(-1).type, 'clear_target');
+  proc.emitEvent({ type: 'target_cleared' });
+  await clearPromise;
+  assert.equal(controller.getState().activeTarget, null);
+
+  const teardownPromise = controller.teardown();
+  await new Promise((r) => setImmediate(r));
+  proc.emit('exit', 0, null);
+  await teardownPromise;
+});
+
+test('createTailscaleController forwards stderr chunks and lifecycle/target events to onLog without leaking riKeyHex', async (t) => {
+  const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'sl-tsnet-log-')));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+
+  let proc;
+  const logged = [];
+  const controller = createTailscaleController({
+    binaryPath: '/usr/local/bin/side-lantern-tsnet',
+    stateDirectory: dir,
+    port: 47989,
+    hostname: 'macbook-sl-server',
+    spawn() {
+      proc = new FakeHelperProcess();
+      return proc;
+    },
+    onLog(data, isChunk) {
+      logged.push({ text: Buffer.isBuffer(data) ? data.toString('utf8') : String(data), isChunk });
+    }
+  });
+
+  await controller.setEnabled(true);
+  await new Promise((r) => setImmediate(r));
+
+  proc.stderr.write('tsnet: magicsock listening on :0\n');
+  proc.emitEvent({ type: 'status', phase: 'running', ip: '100.64.0.10', connectionMode: 'direct', hostingEnabled: false });
+  await new Promise((r) => setImmediate(r));
+
+  const secretKey = 'AABBCCDDEEFF00112233445566778899';
+  const selectPromise = controller.selectTarget({ targetIp: '100.64.0.27', basePort: 47989, riKeyHex: secretKey });
+  await new Promise((r) => setImmediate(r));
+  proc.emitEvent({
+    type: 'target_ready',
+    targetIp: '100.64.0.27',
+    basePort: 47989,
+    localPorts: { https: 50001, http: 50002, rtsp: 50003, video: 50004, control: 50005, audio: 50006 }
+  });
+  await selectPromise;
+
+  const keyPromise = controller.setTargetRtspKey(secretKey);
+  await new Promise((r) => setImmediate(r));
+  proc.emitEvent({ type: 'target_key_ready' });
+  await keyPromise;
+
+  const clearPromise = controller.clearTarget();
+  await new Promise((r) => setImmediate(r));
+  proc.emitEvent({ type: 'target_cleared' });
+  await clearPromise;
+
+  const teardownPromise = controller.teardown();
+  await new Promise((r) => setImmediate(r));
+  proc.emit('exit', 0, null);
+  await teardownPromise;
+
+  const combined = logged.map((entry) => entry.text).join('\n');
+  assert.match(combined, /starting tsnet helper/);
+  assert.match(combined, /magicsock listening/);
+  assert.match(combined, /status phase=running ip=100\.64\.0\.10/);
+  assert.match(combined, /target_ready targetIp=100\.64\.0\.27/);
+  assert.match(combined, /target_cleared/);
+  assert.match(combined, /exit code=0/);
+  assert.equal(combined.includes(secretKey), false);
+});

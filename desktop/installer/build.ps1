@@ -6,6 +6,8 @@ param(
     [Parameter(Mandatory)][string] $OutputDirectory,
     [string] $ServiceExecutable,
     [string] $TsnetExecutable,
+    [string] $PlayerExecutable,
+    [string] $PlayerDllDirectory,
     [string] $ViGEmBusInstaller,
     [switch] $WithoutViGEmBus,
     [string] $VirtualDisplayArchive,
@@ -142,7 +144,7 @@ try {
     }
     $renderer = Join-Path $app 'renderer'
     New-Item -ItemType Directory -Path $renderer | Out-Null
-    foreach ($name in @('index.html', 'styles.css', 'i18n.js', 'app.js')) {
+    foreach ($name in @('index.html', 'styles.css', 'i18n.js', 'app.js', 'chevron-light.svg', 'chevron-dark.svg')) {
         Copy-BundleItem (Get-Item -LiteralPath (Join-Path $desktop "renderer\$name")) $renderer
     }
     $engineAssets = Join-Path $engineStage 'assets'
@@ -157,6 +159,32 @@ try {
         $TsnetExecutable = (Resolve-Path -LiteralPath $TsnetExecutable).Path
         Assert-X64Executable $TsnetExecutable
         Copy-Item -LiteralPath $TsnetExecutable -Destination (Join-Path $engineStage 'side-lantern-tsnet.exe')
+    }
+    if ($PlayerExecutable) {
+        $PlayerExecutable = (Resolve-Path -LiteralPath $PlayerExecutable).Path
+        Assert-X64Executable $PlayerExecutable
+        $playerStage = Join-Path $resources 'player'
+        New-Item -ItemType Directory -Path $playerStage -Force | Out-Null
+        Copy-Item -LiteralPath $PlayerExecutable -Destination (Join-Path $playerStage 'sidelantern-player.exe')
+
+        $playerDllDirs = @()
+        $playerExeDir = Split-Path -Parent $PlayerExecutable
+        if ($playerExeDir -and (Test-Path -LiteralPath $playerExeDir -PathType Container)) {
+            $playerDllDirs += $playerExeDir
+        }
+        if ($PlayerDllDirectory) {
+            $resolvedDllDir = (Resolve-Path -LiteralPath $PlayerDllDirectory).Path
+            if ($resolvedDllDir -notin $playerDllDirs) {
+                $playerDllDirs += $resolvedDllDir
+            }
+        }
+        foreach ($dllDir in $playerDllDirs) {
+            foreach ($item in Get-ChildItem -LiteralPath $dllDir -File) {
+                if ($item.Extension -eq '.dll') {
+                    Copy-BundleItem $item $playerStage
+                }
+            }
+        }
     }
     Copy-Item -LiteralPath (Join-Path $repository 'LICENSE') -Destination (Join-Path $engineStage 'LICENSE-Sunshine.txt')
     if ($ServiceExecutable) {
