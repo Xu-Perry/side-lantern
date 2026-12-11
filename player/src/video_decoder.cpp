@@ -5,6 +5,7 @@
 #include "video_decoder.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -14,6 +15,11 @@ extern "C" {
 #include <libavutil/error.h>
 #include <libavutil/pixdesc.h>
 }
+
+#if defined(__APPLE__)
+#include <CoreMedia/CMFormatDescription.h>
+#include <VideoToolbox/VideoToolbox.h>
+#endif
 
 namespace sidelantern::player {
 
@@ -116,6 +122,84 @@ namespace sidelantern::player {
       }
     }
 
+    /**
+     * @brief Report whether platform runtime hardware supports accelerating `codec_id`.
+     *
+     * On macOS, probes VideoToolbox hardware silicon support (avoiding a guaranteed first-frame
+     * fallback on M1/M2/Intel Macs that lack AV1 hardware decode).
+     *
+     * @param codec_id FFmpeg codec identifier.
+     * @return `true` if runtime hardware acceleration should be attempted.
+     */
+    bool platform_supports_hw_codec(AVCodecID codec_id) {
+#if defined(__APPLE__)
+      switch (codec_id) {
+        case AV_CODEC_ID_H264:
+          return VTIsHardwareDecodeSupported(kCMVideoCodecType_H264);
+        case AV_CODEC_ID_HEVC:
+          return VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC);
+        case AV_CODEC_ID_AV1:
+          if (__builtin_available(macOS 14.0, *)) {
+            constexpr CMVideoCodecType kAv1CodecType = 0x61763031U;  // 'av01'
+            return VTIsHardwareDecodeSupported(kAv1CodecType);
+          }
+          return false;
+        default:
+          return false;
+      }
+#elif defined(_WIN32)
+      return codec_id == AV_CODEC_ID_H264 || codec_id == AV_CODEC_ID_HEVC || codec_id == AV_CODEC_ID_AV1;
+#else
+      (void) codec_id;
+      return false;
+#endif
+    }
+
+    /**
+     * @brief Select the best registered FFmpeg decoder for `codec_id`, preferring hardware support.
+     *
+     * For codecs like AV1 where FFmpeg registers a software decoder (`libdav1d`) ahead of the
+     * native hwaccel-capable decoder (`av1`), `avcodec_find_decoder()` alone misses VideoToolbox
+     * and D3D11VA acceleration. Iterating all decoders selects the hwaccel-capable decoder first.
+     *
+     * @param codec_id FFmpeg codec identifier.
+     * @param hw_type Target hardware device type, or `AV_HWDEVICE_TYPE_NONE` for software decode.
+     * @param hw_config_out Optional output receiving the matching `AVCodecHWConfig`.
+     * @return Selected `AVCodec`, or `nullptr` if unavailable.
+     */
+    const AVCodec *find_preferred_decoder(
+      AVCodecID codec_id,
+      AVHWDeviceType hw_type,
+      const AVCodecHWConfig **hw_config_out
+    ) {
+      if (hw_config_out != nullptr) {
+        *hw_config_out = nullptr;
+      }
+
+      if (hw_type != AV_HWDEVICE_TYPE_NONE && platform_supports_hw_codec(codec_id)) {
+        void *iter = nullptr;
+        while (const AVCodec *candidate = av_codec_iterate(&iter)) {
+          if (!av_codec_is_decoder(candidate) || candidate->id != codec_id) {
+            continue;
+          }
+          for (int i = 0;; ++i) {
+            const AVCodecHWConfig *config = avcodec_get_hw_config(candidate, i);
+            if (config == nullptr) {
+              break;
+            }
+            if ((config->methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX) != 0 && config->device_type == hw_type) {
+              if (hw_config_out != nullptr) {
+                *hw_config_out = config;
+              }
+              return candidate;
+            }
+          }
+        }
+      }
+
+      return avcodec_find_decoder(codec_id);
+    }
+
   }  // namespace
 
   VideoDecoder::VideoDecoder() = default;
@@ -149,7 +233,9 @@ namespace sidelantern::player {
     release_ffmpeg();
 
     const char *codec_name = avcodec_get_name(codec_id);
-    const AVCodec *codec = avcodec_find_decoder(codec_id);
+    const AVHWDeviceType hw_type = allow_hw ? preferred_hw_device_type() : AV_HWDEVICE_TYPE_NONE;
+    const AVCodecHWConfig *hw_config = nullptr;
+    const AVCodec *codec = find_preferred_decoder(codec_id, hw_type, &hw_config);
     if (codec == nullptr) {
       std::fprintf(stderr, "[decoder] avcodec_find_decoder failed for codec=%s\n", codec_name);
       std::fflush(stderr);
@@ -172,33 +258,26 @@ namespace sidelantern::player {
     hw_pix_fmt_ = AV_PIX_FMT_NONE;
     has_decoded_hw_frame_ = false;
 
-    const AVHWDeviceType hw_type = allow_hw ? preferred_hw_device_type() : AV_HWDEVICE_TYPE_NONE;
-    if (hw_type != AV_HWDEVICE_TYPE_NONE) {
-      for (int i = 0;; ++i) {
-        const AVCodecHWConfig *config = avcodec_get_hw_config(codec, i);
-        if (config == nullptr) {
-          break;
-        }
-        if ((config->methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX) != 0 && config->device_type == hw_type) {
-          const int hw_err = av_hwdevice_ctx_create(&hw_device_ctx_, hw_type, nullptr, nullptr, 0);
-          if (hw_err == 0) {
-            hw_pix_fmt_ = config->pix_fmt;
-            codec_ctx_->hw_device_ctx = av_buffer_ref(hw_device_ctx_);
-            codec_ctx_->get_format = &VideoDecoder::select_hw_pixel_format;
-            hw_active_.store(true, std::memory_order_release);
-          } else {
-            const std::string err_str = ffmpeg_error_string(hw_err);
-            std::fprintf(
-              stderr,
-              "[decoder] hw init failed codec=%s hw=%s (%s); falling back to sw\n",
-              codec_name,
-              hw_device_type_name(hw_type),
-              err_str.c_str()
-            );
-            std::fflush(stderr);
-          }
-          break;
-        }
+    if (hw_type != AV_HWDEVICE_TYPE_NONE && hw_config != nullptr) {
+      const int hw_err = av_hwdevice_ctx_create(&hw_device_ctx_, hw_type, nullptr, nullptr, 0);
+      if (hw_err == 0) {
+        hw_pix_fmt_ = hw_config->pix_fmt;
+        codec_ctx_->hw_device_ctx = av_buffer_ref(hw_device_ctx_);
+        codec_ctx_->get_format = &VideoDecoder::select_hw_pixel_format;
+        hw_active_.store(true, std::memory_order_release);
+      } else {
+        const std::string err_str = ffmpeg_error_string(hw_err);
+        std::fprintf(
+          stderr,
+          "[decoder] hw init failed codec=%s decoder=%s hw=%s (%s); falling back to sw\n",
+          codec_name,
+          codec->name != nullptr ? codec->name : codec_name,
+          hw_device_type_name(hw_type),
+          err_str.c_str()
+        );
+        std::fflush(stderr);
+        release_ffmpeg();
+        return open_decoder(codec_id, false);
       }
     }
 
@@ -264,8 +343,12 @@ namespace sidelantern::player {
     const bool negotiated_10bit = (video_format & VIDEO_FORMAT_MASK_10BIT) != 0;
     active_width_.store(width);
     active_height_.store(height);
-    received_frames_.store(0);
-    decoded_frames_.store(0);
+    {
+      std::lock_guard<std::mutex> stats_lock(stats_mutex_);
+      stats_ = StatsAccumulator {};
+    }
+    last_frame_number_ = 0;
+    has_last_frame_number_ = false;
     is_10bit_.store(negotiated_10bit, std::memory_order_release);
 
     if (!open_decoder(codec_id, true)) {
@@ -283,10 +366,14 @@ namespace sidelantern::player {
     }
 
     const bool hw = hw_active_.load(std::memory_order_acquire);
+    const char *impl_name = (codec_ctx_ != nullptr && codec_ctx_->codec != nullptr && codec_ctx_->codec->name != nullptr)
+                              ? codec_ctx_->codec->name
+                              : avcodec_get_name(codec_id);
     std::fprintf(
       stderr,
-      "[decoder] setup ok codec=%s %dx%d@%dfps bitdepth=%d mode=%s\n",
+      "[decoder] setup ok codec=%s decoder=%s %dx%d@%dfps bitdepth=%d mode=%s\n",
       avcodec_get_name(codec_id),
+      impl_name,
       width,
       height,
       fps,
@@ -390,7 +477,6 @@ namespace sidelantern::player {
     is_10bit_.store(frame_is_10bit, std::memory_order_release);
     active_width_.store(width);
     active_height_.store(height);
-    decoded_frames_.fetch_add(1);
     if (callback) {
       callback();
     }
@@ -403,8 +489,38 @@ namespace sidelantern::player {
       return DR_OK;
     }
 
-    received_frames_.fetch_add(1);
-    received_bytes_.fetch_add(static_cast<uint64_t>(decode_unit->fullLength));
+    uint64_t dropped_gap = 0;
+    if (decode_unit->frameNumber > 0) {
+      const uint32_t frame_num = static_cast<uint32_t>(decode_unit->frameNumber);
+      if (has_last_frame_number_) {
+        const uint32_t delta = frame_num - last_frame_number_;
+        // Ignore out-of-order/duplicate frames where unsigned subtraction wraps past half-range.
+        if (delta > 1 && delta < 0x80000000U) {
+          dropped_gap = static_cast<uint64_t>(delta - 1);
+          last_frame_number_ = frame_num;
+        } else if (delta == 1) {
+          last_frame_number_ = frame_num;
+        }
+      } else {
+        last_frame_number_ = frame_num;
+        has_last_frame_number_ = true;
+      }
+    }
+    {
+      std::lock_guard<std::mutex> stats_lock(stats_mutex_);
+      stats_.received_frames += 1;
+      stats_.received_bytes += static_cast<uint64_t>(decode_unit->fullLength);
+      if (dropped_gap > 0) {
+        stats_.dropped_frames += dropped_gap;
+        stats_.total_dropped_frames += dropped_gap;
+      }
+      if (decode_unit->frameHostProcessingLatency > 0) {
+        stats_.host_latency_sum_tenths_ms += decode_unit->frameHostProcessingLatency;
+        stats_.host_latency_samples += 1;
+      }
+    }
+
+    auto frame_start = std::chrono::steady_clock::now();
 
     const size_t full_len = static_cast<size_t>(decode_unit->fullLength);
     packet_buffer_.resize(full_len + AV_INPUT_BUFFER_PADDING_SIZE);
@@ -489,9 +605,28 @@ namespace sidelantern::player {
         }
         has_decoded_hw_frame_ = true;
         software_frame = sw_frame_;
+      } else if (hw_active_.load(std::memory_order_acquire) && !has_decoded_hw_frame_) {
+        // FFmpeg negotiated a software pixel format instead of the hardware surface; reopen
+        // cleanly in multi-threaded software mode instead of staying pinned to 1 thread.
+        std::fprintf(stderr, "[decoder] hw decoder produced software frame; reopening in multi-threaded sw mode\n");
+        std::fflush(stderr);
+        open_decoder(codec_id_, false);
+        return DR_NEED_IDR;
       }
 
-      publish_software_frame(software_frame);
+      if (publish_software_frame(software_frame)) {
+        const auto now = std::chrono::steady_clock::now();
+        const auto decode_us = std::chrono::duration_cast<std::chrono::microseconds>(now - frame_start).count();
+        {
+          std::lock_guard<std::mutex> stats_lock(stats_mutex_);
+          stats_.decoded_frames += 1;
+          if (decode_us >= 0) {
+            stats_.decode_time_us_sum += static_cast<uint64_t>(decode_us);
+            stats_.decode_time_samples += 1;
+          }
+        }
+        frame_start = now;
+      }
     }
 
     return DR_OK;
@@ -529,6 +664,12 @@ namespace sidelantern::player {
     std::lock_guard<std::mutex> lock(decode_mutex_);
     release_ffmpeg();
     is_10bit_.store(false, std::memory_order_release);
+    {
+      std::lock_guard<std::mutex> stats_lock(stats_mutex_);
+      stats_ = StatsAccumulator {};
+    }
+    last_frame_number_ = 0;
+    has_last_frame_number_ = false;
     packet_buffer_.clear();
     packet_buffer_.shrink_to_fit();
     {
@@ -548,13 +689,55 @@ namespace sidelantern::player {
     return true;
   }
 
-  void VideoDecoder::take_frame_counters(uint64_t &received_out, uint64_t &decoded_out) {
-    received_out = received_frames_.exchange(0);
-    decoded_out = decoded_frames_.exchange(0);
+  VideoDecodeStats VideoDecoder::take_stats() {
+    StatsAccumulator cur;
+    {
+      std::lock_guard<std::mutex> stats_lock(stats_mutex_);
+      cur = stats_;
+      stats_.received_frames = 0;
+      stats_.received_bytes = 0;
+      stats_.decoded_frames = 0;
+      stats_.dropped_frames = 0;
+      stats_.host_latency_sum_tenths_ms = 0;
+      stats_.host_latency_samples = 0;
+      stats_.decode_time_us_sum = 0;
+      stats_.decode_time_samples = 0;
+    }
+
+    VideoDecodeStats snap;
+    snap.received_frames = cur.received_frames;
+    snap.decoded_frames = cur.decoded_frames;
+    snap.received_bytes = cur.received_bytes;
+    snap.dropped_frames = cur.dropped_frames;
+    snap.total_dropped_frames = cur.total_dropped_frames;
+    if (cur.host_latency_samples > 0) {
+      snap.host_latency_ms =
+        static_cast<double>(cur.host_latency_sum_tenths_ms) / (10.0 * static_cast<double>(cur.host_latency_samples));
+    }
+    if (cur.decode_time_samples > 0) {
+      snap.decode_latency_ms =
+        static_cast<double>(cur.decode_time_us_sum) / (1000.0 * static_cast<double>(cur.decode_time_samples));
+    }
+    return snap;
   }
 
-  uint64_t VideoDecoder::take_received_bytes() {
-    return received_bytes_.exchange(0);
+  bool VideoDecoder::supports_hardware_decode(int video_format) {
+    const AVCodecID codec_id = moonlight_format_to_avcodec(video_format);
+    const AVHWDeviceType hw_type = preferred_hw_device_type();
+    if (codec_id == AV_CODEC_ID_NONE || hw_type == AV_HWDEVICE_TYPE_NONE) {
+      return false;
+    }
+    const AVCodecHWConfig *hw_config = nullptr;
+    find_preferred_decoder(codec_id, hw_type, &hw_config);
+    if (hw_config == nullptr) {
+      return false;
+    }
+    AVBufferRef *probe = nullptr;
+    if (av_hwdevice_ctx_create(&probe, hw_type, nullptr, nullptr, 0) != 0) {
+      return false;
+    }
+    av_buffer_unref(&probe);
+    return true;
   }
 
   int VideoDecoder::active_width() const {

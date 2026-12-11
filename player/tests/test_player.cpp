@@ -214,11 +214,31 @@ namespace {
     CHECK(err_json["message"] == "RTSP handshake failed");
 
     PlayerStats stats {59.94, 59.86, 12, 1920, 1080};
+    stats.rtt_variance_ms = 2;
+    stats.bitrate_mbps = 45.26;
+    stats.frame_loss_pct = 1.24;
+    stats.dropped_frames = 3;
+    stats.rtp_video_pps = 4820.4;
+    stats.rtp_fec_pps = 964.2;
+    stats.pending_frames = 2;
+    stats.host_latency_ms = 3.66;
+    stats.decode_latency_ms = 1.44;
+    stats.render_latency_ms = 0.52;
     auto stats_json = nlohmann::json::parse(serialize_stats_event(stats));
     CHECK(stats_json["type"] == "stats");
     CHECK(stats_json["fps"] == 59.9);
     CHECK(stats_json["decodedFps"] == 59.9);
     CHECK(stats_json["rttMs"] == 12);
+    CHECK(stats_json["rttVarianceMs"] == 2);
+    CHECK(stats_json["bitrateMbps"] == 45.3);
+    CHECK(stats_json["frameLossPct"] == 1.2);
+    CHECK(stats_json["droppedFrames"] == 3);
+    CHECK(stats_json["rtpVideoPps"] == 4820.0);
+    CHECK(stats_json["rtpFecPps"] == 964.0);
+    CHECK(stats_json["pendingFrames"] == 2);
+    CHECK(stats_json["hostLatencyMs"] == 3.7);
+    CHECK(stats_json["decodeLatencyMs"] == 1.4);
+    CHECK(stats_json["renderLatencyMs"] == 0.5);
     CHECK(stats_json["width"] == 1920);
     CHECK(stats_json["height"] == 1080);
 
@@ -455,11 +475,56 @@ namespace {
 
     CHECK(decoder.setup(VIDEO_FORMAT_AV1_MAIN8, 1920, 1080, 60) == 0);
     CHECK(!decoder.is_10bit());
+    if (VideoDecoder::supports_hardware_decode(VIDEO_FORMAT_AV1_MAIN8)) {
+      CHECK(decoder.using_hardware());
+    }
     decoder.cleanup();
 
     CHECK(decoder.setup(VIDEO_FORMAT_AV1_MAIN10, 2560, 1440, 60) == 0);
     CHECK(decoder.is_10bit());
+    if (VideoDecoder::supports_hardware_decode(VIDEO_FORMAT_AV1_MAIN10)) {
+      CHECK(decoder.using_hardware());
+    }
     decoder.cleanup();
+
+    // Verify VideoDecoder::take_stats() tracks frame gaps, bytes, host latency, and resets on cleanup.
+    CHECK(decoder.setup(VIDEO_FORMAT_H264, 1280, 720, 60) == 0);
+    char dummy_nal[8] = {0, 0, 0, 1, 0x09, 0x10, 0, 0};
+    LENTRY entry {};
+    entry.data = dummy_nal;
+    entry.length = static_cast<int>(sizeof(dummy_nal));
+
+    DECODE_UNIT du1 {};
+    du1.frameNumber = 10;
+    du1.frameHostProcessingLatency = 40;  // 4.0 ms
+    du1.fullLength = entry.length;
+    du1.bufferList = &entry;
+    (void) decoder.submit_decode_unit(&du1);
+
+    DECODE_UNIT du2 {};
+    du2.frameNumber = 14;  // 3 frames dropped (11, 12, 13)
+    du2.frameHostProcessingLatency = 60;  // 6.0 ms
+    du2.fullLength = entry.length;
+    du2.bufferList = &entry;
+    (void) decoder.submit_decode_unit(&du2);
+
+    const VideoDecodeStats snap1 = decoder.take_stats();
+    CHECK(snap1.received_frames == 2);
+    CHECK(snap1.received_bytes == static_cast<uint64_t>(sizeof(dummy_nal) * 2));
+    CHECK(snap1.dropped_frames == 3);
+    CHECK(snap1.total_dropped_frames == 3);
+    CHECK(snap1.host_latency_ms > 4.9 && snap1.host_latency_ms < 5.1);
+
+    const VideoDecodeStats snap2 = decoder.take_stats();
+    CHECK(snap2.received_frames == 0);
+    CHECK(snap2.dropped_frames == 0);
+    CHECK(snap2.total_dropped_frames == 3);
+    CHECK(snap2.host_latency_ms < 0.0);
+
+    decoder.cleanup();
+    const VideoDecodeStats snap_after_cleanup = decoder.take_stats();
+    CHECK(snap_after_cleanup.total_dropped_frames == 0);
+    CHECK(snap_after_cleanup.received_frames == 0);
   }
 
   /**
@@ -497,23 +562,38 @@ namespace {
     metrics.height = 1440;
     metrics.rx_fps = 60.0;
     metrics.dec_fps = 59.8;
+    metrics.pending_frames = 1;
     metrics.rtt_ms = 3;
+    metrics.rtt_variance_ms = 1;
     metrics.bitrate_mbps = 22.5;
+    metrics.frame_loss_pct = 0.5;
+    metrics.total_dropped_frames = 4;
+    metrics.rtp_video_pps = 4820.0;
+    metrics.rtp_fec_pps = 960.0;
+    metrics.host_latency_ms = 4.2;
+    metrics.decode_latency_ms = 1.8;
+    metrics.render_latency_ms = 0.6;
     metrics.codec_label = "HEVC";
     metrics.hardware_decode = true;
     const auto lines = format_stats_overlay_lines(metrics);
-    CHECK(lines.size() == 4);
-    CHECK(lines[0] == "VIDEO  2560x1440  60.0 / 59.8 FPS");
-    CHECK(lines[1] == "CODEC  HEVC (HW)");
-    CHECK(lines[2] == "NET    RTT 3 MS  22.5 MBPS");
+    CHECK(lines.size() == 6);
+    CHECK(lines[0] == "VIDEO  2560x1440  60.0 / 59.8 FPS  Q:1");
+    CHECK(lines[1] == "CODEC  HEVC (HW)  22.5 MBPS");
+    CHECK(lines[2] == "NET    RTT 3 +/-1 MS  LOSS 0.5% (DROP 4)");
+    CHECK(lines[3] == "RTP    4820 PKT/S  FEC 960/S");
+    CHECK(lines[4] == "LAT    HOST 4.2 MS  DEC 1.8 MS  REND 0.6 MS");
 
     metrics.is_10bit = true;
+    metrics.host_latency_ms = -1.0;
+    metrics.stall_detected = true;
     const auto lines_10b = format_stats_overlay_lines(metrics);
-    CHECK(lines_10b[1] == "CODEC  HEVC 10B (HW)");
+    CHECK(lines_10b[1] == "CODEC  HEVC 10B (HW)  22.5 MBPS");
+    CHECK(lines_10b[3] == "RTP    4820 PKT/S  FEC 960/S  STALL");
+    CHECK(lines_10b[4] == "LAT    HOST --  DEC 1.8 MS  REND 0.6 MS");
 
     metrics.hdr_active = true;
     const auto lines_hdr = format_stats_overlay_lines(metrics);
-    CHECK(lines_hdr[1] == "CODEC  HEVC 10B HDR (HW)");
+    CHECK(lines_hdr[1] == "CODEC  HEVC 10B HDR (HW)  22.5 MBPS");
   }
 
 }  // namespace

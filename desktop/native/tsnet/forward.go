@@ -465,25 +465,32 @@ func (f *TCPForwarder) Close() error {
 	return err
 }
 
+var monotonicEpoch = time.Now()
+
+func monotonicStamp(now time.Time) int64 {
+	return int64(now.Sub(monotonicEpoch)) + 1
+}
+
+func monotonicSince(now time.Time, stamp int64) time.Duration {
+	if stamp == 0 {
+		return 0
+	}
+	return now.Sub(monotonicEpoch) - time.Duration(stamp-1)
+}
+
 type udpSession struct {
 	key        string
 	remoteAddr net.Addr
 	localConn  *net.UDPConn
-	mu         sync.Mutex
-	lastActive time.Time
+	lastActive atomic.Int64
 }
 
 func (s *udpSession) touch(now time.Time) {
-	s.mu.Lock()
-	s.lastActive = now
-	s.mu.Unlock()
+	s.lastActive.Store(monotonicStamp(now))
 }
 
 func (s *udpSession) idleFor(now time.Time) time.Duration {
-	s.mu.Lock()
-	d := now.Sub(s.lastActive)
-	s.mu.Unlock()
-	return d
+	return monotonicSince(now, s.lastActive.Load())
 }
 
 // UDPForwarder relays datagrams between remote Tailscale peers and per-client loopback UDP sockets.
@@ -496,7 +503,6 @@ type UDPForwarder struct {
 
 	mu       sync.Mutex
 	sessions map[string]*udpSession
-	bufPool  sync.Pool
 	wg       sync.WaitGroup
 }
 
@@ -505,6 +511,7 @@ func NewUDPForwarder(parent context.Context, packetConn net.PacketConn, targetPo
 	if idleTimeout <= 0 {
 		idleTimeout = defaultUDPIdle
 	}
+	logNetstackUDPBufTuning("inbound", packetConn, udpSocketBufferSize)
 	ctx, cancel := context.WithCancel(parent)
 	f := &UDPForwarder{
 		packetConn:  packetConn,
@@ -513,12 +520,6 @@ func NewUDPForwarder(parent context.Context, packetConn net.PacketConn, targetPo
 		ctx:         ctx,
 		cancel:      cancel,
 		sessions:    make(map[string]*udpSession),
-		bufPool: sync.Pool{
-			New: func() any {
-				buf := make([]byte, udpBufferSize)
-				return &buf
-			},
-		},
 	}
 	f.wg.Add(2)
 	go f.readLoop()
@@ -528,19 +529,17 @@ func NewUDPForwarder(parent context.Context, packetConn net.PacketConn, targetPo
 
 func (f *UDPForwarder) readLoop() {
 	defer f.wg.Done()
+	buf := make([]byte, udpBufferSize)
 	for {
-		bufPtr := f.bufPool.Get().(*[]byte)
-		n, remoteAddr, err := f.packetConn.ReadFrom(*bufPtr)
+		n, remoteAddr, err := f.packetConn.ReadFrom(buf)
 		if err != nil {
-			f.bufPool.Put(bufPtr)
 			return
 		}
 		sess, err := f.getOrCreateSession(remoteAddr)
 		if err == nil && n > 0 {
 			sess.touch(time.Now())
-			_, _ = sess.localConn.Write((*bufPtr)[:n])
+			_, _ = sess.localConn.Write(buf[:n])
 		}
-		f.bufPool.Put(bufPtr)
 	}
 }
 
@@ -568,8 +567,8 @@ func (f *UDPForwarder) getOrCreateSession(remoteAddr net.Addr) (*udpSession, err
 		key:        key,
 		remoteAddr: remoteAddr,
 		localConn:  localConn,
-		lastActive: time.Now(),
 	}
+	sess.touch(time.Now())
 	f.sessions[key] = sess
 	f.wg.Add(1)
 	go f.replyLoop(sess)
@@ -580,18 +579,16 @@ func (f *UDPForwarder) getOrCreateSession(remoteAddr net.Addr) (*udpSession, err
 func (f *UDPForwarder) replyLoop(sess *udpSession) {
 	defer f.wg.Done()
 	defer f.removeSession(sess)
+	buf := make([]byte, udpBufferSize)
 	for {
-		bufPtr := f.bufPool.Get().(*[]byte)
-		n, err := sess.localConn.Read(*bufPtr)
+		n, err := sess.localConn.Read(buf)
 		if err != nil {
-			f.bufPool.Put(bufPtr)
 			return
 		}
 		if n > 0 {
 			sess.touch(time.Now())
-			_, _ = f.packetConn.WriteTo((*bufPtr)[:n], sess.remoteAddr)
+			_, _ = f.packetConn.WriteTo(buf[:n], sess.remoteAddr)
 		}
-		f.bufPool.Put(bufPtr)
 	}
 }
 
@@ -912,21 +909,15 @@ type outboundUDPSession struct {
 	key        string
 	clientAddr *net.UDPAddr
 	remoteConn net.Conn
-	mu         sync.Mutex
-	lastActive time.Time
+	lastActive atomic.Int64
 }
 
 func (s *outboundUDPSession) touch(now time.Time) {
-	s.mu.Lock()
-	s.lastActive = now
-	s.mu.Unlock()
+	s.lastActive.Store(monotonicStamp(now))
 }
 
 func (s *outboundUDPSession) idleFor(now time.Time) time.Duration {
-	s.mu.Lock()
-	d := now.Sub(s.lastActive)
-	s.mu.Unlock()
-	return d
+	return monotonicSince(now, s.lastActive.Load())
 }
 
 // OutboundUDPForwarder relays UDP datagrams between 127.0.0.1 and a remote Tailscale peer via Dialer.
@@ -942,7 +933,6 @@ type OutboundUDPForwarder struct {
 
 	mu       sync.Mutex
 	sessions map[string]*outboundUDPSession
-	bufPool  sync.Pool
 	wg       sync.WaitGroup
 }
 
@@ -975,12 +965,6 @@ func NewOutboundUDPForwarder(
 		ctx:         ctx,
 		cancel:      cancel,
 		sessions:    make(map[string]*outboundUDPSession),
-		bufPool: sync.Pool{
-			New: func() any {
-				buf := make([]byte, udpBufferSize)
-				return &buf
-			},
-		},
 	}
 	f.alive.Store(true)
 	f.wg.Add(2)
@@ -1005,11 +989,10 @@ func (f *OutboundUDPForwarder) IsAlive() bool {
 func (f *OutboundUDPForwarder) readLoop() {
 	defer f.wg.Done()
 	defer f.alive.Store(false)
+	buf := make([]byte, udpBufferSize)
 	for {
-		bufPtr := f.bufPool.Get().(*[]byte)
-		n, clientAddr, err := f.localConn.ReadFromUDP(*bufPtr)
+		n, clientAddr, err := f.localConn.ReadFromUDP(buf)
 		if err != nil {
-			f.bufPool.Put(bufPtr)
 			if f.ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
 				f.alive.Store(false)
 				return
@@ -1020,9 +1003,8 @@ func (f *OutboundUDPForwarder) readLoop() {
 		sess, err := f.getOrCreateSession(clientAddr)
 		if err == nil && n > 0 {
 			sess.touch(time.Now())
-			_, _ = sess.remoteConn.Write((*bufPtr)[:n])
+			_, _ = sess.remoteConn.Write(buf[:n])
 		}
-		f.bufPool.Put(bufPtr)
 	}
 }
 
@@ -1045,6 +1027,7 @@ func (f *OutboundUDPForwarder) getOrCreateSession(clientAddr *net.UDPAddr) (*out
 	if err != nil {
 		return nil, err
 	}
+	logNetstackUDPBufTuning("outbound", remoteConn, udpSocketBufferSize)
 
 	f.mu.Lock()
 	if existing, ok := f.sessions[key]; ok {
@@ -1061,8 +1044,8 @@ func (f *OutboundUDPForwarder) getOrCreateSession(clientAddr *net.UDPAddr) (*out
 		key:        key,
 		clientAddr: clientAddr,
 		remoteConn: remoteConn,
-		lastActive: time.Now(),
 	}
+	sess.touch(time.Now())
 	f.sessions[key] = sess
 	f.wg.Add(1)
 	go f.replyLoop(sess)
@@ -1073,18 +1056,16 @@ func (f *OutboundUDPForwarder) getOrCreateSession(clientAddr *net.UDPAddr) (*out
 func (f *OutboundUDPForwarder) replyLoop(sess *outboundUDPSession) {
 	defer f.wg.Done()
 	defer f.removeSession(sess)
+	buf := make([]byte, udpBufferSize)
 	for {
-		bufPtr := f.bufPool.Get().(*[]byte)
-		n, err := sess.remoteConn.Read(*bufPtr)
+		n, err := sess.remoteConn.Read(buf)
 		if err != nil {
-			f.bufPool.Put(bufPtr)
 			return
 		}
 		if n > 0 {
 			sess.touch(time.Now())
-			_, _ = f.localConn.WriteToUDP((*bufPtr)[:n], sess.clientAddr)
+			_, _ = f.localConn.WriteToUDP(buf[:n], sess.clientAddr)
 		}
-		f.bufPool.Put(bufPtr)
 	}
 }
 

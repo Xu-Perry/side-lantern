@@ -425,6 +425,12 @@ namespace sidelantern::player {
     last_stats_ = PlayerStats {};
     last_stats_.width = cmd.width;
     last_stats_.height = cmd.height;
+    stats_clock_initialized_ = false;
+    last_rtp_video_packets_ = 0;
+    last_rtp_fec_packets_ = 0;
+    stall_detected_ = false;
+    render_time_us_sum_ = 0;
+    render_time_samples_ = 0;
     measured_bitrate_mbps_ = static_cast<double>(cmd.bitrate_kbps) / 1000.0;
     active_video_format_.store(0, std::memory_order_release);
     pressed_keys_.clear();
@@ -935,6 +941,8 @@ namespace sidelantern::player {
       return;
     }
 
+    const auto render_start = got_frame ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point {};
+
     if ((got_frame || hdr_changed) && render_frame_.width > 0 && render_frame_.height > 0 && render_frame_.format != FramePixelFormat::None) {
       if (texture_ == nullptr || texture_width_ != render_frame_.width || texture_height_ != render_frame_.height || texture_format_ != render_frame_.format || texture_hdr_ != current_hdr) {
         if (texture_ != nullptr) {
@@ -1022,14 +1030,34 @@ namespace sidelantern::player {
       };
       SDL_RenderTexture(renderer_, texture_, nullptr, &dst_f);
     }
+    // Measure client upload + draw submission time before HUD drawing and VSync present wait.
+    if (got_frame) {
+      const auto render_us = std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now() - render_start
+      ).count();
+      if (render_us >= 0) {
+        render_time_us_sum_ += static_cast<uint64_t>(render_us);
+        render_time_samples_ += 1;
+      }
+    }
     if (show_stats_overlay_) {
       OverlayMetrics metrics;
       metrics.width = last_stats_.width > 0 ? last_stats_.width : (texture_width_ > 0 ? texture_width_ : active_start_.width);
       metrics.height = last_stats_.height > 0 ? last_stats_.height : (texture_height_ > 0 ? texture_height_ : active_start_.height);
       metrics.rx_fps = last_stats_.fps;
       metrics.dec_fps = last_stats_.decoded_fps;
+      metrics.pending_frames = last_stats_.pending_frames;
       metrics.rtt_ms = last_stats_.rtt_ms;
+      metrics.rtt_variance_ms = last_stats_.rtt_variance_ms;
       metrics.bitrate_mbps = measured_bitrate_mbps_;
+      metrics.frame_loss_pct = last_stats_.frame_loss_pct;
+      metrics.total_dropped_frames = last_stats_.dropped_frames;
+      metrics.rtp_video_pps = last_stats_.rtp_video_pps;
+      metrics.rtp_fec_pps = last_stats_.rtp_fec_pps;
+      metrics.stall_detected = stall_detected_;
+      metrics.host_latency_ms = last_stats_.host_latency_ms;
+      metrics.decode_latency_ms = last_stats_.decode_latency_ms;
+      metrics.render_latency_ms = last_stats_.render_latency_ms;
       metrics.codec_label = video_format_label(active_video_format_.load(std::memory_order_acquire));
       metrics.hardware_decode = video_decoder_.using_hardware();
       metrics.hdr_active = current_hdr;
@@ -1044,34 +1072,84 @@ namespace sidelantern::player {
       return;
     }
     const auto now = std::chrono::steady_clock::now();
+    if (!stats_clock_initialized_) {
+      // Anchor the first stats interval once streaming begins so handshake time doesn't skew tick #1.
+      last_stats_time_ = now;
+      stats_clock_initialized_ = true;
+      (void) video_decoder_.take_stats();
+      RTP_VIDEO_STATS baseline {};
+      LiGetRTPVideoStats(&baseline);
+      last_rtp_video_packets_ = baseline.packetCountVideo;
+      last_rtp_fec_packets_ = baseline.packetCountFec;
+      render_time_us_sum_ = 0;
+      render_time_samples_ = 0;
+      return;
+    }
+
     const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - last_stats_time_).count();
     if (elapsed_ms < 1000) {
       return;
     }
 
     const double elapsed_sec = static_cast<double>(elapsed_ms) / 1000.0;
-    uint64_t received = 0;
-    uint64_t decoded = 0;
-    video_decoder_.take_frame_counters(received, decoded);
-    const uint64_t received_bytes = video_decoder_.take_received_bytes();
+    const VideoDecodeStats dec_stats = video_decoder_.take_stats();
 
     uint32_t rtt_ms = 0;
     uint32_t rtt_var = 0;
     LiGetEstimatedRttInfo(&rtt_ms, &rtt_var);
 
+    RTP_VIDEO_STATS rtp_stats {};
+    LiGetRTPVideoStats(&rtp_stats);
+    const uint32_t delta_video_pkts = rtp_stats.packetCountVideo - last_rtp_video_packets_;
+    const uint32_t delta_fec_pkts = rtp_stats.packetCountFec - last_rtp_fec_packets_;
+    last_rtp_video_packets_ = rtp_stats.packetCountVideo;
+    last_rtp_fec_packets_ = rtp_stats.packetCountFec;
+
+    const int pending_frames = std::max(0, LiGetPendingVideoFrames());
+
+    double frame_loss_pct = 0.0;
+    bool stall_detected = false;
+    const uint64_t total_expected = dec_stats.received_frames + dec_stats.dropped_frames;
+    if (total_expected > 0) {
+      frame_loss_pct = (static_cast<double>(dec_stats.dropped_frames) * 100.0) / static_cast<double>(total_expected);
+    } else if (delta_video_pkts > 0) {
+      // RTP video packets arrived during this interval yet zero complete frames assembled (FEC blackout).
+      frame_loss_pct = 100.0;
+      stall_detected = true;
+    }
+    stall_detected_ = stall_detected;
+
+    double render_latency_ms = 0.0;
+    if (render_time_samples_ > 0) {
+      render_latency_ms = static_cast<double>(render_time_us_sum_) / (1000.0 * static_cast<double>(render_time_samples_));
+    }
+    render_time_us_sum_ = 0;
+    render_time_samples_ = 0;
+
+    measured_bitrate_mbps_ = (static_cast<double>(dec_stats.received_bytes) * 8.0) / (elapsed_sec * 1000000.0);
+
     PlayerStats stats;
-    stats.fps = static_cast<double>(received) / elapsed_sec;
-    stats.decoded_fps = static_cast<double>(decoded) / elapsed_sec;
+    stats.fps = static_cast<double>(dec_stats.received_frames) / elapsed_sec;
+    stats.decoded_fps = static_cast<double>(dec_stats.decoded_frames) / elapsed_sec;
     stats.rtt_ms = rtt_ms;
     stats.width = video_decoder_.active_width() > 0 ? video_decoder_.active_width() : active_start_.width;
     stats.height = video_decoder_.active_height() > 0 ? video_decoder_.active_height() : active_start_.height;
+    stats.rtt_variance_ms = rtt_var;
+    stats.bitrate_mbps = measured_bitrate_mbps_;
+    stats.frame_loss_pct = frame_loss_pct;
+    stats.dropped_frames = dec_stats.total_dropped_frames;
+    stats.rtp_video_pps = static_cast<double>(delta_video_pkts) / elapsed_sec;
+    stats.rtp_fec_pps = static_cast<double>(delta_fec_pkts) / elapsed_sec;
+    stats.pending_frames = pending_frames;
+    stats.host_latency_ms = dec_stats.host_latency_ms;
+    stats.decode_latency_ms = dec_stats.decode_latency_ms;
+    stats.render_latency_ms = render_latency_ms;
     last_stats_ = stats;
-    if (received_bytes > 0) {
-      measured_bitrate_mbps_ = (static_cast<double>(received_bytes) * 8.0) / (elapsed_sec * 1000000.0);
-    }
     shared_->emitter->emit_stats(stats);
     last_stats_time_ = now;
-    if (show_stats_overlay_) {
+    // Only force an idle redraw when no frames decoded in this interval; active streams
+    // pick up the refreshed HUD values on the next decoded frame without adding a VSync stall.
+    if (show_stats_overlay_ && dec_stats.decoded_frames == 0) {
       render_if_needed(true);
     }
   }

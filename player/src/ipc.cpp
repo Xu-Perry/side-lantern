@@ -345,9 +345,21 @@ namespace sidelantern::player {
       {"fps", round1(stats.fps)},
       {"decodedFps", round1(stats.decoded_fps)},
       {"rttMs", stats.rtt_ms},
+      {"rttVarianceMs", stats.rtt_variance_ms},
+      {"bitrateMbps", round1(stats.bitrate_mbps)},
+      {"frameLossPct", round1(stats.frame_loss_pct)},
+      {"droppedFrames", stats.dropped_frames},
+      {"rtpVideoPps", std::round(stats.rtp_video_pps)},
+      {"rtpFecPps", std::round(stats.rtp_fec_pps)},
+      {"pendingFrames", stats.pending_frames},
+      {"decodeLatencyMs", round1(stats.decode_latency_ms)},
+      {"renderLatencyMs", round1(stats.render_latency_ms)},
       {"width", stats.width},
       {"height", stats.height},
     };
+    if (stats.host_latency_ms >= 0.0) {
+      ev["hostLatencyMs"] = round1(stats.host_latency_ms);
+    }
     return ev.dump();
   }
 

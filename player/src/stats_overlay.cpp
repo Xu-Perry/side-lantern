@@ -103,6 +103,10 @@ namespace sidelantern::player {
           return {0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F};
         case '.':
           return {0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C};
+        case ',':
+          return {0x00, 0x00, 0x00, 0x00, 0x06, 0x04, 0x08};
+        case '%':
+          return {0x19, 0x1A, 0x02, 0x04, 0x08, 0x0B, 0x13};
         case ':':
           return {0x00, 0x0C, 0x0C, 0x00, 0x0C, 0x0C, 0x00};
         case '/':
@@ -163,15 +167,16 @@ namespace sidelantern::player {
   }
 
   std::vector<std::string> format_stats_overlay_lines(const OverlayMetrics &metrics) {
-    char line1[96];
+    char line1[128];
     std::snprintf(
       line1,
       sizeof(line1),
-      "VIDEO  %dx%d  %.1f / %.1f FPS",
+      "VIDEO  %dx%d  %.1f / %.1f FPS  Q:%d",
       metrics.width,
       metrics.height,
       metrics.rx_fps,
-      metrics.dec_fps
+      metrics.dec_fps,
+      std::max(0, metrics.pending_frames)
     );
 
     std::string codec_desc = metrics.codec_label.empty() ? "VIDEO" : metrics.codec_label;
@@ -182,28 +187,70 @@ namespace sidelantern::player {
       codec_desc += " HDR";
     }
 
-    char line2[96];
+    char line2[128];
     std::snprintf(
       line2,
       sizeof(line2),
-      "CODEC  %s (%s)",
+      "CODEC  %s (%s)  %.1f MBPS",
       codec_desc.c_str(),
-      metrics.hardware_decode ? "HW" : "SW"
+      metrics.hardware_decode ? "HW" : "SW",
+      metrics.bitrate_mbps
     );
 
-    char line3[96];
+    const double clamped_loss = std::clamp(metrics.frame_loss_pct, 0.0, 100.0);
+    char line3[128];
     std::snprintf(
       line3,
       sizeof(line3),
-      "NET    RTT %u MS  %.1f MBPS",
+      "NET    RTT %u +/-%u MS  LOSS %.1f%% (DROP %llu)",
       static_cast<unsigned int>(metrics.rtt_ms),
-      metrics.bitrate_mbps
+      static_cast<unsigned int>(metrics.rtt_variance_ms),
+      clamped_loss,
+      static_cast<unsigned long long>(metrics.total_dropped_frames)
+    );
+
+    char line4[128];
+    if (metrics.stall_detected) {
+      std::snprintf(
+        line4,
+        sizeof(line4),
+        "RTP    %.0f PKT/S  FEC %.0f/S  STALL",
+        std::max(0.0, metrics.rtp_video_pps),
+        std::max(0.0, metrics.rtp_fec_pps)
+      );
+    } else {
+      std::snprintf(
+        line4,
+        sizeof(line4),
+        "RTP    %.0f PKT/S  FEC %.0f/S",
+        std::max(0.0, metrics.rtp_video_pps),
+        std::max(0.0, metrics.rtp_fec_pps)
+      );
+    }
+
+    char host_buf[32];
+    if (metrics.host_latency_ms >= 0.0) {
+      std::snprintf(host_buf, sizeof(host_buf), "%.1f MS", metrics.host_latency_ms);
+    } else {
+      std::snprintf(host_buf, sizeof(host_buf), "--");
+    }
+
+    char line5[128];
+    std::snprintf(
+      line5,
+      sizeof(line5),
+      "LAT    HOST %s  DEC %.1f MS  REND %.1f MS",
+      host_buf,
+      std::max(0.0, metrics.decode_latency_ms),
+      std::max(0.0, metrics.render_latency_ms)
     );
 
     return {
       std::string(line1),
       std::string(line2),
       std::string(line3),
+      std::string(line4),
+      std::string(line5),
       "HUD    CTRL+ALT+SHIFT+S TOGGLE",
     };
   }
@@ -218,10 +265,20 @@ namespace sidelantern::player {
       return;
     }
 
-    const int scale = (output_h >= 1440) ? 3 : 2;
     size_t max_chars = 0;
     for (const auto &line : lines) {
       max_chars = std::max(max_chars, line.size());
+    }
+
+    const int max_scale = (output_h >= 1440) ? 3 : 2;
+    int scale = 1;
+    for (int candidate = max_scale; candidate >= 1; --candidate) {
+      const int req_w = (static_cast<int>(max_chars) * GLYPH_ADV + 20 + 24) * candidate;
+      const int req_h = (((static_cast<int>(lines.size()) - 1) * LINE_ADV + GLYPH_H) + 16 + 24) * candidate;
+      if (req_w <= output_w && req_h <= output_h) {
+        scale = candidate;
+        break;
+      }
     }
 
     const int pad_x = 10 * scale;
@@ -240,6 +297,12 @@ namespace sidelantern::player {
       static_cast<float>(panel_w),
       static_cast<float>(panel_h),
     };
+    const SDL_Rect panel_clip {
+      margin,
+      margin,
+      panel_w,
+      panel_h,
+    };
 
     SDL_BlendMode prev_blend = SDL_BLENDMODE_NONE;
     SDL_GetRenderDrawBlendMode(renderer, &prev_blend);
@@ -251,10 +314,20 @@ namespace sidelantern::player {
     SDL_SetRenderDrawColor(renderer, 255, 255, 255, 52);
     SDL_RenderRect(renderer, &panel);
 
+    const bool had_clip = SDL_RenderClipEnabled(renderer);
+    SDL_Rect prev_clip {};
+    if (had_clip) {
+      SDL_GetRenderClipRect(renderer, &prev_clip);
+    }
+    SDL_SetRenderClipRect(renderer, &panel_clip);
+
+    const bool loss_alert = metrics.frame_loss_pct >= 1.0 || metrics.stall_detected;
     int y = margin + pad_y;
     for (size_t i = 0; i < lines.size(); ++i) {
       if (i + 1 == lines.size()) {
         SDL_SetRenderDrawColor(renderer, 176, 194, 206, 215);
+      } else if (loss_alert && (i == 2 || i == 3)) {
+        SDL_SetRenderDrawColor(renderer, 255, 196, 92, 248);
       } else {
         SDL_SetRenderDrawColor(renderer, 236, 245, 240, 245);
       }
@@ -262,6 +335,7 @@ namespace sidelantern::player {
       y += LINE_ADV * scale;
     }
 
+    SDL_SetRenderClipRect(renderer, had_clip ? &prev_clip : nullptr);
     SDL_SetRenderDrawBlendMode(renderer, prev_blend);
   }
 

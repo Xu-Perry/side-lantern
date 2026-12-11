@@ -74,6 +74,16 @@ namespace sidelantern::player {
     uint32_t rtt_ms = 0;  ///< Estimated ENet round-trip time in milliseconds.
     int width = 0;  ///< Active video frame width in pixels.
     int height = 0;  ///< Active video frame height in pixels.
+    uint32_t rtt_variance_ms = 0;  ///< Estimated ENet RTT jitter/variance in milliseconds.
+    double bitrate_mbps = 0.0;  ///< Measured incoming video bitrate in Mbps.
+    double frame_loss_pct = 0.0;  ///< Frame loss percentage during the latest interval.
+    uint64_t dropped_frames = 0;  ///< Cumulative network-dropped frames in the active session.
+    double rtp_video_pps = 0.0;  ///< Incoming RTP video packets per second.
+    double rtp_fec_pps = 0.0;  ///< Incoming RTP FEC parity packets per second.
+    int pending_frames = 0;  ///< Pending video frames queued in moonlight-common-c.
+    double host_latency_ms = -1.0;  ///< Average host capture/encode latency in ms (`< 0` if unavailable).
+    double decode_latency_ms = 0.0;  ///< Average client decode + transfer latency in ms.
+    double render_latency_ms = 0.0;  ///< Average client texture upload + draw latency in ms (excluding VSync).
   };
 
   /**

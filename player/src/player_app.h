@@ -278,8 +278,14 @@ namespace sidelantern::player {
     std::atomic<int> exit_code_ {0};  ///< Process return code.
 
     std::chrono::steady_clock::time_point last_stats_time_;  ///< Timestamp of last emitted `stats` event.
+    bool stats_clock_initialized_ = false;  ///< `true` once `last_stats_time_` has been anchored post-connect.
     PlayerStats last_stats_ {};  ///< Most recently computed stats snapshot for the on-screen HUD.
     double measured_bitrate_mbps_ = 0.0;  ///< Most recently measured incoming video bitrate in Mbps.
+    uint32_t last_rtp_video_packets_ = 0;  ///< Previous cumulative RTP video packet counter.
+    uint32_t last_rtp_fec_packets_ = 0;  ///< Previous cumulative RTP FEC packet counter.
+    bool stall_detected_ = false;  ///< `true` when RTP video packets arrived with zero assembled frames.
+    uint64_t render_time_us_sum_ = 0;  ///< Sum of frame upload/draw submission times in microseconds (excl. VSync).
+    uint64_t render_time_samples_ = 0;  ///< Number of frame render timing samples in the current stats interval.
     std::atomic<int> active_video_format_ {0};  ///< Negotiated `VIDEO_FORMAT_*` from `cb_video_setup`.
     mutable std::mutex gamepads_mutex_;  ///< Guards `gamepads_` against rumble callbacks.
     std::array<GamepadSlot, 16> gamepads_ {};  ///< Connected SDL game controller slots.

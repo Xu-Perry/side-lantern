@@ -46,6 +46,19 @@ namespace sidelantern::player {
   };
 
   /**
+   * @brief Per-interval video decode telemetry snapshot drained once per second.
+   */
+  struct VideoDecodeStats {
+    uint64_t received_frames = 0;  ///< Decode units submitted during the interval.
+    uint64_t decoded_frames = 0;  ///< Frames decoded and published during the interval.
+    uint64_t received_bytes = 0;  ///< Encoded video bytes received during the interval.
+    uint64_t dropped_frames = 0;  ///< Frames dropped between sequence numbers during the interval.
+    uint64_t total_dropped_frames = 0;  ///< Cumulative dropped frames across the active session.
+    double host_latency_ms = -1.0;  ///< Average host capture/encode latency in ms (`< 0` if unavailable).
+    double decode_latency_ms = 0.0;  ///< Average client decode + transfer latency in ms.
+  };
+
+  /**
    * @brief FFmpeg-backed decoder consuming Annex B decode units from `moonlight-common-c`.
    *
    * Attempts VideoToolbox on macOS and D3D11VA on Windows, transferring hardware surfaces to
@@ -107,19 +120,19 @@ namespace sidelantern::player {
     bool consume_latest_frame(DecodedFrame &out);
 
     /**
-     * @brief Atomically take and reset received/decoded frame counters for stats reporting.
+     * @brief Atomically take and reset per-interval frame, drop, byte, and latency telemetry.
      *
-     * @param received_out Receives number of submitted decode units since the last call.
-     * @param decoded_out Receives number of decoded frames since the last call.
+     * @return Telemetry snapshot for the elapsed stats interval.
      */
-    void take_frame_counters(uint64_t &received_out, uint64_t &decoded_out);
+    VideoDecodeStats take_stats();
 
     /**
-     * @brief Atomically take and reset total received encoded video bytes since the last call.
+     * @brief Report whether this machine and FFmpeg build support hardware decoding for `video_format`.
      *
-     * @return Encoded bytes submitted since the previous call.
+     * @param video_format Moonlight `VIDEO_FORMAT_*` bitmask.
+     * @return `true` if a hardware-accelerated decoder is available for this format.
      */
-    uint64_t take_received_bytes();
+    static bool supports_hardware_decode(int video_format);
 
     /**
      * @brief Return the most recently decoded frame width in pixels.
@@ -202,9 +215,22 @@ namespace sidelantern::player {
     uint64_t next_frame_index_ = 1;  ///< Sequence number assigned to published frames.
     std::function<void()> on_frame_ready_;  ///< Wake callback invoked after publishing a frame.
 
-    std::atomic<uint64_t> received_frames_ {0};  ///< Decode units received since last stats tick.
-    std::atomic<uint64_t> received_bytes_ {0};  ///< Encoded video bytes received since last stats tick.
-    std::atomic<uint64_t> decoded_frames_ {0};  ///< Frames decoded since last stats tick.
+    struct StatsAccumulator {
+      uint64_t received_frames = 0;  ///< Decode units received since last stats tick.
+      uint64_t received_bytes = 0;  ///< Encoded video bytes received since last stats tick.
+      uint64_t decoded_frames = 0;  ///< Frames decoded since last stats tick.
+      uint64_t dropped_frames = 0;  ///< Network-dropped frames detected since last stats tick.
+      uint64_t total_dropped_frames = 0;  ///< Cumulative network-dropped frames in active session.
+      uint64_t host_latency_sum_tenths_ms = 0;  ///< Sum of host latency samples (0.1 ms units).
+      uint64_t host_latency_samples = 0;  ///< Number of host latency samples in interval.
+      uint64_t decode_time_us_sum = 0;  ///< Sum of decode+transfer durations in microseconds.
+      uint64_t decode_time_samples = 0;  ///< Number of decode timing samples in interval.
+    };
+
+    std::mutex stats_mutex_;  ///< Lightweight mutex keeping interval counters tear-free.
+    StatsAccumulator stats_;  ///< Accumulated telemetry counters drained by `take_stats()`.
+    uint32_t last_frame_number_ = 0;  ///< Most recent `DECODE_UNIT::frameNumber` observed on decode thread.
+    bool has_last_frame_number_ = false;  ///< `true` once the first valid `frameNumber` has been observed.
     std::atomic<int> active_width_ {0};  ///< Most recent decoded width.
     std::atomic<int> active_height_ {0};  ///< Most recent decoded height.
   };
