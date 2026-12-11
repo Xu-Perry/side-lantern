@@ -124,6 +124,7 @@ let activeClientPair = null;
 let activeLaunchDevice = null;
 let lastShownPlayerError = '';
 let customResolutionEditing = false;
+let clientSettingsFeedback = { key: '', text: '', isError: false };
 let currentLogSource = 'all';
 let logsLoading = false;
 let currentLogText = '';
@@ -144,6 +145,9 @@ function updateLanguage() {
     const tipText = t(item.dataset.i18nTip);
     item.setAttribute('data-tooltip', tipText);
     item.setAttribute('aria-label', tipText);
+  }
+  if (clientSettingsFeedback.key) {
+    setStatusMessage('client-settings-feedback', t(clientSettingsFeedback.key));
   }
 }
 
@@ -878,11 +882,12 @@ function getCurrentScreenResolution() {
   };
 }
 
-function setClientSettingsFeedback(message, isError = false) {
+function setClientSettingsFeedback(message, isError = false, key = '') {
+  clientSettingsFeedback = { key, text: message, isError };
   const target = byId('client-settings-feedback');
   if (!target) return;
   target.className = isError ? 'inline-message error' : 'inline-message';
-  setStatusMessage('client-settings-feedback', message);
+  setStatusMessage('client-settings-feedback', key ? t(key) : message);
 }
 
 function renderClientSettings(snapshot) {
@@ -1384,7 +1389,7 @@ async function saveClientStreamSettings({ resolutionOverride, requireValidCustom
       const check = validateCustomResolutionInputs();
       if (!check.ok) {
         if (requireValidCustom) {
-          setClientSettingsFeedback(t(check.errorKey), true);
+          setClientSettingsFeedback(t(check.errorKey), true, check.errorKey);
         }
         return false;
       }
@@ -1412,7 +1417,7 @@ async function saveClientStreamSettings({ resolutionOverride, requireValidCustom
   const ok = await run(() => api.setClientStreamSettings(patch), (msg) => setClientSettingsFeedback(msg, true));
   if (ok) {
     customResolutionEditing = !PRESET_RESOLUTIONS.includes(resolution);
-    setClientSettingsFeedback(t('clientSettingsSaved'), false);
+    setClientSettingsFeedback(t('clientSettingsSaved'), false, 'clientSettingsSaved');
   }
   return ok;
 }
@@ -1446,7 +1451,7 @@ byId('client-settings-form')?.addEventListener('change', async (event) => {
     if (check.ok) {
       await saveClientStreamSettings({ resolutionOverride: check.resolution });
     } else {
-      setClientSettingsFeedback(t(check.errorKey), true);
+      setClientSettingsFeedback(t(check.errorKey), true, check.errorKey);
     }
     return;
   }
@@ -1456,7 +1461,7 @@ byId('client-settings-form')?.addEventListener('change', async (event) => {
     if (check.ok) {
       await saveClientStreamSettings({ resolutionOverride: check.resolution });
     } else if (!target) {
-      setClientSettingsFeedback(t(check.errorKey), true);
+      setClientSettingsFeedback(t(check.errorKey), true, check.errorKey);
     } else {
       await saveClientStreamSettings({ resolutionOverride: state?.clientSettings?.resolution || '2560x1440' });
     }

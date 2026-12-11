@@ -426,6 +426,8 @@ code { font-size: .94em; overflow-wrap: anywhere; }
 .host-error { margin: 10px 0 0; }
 fieldset { border: 0; min-width: 0; padding: 0; margin: 0; }
 .setting-row { min-width: 0; flex-wrap: wrap; padding: 12px 0; border-bottom: 1px solid var(--stroke); }
+.setting-row > div:first-child { flex: 1 1 280px; min-width: 0; }
+.setting-row > :last-child { flex: 0 0 auto; }
 .card .setting-row:first-child { padding-top: 0; }
 .card .setting-row:last-child { padding-bottom: 0; border-bottom: 0; }
 .setting-row p { color: var(--muted); margin-top: 2px; font-size: 12px; }

@@ -902,8 +902,10 @@ test('client settings supports separate LAN and remote Tailscale bitrates and hy
   assert.equal(saved.length, 1);
   assert.equal(saved[0].bitrateKbps, 100000);
   assert.equal(saved[0].remoteBitrateKbps, 30000);
+  assert.equal(renderer.element('client-settings-feedback').textContent, '客户端设置已保存。');
 
-  // Switch locale to English and confirm tooltip updates
+  // Switch locale to English and confirm both tooltip and saved feedback re-translate immediately
   renderer.publish(getState({ ...state, preferences: { language: 'en' } }));
   assert.match(renderer.tipBadge.attributes.get('data-tooltip'), /broadband upload/);
+  assert.equal(renderer.element('client-settings-feedback').textContent, 'Client settings saved.');
 });
