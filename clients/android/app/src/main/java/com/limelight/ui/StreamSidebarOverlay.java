@@ -50,6 +50,7 @@ public class StreamSidebarOverlay extends FrameLayout {
         void onBitrateCommitted(int bitrateBudgetKbps);
         void onTouchModeChanged(int touchMode);
         void onOnScreenControlsChanged(boolean enabled);
+        void onCustomizeGamepadLayout();
         void onStatisticsOverlayChanged(boolean enabled);
         void onTriggerShortcut(KeyboardShortcut shortcut);
         void onShortcutEditorOpened();
@@ -334,6 +335,28 @@ public class StreamSidebarOverlay extends FrameLayout {
         oscRow = new LinearLayout(context);
         oscRow.setOrientation(LinearLayout.HORIZONTAL);
         oscGroup.addView(oscRow);
+
+        TextView customizeOscButton = new TextView(context);
+        customizeOscButton.setText(R.string.sl_osc_customize_layout);
+        customizeOscButton.setTextColor(SideLanternTheme.accent(context));
+        customizeOscButton.setTextSize(13);
+        customizeOscButton.setTypeface(null, Typeface.BOLD);
+        customizeOscButton.setGravity(Gravity.CENTER);
+        customizeOscButton.setSingleLine(true);
+        customizeOscButton.setPadding(dp(10), dp(10), dp(10), dp(10));
+        customizeOscButton.setBackground(SideLanternTheme.roundedRectBordered(
+                SideLanternTheme.surface(context),
+                SideLanternTheme.withAlpha(SideLanternTheme.accent(context), 0x66),
+                dp(1), dp(8)));
+        customizeOscButton.setOnClickListener(v -> {
+            if (callbacks != null) {
+                callbacks.onCustomizeGamepadLayout();
+            }
+        });
+        LinearLayout.LayoutParams custOscLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        custOscLp.topMargin = dp(8);
+        oscGroup.addView(customizeOscButton, custOscLp);
         settingsBody.addView(oscGroup);
 
         // Statistics Overlay

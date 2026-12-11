@@ -120,7 +120,7 @@
             android:key="seekbar_osc_opacity"
             android:defaultValue="90"
             android:dependency="checkbox_show_onscreen_controls"
-            seekbar:min="10"
+            seekbar:min="15"
             android:max="100"
             android:summary="@string/summary_osc_opacity"
             android:text="@string/suffix_osc_opacity"

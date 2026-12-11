@@ -237,4 +237,24 @@
     <string name="sl_settings_cat_audio">Audio</string>
     <string name="sl_settings_cat_input">Input &amp; Touch</string>
     <string name="sl_settings_cat_advanced">Advanced</string>
+
+    <!-- Virtual Gamepad Layout Editor -->
+    <string name="sl_osc_customize_layout">Customize Gamepad Layout</string>
+    <string name="sl_osc_editor_profile_landscape">Landscape</string>
+    <string name="sl_osc_editor_profile_portrait">Portrait</string>
+    <string name="sl_osc_editor_preset_default">Default</string>
+    <string name="sl_osc_editor_preset_compact">Compact</string>
+    <string name="sl_osc_editor_preset_fps">FPS / Action</string>
+    <string name="sl_osc_editor_preset_minimal">Minimal</string>
+    <string name="sl_osc_editor_reset">Reset</string>
+    <string name="sl_osc_editor_save">Save</string>
+    <string name="sl_osc_editor_size">Size</string>
+    <string name="sl_osc_editor_opacity">Opacity</string>
+    <string name="sl_osc_editor_scope_global">Global</string>
+    <string name="sl_osc_editor_scope_selected">Selected</string>
+    <string name="sl_osc_editor_inherit">Auto</string>
+    <string name="sl_osc_editor_hide">Hide</string>
+    <string name="sl_osc_editor_hidden_label">Hidden</string>
+    <string name="sl_osc_editor_tap_hint">Drag to move · Tap a control to edit</string>
+    <string name="sl_osc_editor_saved_toast">Gamepad layout saved</string>
 </resources>

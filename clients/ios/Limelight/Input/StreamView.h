@@ -54,6 +54,9 @@
 - (void)applyAbsoluteTouchMode:(BOOL)absoluteTouchMode;
 @property (nonatomic, readonly) BOOL absoluteTouchMode;
 - (void)applyOnScreenControlsLevel:(OnScreenControlsLevel)level;
+- (VirtualGamepadLayout *)currentVirtualGamepadLayout;
+- (void)applyVirtualGamepadLayout:(VirtualGamepadLayout *)layout;
+- (void)reloadVirtualGamepadLayout;
 @property (nonatomic, copy) void (^videoLayoutChanged)(void);
 #endif
 

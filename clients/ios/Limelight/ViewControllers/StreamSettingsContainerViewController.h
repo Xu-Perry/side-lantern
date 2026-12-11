@@ -18,6 +18,7 @@
 @property (nonatomic, copy) void (^keyboardToggleHandler)(void);
 @property (nonatomic, copy) void (^keyboardShortcutHandler)(KeyboardShortcut *shortcut);
 @property (nonatomic, copy) void (^shortcutEditingHandler)(void);
+@property (nonatomic, copy) void (^customizeGamepadLayoutHandler)(void);
 - (instancetype)initWithStoryboard:(UIStoryboard *)storyboard host:(TemporaryHost *)host;
 - (void)layoutSidebarInFrame:(CGRect)frame;
 - (void)placeDismissMaskInView:(UIView *)view excludingFrame:(CGRect)frame;

@@ -5,16 +5,17 @@
 package com.limelight.binding.input.virtual_controller;
 
 import android.content.Context;
+import android.content.res.Configuration;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.DisplayMetrics;
+import android.view.DisplayCutout;
 import android.view.View;
-import android.widget.Button;
+import android.view.WindowInsets;
 import android.widget.FrameLayout;
-import android.widget.Toast;
 
 import com.limelight.LimeLog;
-import com.limelight.R;
 import com.limelight.binding.input.ControllerHandler;
 
 import java.util.ArrayList;
@@ -33,11 +34,13 @@ public class VirtualController {
 
     public enum ControllerMode {
         Active,
+        EditLayout,
         MoveButtons,
         ResizeButtons
     }
 
     private static final boolean _PRINT_DEBUG_INFORMATION = false;
+    private static final float SAFE_EDGE_MARGIN_DP = 6f;
 
     private final ControllerHandler controllerHandler;
     private final Context context;
@@ -55,49 +58,19 @@ public class VirtualController {
     ControllerMode currentMode = ControllerMode.Active;
     ControllerInputContext inputContext = new ControllerInputContext();
 
-    private Button buttonConfigure = null;
-
-    private List<VirtualControllerElement> elements = new ArrayList<>();
+    private final List<VirtualControllerElement> elements = new ArrayList<>();
     private final VirtualControllerTouchTracker touchTracker = new VirtualControllerTouchTracker();
     private boolean visible = false;
+
+    private VirtualGamepadLayoutDocument activeLayout;
+    private VirtualGamepadLayoutDocument draftLayout;
+    private VirtualGamepadLayoutStore.SafeArea lastAppliedSafeArea;
 
     public VirtualController(final ControllerHandler controllerHandler, FrameLayout layout, final Context context) {
         this.controllerHandler = controllerHandler;
         this.frame_layout = layout;
         this.context = context;
         this.handler = new Handler(Looper.getMainLooper());
-
-        buttonConfigure = new Button(context);
-        buttonConfigure.setAlpha(0.25f);
-        buttonConfigure.setFocusable(false);
-        buttonConfigure.setBackgroundResource(R.drawable.ic_settings);
-        buttonConfigure.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                String message;
-
-                if (currentMode == ControllerMode.Active){
-                    currentMode = ControllerMode.MoveButtons;
-                    message = "Entering configuration mode (Move buttons)";
-                } else if (currentMode == ControllerMode.MoveButtons) {
-                    currentMode = ControllerMode.ResizeButtons;
-                    message = "Entering configuration mode (Resize buttons)";
-                } else {
-                    currentMode = ControllerMode.Active;
-                    VirtualControllerConfigurationLoader.saveProfile(VirtualController.this, context);
-                    message = "Exiting configuration mode";
-                }
-
-                Toast.makeText(context, message, Toast.LENGTH_SHORT).show();
-
-                buttonConfigure.invalidate();
-
-                for (VirtualControllerElement element : elements) {
-                    element.invalidate();
-                }
-            }
-        });
-
     }
 
     Handler getHandler() {
@@ -108,19 +81,17 @@ public class VirtualController {
         visible = false;
         resetActiveTouches();
         for (VirtualControllerElement element : elements) {
-            element.setVisibility(View.INVISIBLE);
+            element.resetInputState();
+            element.setVisibility(element.isLayoutVisible() ? View.INVISIBLE : View.GONE);
         }
-
-        buttonConfigure.setVisibility(View.INVISIBLE);
+        clearInputContext();
     }
 
     public void show() {
         visible = true;
         for (VirtualControllerElement element : elements) {
-            element.setVisibility(View.VISIBLE);
+            element.setVisibility(element.isLayoutVisible() ? View.VISIBLE : View.GONE);
         }
-
-        buttonConfigure.setVisibility(View.VISIBLE);
     }
 
     public boolean isVisible() {
@@ -131,6 +102,10 @@ public class VirtualController {
         return frame_layout;
     }
 
+    public boolean isEditingLayout() {
+        return currentMode == ControllerMode.EditLayout;
+    }
+
     public boolean isActiveAndVisible() {
         return visible && currentMode == ControllerMode.Active && !elements.isEmpty();
     }
@@ -138,11 +113,11 @@ public class VirtualController {
     public void removeElements() {
         resetActiveTouches();
         for (VirtualControllerElement element : elements) {
+            element.resetInputState();
             frame_layout.removeView(element);
         }
         elements.clear();
-
-        frame_layout.removeView(buttonConfigure);
+        clearInputContext();
     }
 
     void onElementPointerDown(VirtualControllerElement element, int pointerId) {
@@ -173,20 +148,14 @@ public class VirtualController {
         if (!isActiveAndVisible()) {
             return false;
         }
-        List<VirtualControllerZoneHelper.ElementBounds> boundsList = new ArrayList<>(elements.size() + 1);
+        List<VirtualControllerZoneHelper.ElementBounds> boundsList = new ArrayList<>(elements.size());
         for (VirtualControllerElement element : elements) {
-            if (element == null || element.getVisibility() != View.VISIBLE) {
+            if (element == null || !element.isLayoutVisible() || element.getVisibility() != View.VISIBLE) {
                 continue;
             }
             VirtualControllerZoneHelper.ElementBounds b = extractBounds(element.elementId, element);
             if (b != null) {
                 boundsList.add(b);
-            }
-        }
-        if (buttonConfigure != null && buttonConfigure.getVisibility() == View.VISIBLE) {
-            VirtualControllerZoneHelper.ElementBounds cfgBounds = extractBounds(0, buttonConfigure);
-            if (cfgBounds != null) {
-                boundsList.add(cfgBounds);
             }
         }
         return VirtualControllerZoneHelper.isPointInControlOrDeadzone(x, y, paddingPx, boundsList);
@@ -221,7 +190,6 @@ public class VirtualController {
         }
     }
 
-
     public void addElement(VirtualControllerElement element, int x, int y, int width, int height) {
         elements.add(element);
         FrameLayout.LayoutParams layoutParams = new FrameLayout.LayoutParams(width, height);
@@ -234,6 +202,94 @@ public class VirtualController {
         return elements;
     }
 
+    public VirtualControllerElement getElementByKey(String key) {
+        if (key == null) {
+            return null;
+        }
+        for (VirtualControllerElement element : elements) {
+            if (key.equals(element.getElementKey())) {
+                return element;
+            }
+        }
+        return null;
+    }
+
+    public VirtualGamepadLayoutDocument getActiveLayoutDocument() {
+        return activeLayout;
+    }
+
+    public VirtualGamepadLayoutStore.SafeArea computeSafeArea() {
+        DisplayMetrics dm = context.getResources().getDisplayMetrics();
+        int containerW = frame_layout != null ? frame_layout.getWidth() : 0;
+        int containerH = frame_layout != null ? frame_layout.getHeight() : 0;
+        if (containerW <= 0 || containerH <= 0) {
+            containerW = dm.widthPixels;
+            containerH = dm.heightPixels;
+        } else {
+            // During onConfigurationChanged, the view bounds may still reflect the previous
+            // orientation for one frame; reconcile with Configuration orientation if mismatched.
+            int orientation = context.getResources().getConfiguration().orientation;
+            if (orientation == Configuration.ORIENTATION_PORTRAIT && containerW > containerH) {
+                if (dm.heightPixels > dm.widthPixels) {
+                    containerW = dm.widthPixels;
+                    containerH = dm.heightPixels;
+                } else {
+                    int tmp = containerW;
+                    containerW = containerH;
+                    containerH = tmp;
+                }
+            } else if (orientation == Configuration.ORIENTATION_LANDSCAPE && containerH > containerW) {
+                if (dm.widthPixels > dm.heightPixels) {
+                    containerW = dm.widthPixels;
+                    containerH = dm.heightPixels;
+                } else {
+                    int tmp = containerW;
+                    containerW = containerH;
+                    containerH = tmp;
+                }
+            }
+        }
+
+        int edgePad = Math.max(4, Math.round(SAFE_EDGE_MARGIN_DP * dm.density));
+        int insetLeft = edgePad;
+        int insetTop = edgePad;
+        int insetRight = edgePad;
+        int insetBottom = edgePad;
+
+        if (frame_layout != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            WindowInsets insets = frame_layout.getRootWindowInsets();
+            if (insets != null) {
+                DisplayCutout cutout = insets.getDisplayCutout();
+                if (cutout != null) {
+                    insetLeft = Math.max(insetLeft, cutout.getSafeInsetLeft());
+                    insetTop = Math.max(insetTop, cutout.getSafeInsetTop());
+                    insetRight = Math.max(insetRight, cutout.getSafeInsetRight());
+                    insetBottom = Math.max(insetBottom, cutout.getSafeInsetBottom());
+                }
+            }
+        }
+
+        // Guard against pathological insets exceeding container dimensions
+        if (insetLeft + insetRight >= containerW - 48) {
+            insetLeft = edgePad;
+            insetRight = edgePad;
+        }
+        if (insetTop + insetBottom >= containerH - 48) {
+            insetTop = edgePad;
+            insetBottom = edgePad;
+        }
+
+        return new VirtualGamepadLayoutStore.SafeArea(
+                insetLeft,
+                insetTop,
+                Math.max(insetLeft + 1, containerW - insetRight),
+                Math.max(insetTop + 1, containerH - insetBottom));
+    }
+
+    public boolean isPortraitOrientation() {
+        return computeSafeArea().isPortrait();
+    }
+
     private static final void _DBG(String text) {
         if (_PRINT_DEBUG_INFORMATION) {
             LimeLog.info("VirtualController: " + text);
@@ -243,25 +299,173 @@ public class VirtualController {
     public void refreshLayout() {
         removeElements();
 
-        DisplayMetrics screen = context.getResources().getDisplayMetrics();
-
-        int buttonSize = (int)(screen.heightPixels*0.06f);
-        FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(buttonSize, buttonSize);
-        params.leftMargin = 15;
-        params.topMargin = 15;
-        frame_layout.addView(buttonConfigure, params);
-
-        // Start with the default layout
-        VirtualControllerConfigurationLoader.createDefaultLayout(this, context);
-
-        // Apply user preferences onto the default layout
-        VirtualControllerConfigurationLoader.loadFromPreferences(this, context);
-
-        int targetVisibility = visible ? View.VISIBLE : View.INVISIBLE;
-        for (VirtualControllerElement element : elements) {
-            element.setVisibility(targetVisibility);
+        List<VirtualControllerElement> created = VirtualControllerConfigurationLoader.createAllElements(this, context);
+        for (VirtualControllerElement element : created) {
+            addElement(element, 0, 0, 1, 1);
         }
-        buttonConfigure.setVisibility(targetVisibility);
+
+        if (!isEditingLayout() || activeLayout == null) {
+            activeLayout = VirtualGamepadLayoutStore.load(context);
+        }
+
+        VirtualGamepadLayoutDocument docToApply = (isEditingLayout() && draftLayout != null)
+                ? draftLayout
+                : activeLayout;
+        applyLayoutDocumentInternal(docToApply);
+    }
+
+    public void onContainerSizeChanged() {
+        if (elements.isEmpty()) {
+            return;
+        }
+        VirtualGamepadLayoutStore.SafeArea currentSafe = computeSafeArea();
+        if (lastAppliedSafeArea != null
+                && lastAppliedSafeArea.left == currentSafe.left
+                && lastAppliedSafeArea.top == currentSafe.top
+                && lastAppliedSafeArea.right == currentSafe.right
+                && lastAppliedSafeArea.bottom == currentSafe.bottom) {
+            return;
+        }
+        VirtualGamepadLayoutDocument docToApply = (isEditingLayout() && draftLayout != null)
+                ? draftLayout
+                : activeLayout;
+        if (docToApply == null) {
+            activeLayout = VirtualGamepadLayoutStore.load(context);
+            docToApply = activeLayout;
+        }
+        applyLayoutDocumentInternal(docToApply);
+    }
+
+    public void applyLayoutDocument(VirtualGamepadLayoutDocument doc) {
+        if (doc == null) {
+            return;
+        }
+        activeLayout = doc;
+        if (elements.isEmpty()) {
+            refreshLayout();
+            return;
+        }
+        applyLayoutDocumentInternal(doc);
+    }
+
+    public VirtualGamepadLayoutDocument beginLayoutEdit() {
+        if (elements.isEmpty()) {
+            refreshLayout();
+        }
+        if (activeLayout == null) {
+            activeLayout = VirtualGamepadLayoutStore.load(context);
+        }
+        resetActiveTouches();
+        for (VirtualControllerElement element : elements) {
+            element.resetInputState();
+        }
+        clearInputContext();
+        currentMode = ControllerMode.EditLayout;
+        draftLayout = activeLayout.copy();
+        applyLayoutDocumentInternal(draftLayout);
+        return draftLayout;
+    }
+
+    public void applyPreviewLayout(VirtualGamepadLayoutDocument previewDoc) {
+        if (previewDoc == null) {
+            return;
+        }
+        this.draftLayout = previewDoc;
+        if (!elements.isEmpty()) {
+            applyLayoutDocumentInternal(previewDoc);
+        }
+    }
+
+    public void commitLayoutEdit(VirtualGamepadLayoutDocument finalDoc) {
+        if (finalDoc != null) {
+            VirtualGamepadLayoutStore.save(context, finalDoc);
+            this.activeLayout = finalDoc.copy();
+        }
+        this.draftLayout = null;
+        this.currentMode = ControllerMode.Active;
+        if (activeLayout != null && !elements.isEmpty()) {
+            applyLayoutDocumentInternal(activeLayout);
+        }
+    }
+
+    public void cancelLayoutEdit() {
+        this.draftLayout = null;
+        this.currentMode = ControllerMode.Active;
+        if (activeLayout != null && !elements.isEmpty()) {
+            applyLayoutDocumentInternal(activeLayout);
+        }
+    }
+
+    private void applyLayoutDocumentInternal(VirtualGamepadLayoutDocument doc) {
+        if (doc == null || elements.isEmpty()) {
+            return;
+        }
+        VirtualGamepadLayoutStore.SafeArea safeArea = computeSafeArea();
+        lastAppliedSafeArea = safeArea;
+        VirtualGamepadLayoutProfile profile = doc.getProfile(safeArea.isPortrait());
+        boolean editing = isEditingLayout();
+
+        for (VirtualControllerElement element : elements) {
+            String key = element.getElementKey();
+            VirtualGamepadLayoutStore.ElementSpec spec = VirtualGamepadLayoutStore.getSpec(key);
+            if (spec == null) {
+                continue;
+            }
+            VirtualGamepadElementLayout elemLayout = profile.get(key);
+            if (elemLayout == null) {
+                elemLayout = new VirtualGamepadElementLayout(0.5f, 0.5f, 1.0f, null, false);
+            }
+
+            VirtualGamepadLayoutStore.PixelRect rect = VirtualGamepadLayoutStore.resolveElementBounds(
+                    safeArea, spec, elemLayout);
+
+            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) element.getLayoutParams();
+            if (lp == null) {
+                lp = new FrameLayout.LayoutParams(rect.width, rect.height);
+            } else {
+                lp.width = rect.width;
+                lp.height = rect.height;
+            }
+            lp.leftMargin = rect.left;
+            lp.topMargin = rect.top;
+            lp.rightMargin = 0;
+            lp.bottomMargin = 0;
+            element.setLayoutParams(lp);
+
+            element.setLayoutScale(elemLayout.scale);
+            element.setCustomOpacity(elemLayout.opacity);
+            element.setLayoutVisible(elemLayout.visible);
+            element.setEffectiveOpacity(elemLayout.effectiveOpacity(doc.globalOpacity));
+            element.setEditorMode(editing);
+
+            if (!elemLayout.visible) {
+                element.setVisibility(View.GONE);
+            } else if (visible || editing) {
+                element.setVisibility(View.VISIBLE);
+            } else {
+                element.setVisibility(View.INVISIBLE);
+            }
+        }
+    }
+
+    private void clearInputContext() {
+        boolean hadInput = inputContext.inputMap != 0
+                || inputContext.leftTrigger != 0
+                || inputContext.rightTrigger != 0
+                || inputContext.leftStickX != 0
+                || inputContext.leftStickY != 0
+                || inputContext.rightStickX != 0
+                || inputContext.rightStickY != 0;
+        inputContext.inputMap = 0;
+        inputContext.leftTrigger = 0;
+        inputContext.rightTrigger = 0;
+        inputContext.leftStickX = 0;
+        inputContext.leftStickY = 0;
+        inputContext.rightStickX = 0;
+        inputContext.rightStickY = 0;
+        if (hadInput) {
+            sendControllerInputContext();
+        }
     }
 
     public ControllerMode getControllerMode() {

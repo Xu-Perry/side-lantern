@@ -237,4 +237,24 @@
     <string name="sl_settings_cat_audio">音频</string>
     <string name="sl_settings_cat_input">键鼠与触控</string>
     <string name="sl_settings_cat_advanced">进阶选项</string>
+
+    <!-- Virtual Gamepad Layout Editor -->
+    <string name="sl_osc_customize_layout">自定义手柄布局</string>
+    <string name="sl_osc_editor_profile_landscape">横屏</string>
+    <string name="sl_osc_editor_profile_portrait">竖屏</string>
+    <string name="sl_osc_editor_preset_default">默认</string>
+    <string name="sl_osc_editor_preset_compact">紧凑</string>
+    <string name="sl_osc_editor_preset_fps">动作 / 射击</string>
+    <string name="sl_osc_editor_preset_minimal">极简</string>
+    <string name="sl_osc_editor_reset">重置</string>
+    <string name="sl_osc_editor_save">保存</string>
+    <string name="sl_osc_editor_size">大小</string>
+    <string name="sl_osc_editor_opacity">透明度</string>
+    <string name="sl_osc_editor_scope_global">全局</string>
+    <string name="sl_osc_editor_scope_selected">当前</string>
+    <string name="sl_osc_editor_inherit">跟随全局</string>
+    <string name="sl_osc_editor_hide">隐藏</string>
+    <string name="sl_osc_editor_hidden_label">已隐藏</string>
+    <string name="sl_osc_editor_tap_hint">拖动移动位置 · 点击按键调整大小和透明度</string>
+    <string name="sl_osc_editor_saved_toast">手柄布局已保存</string>
 </resources>
