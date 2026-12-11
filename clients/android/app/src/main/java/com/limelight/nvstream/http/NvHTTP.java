@@ -52,6 +52,7 @@ import com.limelight.nvstream.ConnectionContext;
 import com.limelight.nvstream.http.PairingManager.PairState;
 import com.limelight.nvstream.jni.MoonBridge;
 import com.limelight.tailscale.TailscaleManager;
+import com.limelight.tailscale.TailscaleState;
 import com.limelight.utils.DeviceNameHelper;
 
 import okhttp3.ConnectionPool;
@@ -72,6 +73,8 @@ public class NvHTTP {
     public static final int LONG_CONNECTION_TIMEOUT = 5000;
     public static final int READ_TIMEOUT = 7000;
     public static final int TAILSCALE_DERP_TIMEOUT = 12000;
+    public static final int SIDELANTERN_LOCAL_TIMEOUT_SECONDS = 10;
+    public static final int SIDELANTERN_REMOTE_TIMEOUT_SECONDS = 30;
 
     // Print URL and content to logcat on debug builds
     private static boolean verbose = BuildConfig.DEBUG;
@@ -79,6 +82,7 @@ public class NvHTTP {
     private HttpUrl baseUrlHttp;
 
     private int httpsPort;
+    private boolean useRemoteTimeouts;
     
     private OkHttpClient httpClientLongConnectTimeout;
     private OkHttpClient httpClientLongConnectNoReadTimeout;
@@ -214,7 +218,9 @@ public class NvHTTP {
 
         this.serverCert = serverCert;
 
-        initializeHttpState(cryptoProvider, TailscaleManager.isActiveLoopbackTarget(address));
+        boolean activeLoopback = TailscaleManager.isActiveLoopbackTarget(address);
+        this.useRemoteTimeouts = shouldUseRemoteTimeouts(address != null ? address.address : null, activeLoopback);
+        initializeHttpState(cryptoProvider, this.useRemoteTimeouts);
 
         this.httpsPort = httpsPort;
 
@@ -437,6 +443,31 @@ public class NvHTTP {
         return performAndroidTlsHack(base);
     }
 
+    public static boolean shouldUseRemoteTimeouts(String hostAddress, boolean activeLoopbackTarget) {
+        if (activeLoopbackTarget) {
+            return true;
+        }
+        if (hostAddress == null || hostAddress.trim().isEmpty()) {
+            return false;
+        }
+        if (TailscaleState.isTailscaleIp(hostAddress)) {
+            return true;
+        }
+        return !TailscaleState.isLanAddress(hostAddress) && !TailscaleState.isLoopbackAddress(hostAddress);
+    }
+
+    public static int getSideLanternTimeoutSeconds(boolean useRemoteTimeouts) {
+        return useRemoteTimeouts ? SIDELANTERN_REMOTE_TIMEOUT_SECONDS : SIDELANTERN_LOCAL_TIMEOUT_SECONDS;
+    }
+
+    public boolean isUsingRemoteTimeouts() {
+        return useRemoteTimeouts;
+    }
+
+    public void setUseRemoteTimeouts(boolean useRemoteTimeouts) {
+        this.useRemoteTimeouts = useRemoteTimeouts;
+    }
+
     public boolean hasPinnedServerCert() {
         return serverCert != null;
     }
@@ -455,7 +486,8 @@ public class NvHTTP {
                     .get()
                     .header("Cache-Control", "no-store")
                     .build();
-            try (Response response = createPairedHttpsClient(10, false).newCall(request).execute()) {
+            int timeoutSeconds = getSideLanternTimeoutSeconds(useRemoteTimeouts);
+            try (Response response = createPairedHttpsClient(timeoutSeconds, false).newCall(request).execute()) {
                 ResponseBody body = response.body();
                 String xml = body != null ? body.string() : null;
                 return new StreamModesResponse(response.code(), xml);
@@ -476,7 +508,8 @@ public class NvHTTP {
             if (request == null) {
                 return new ManualVideoSettings.Response(0, null);
             }
-            try (Response response = createPairedHttpsClient(10, false).newCall(request).execute()) {
+            int timeoutSeconds = getSideLanternTimeoutSeconds(useRemoteTimeouts);
+            try (Response response = createPairedHttpsClient(timeoutSeconds, false).newCall(request).execute()) {
                 ResponseBody body = response.body();
                 String xml = body != null ? body.string() : null;
                 return new ManualVideoSettings.Response(response.code(), xml);

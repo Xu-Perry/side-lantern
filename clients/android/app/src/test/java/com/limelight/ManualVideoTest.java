@@ -2,6 +2,7 @@ package com.limelight;
 
 import com.limelight.nvstream.ManualVideoController;
 import com.limelight.nvstream.http.ManualVideoSettings;
+import com.limelight.nvstream.http.NvHTTP;
 
 import org.junit.Test;
 
@@ -45,6 +46,52 @@ public class ManualVideoTest {
         assertEquals(31308, budget.encoderBitrateForBudget(40000));
         // Out of range returns 0
         assertEquals(0, budget.encoderBitrateForBudget(400));
+    }
+
+    @Test
+    public void bitrateBudgetCappedByHostMaxBitrateDoesNotDoubleSubtractOverhead() {
+        // Host max_bitrate=10000 capped startup from 80 Mbps budget (FEC loop misses -> fallback fraction=0.125).
+        // Subsequent slider changes must scale smoothly without subtracting audio+500 kbps a second time.
+        ManualVideoSettings.BitrateBudget capped80 =
+                ManualVideoSettings.BitrateBudget.create(80000, 10000, 2);
+        assertNotNull(capped80);
+        assertEquals(10000, capped80.encoderBitrateForBudget(80000));
+        assertEquals(5000, capped80.encoderBitrateForBudget(40000));
+        assertEquals(2500, capped80.encoderBitrateForBudget(20000));
+        assertEquals(500, capped80.encoderBitrateForBudget(4000));
+
+        // 5G Remote default (15 Mbps) capped by host max_bitrate=10000 (fraction=2/3)
+        ManualVideoSettings.BitrateBudget capped15 =
+                ManualVideoSettings.BitrateBudget.create(15000, 10000, 2);
+        assertNotNull(capped15);
+        assertEquals(10000, capped15.encoderBitrateForBudget(15000));
+        assertEquals(8000, capped15.encoderBitrateForBudget(12000));
+        assertEquals(667, capped15.encoderBitrateForBudget(1000));
+
+        // Uncapped fallback (fraction=1.0) remains monotonic when increasing budget
+        ManualVideoSettings.BitrateBudget exact =
+                ManualVideoSettings.BitrateBudget.create(10000, 10000, 2);
+        assertNotNull(exact);
+        assertEquals(10500, exact.encoderBitrateForBudget(10500));
+        assertEquals(5000, exact.encoderBitrateForBudget(5000));
+    }
+
+    @Test
+    public void nvHttpUsesExtendedTimeoutForTailscaleAndRemoteRoutes() {
+        assertFalse(NvHTTP.shouldUseRemoteTimeouts("192.168.1.50", false));
+        assertFalse(NvHTTP.shouldUseRemoteTimeouts("10.0.0.5", false));
+        assertFalse(NvHTTP.shouldUseRemoteTimeouts("MacBook.local", false));
+        assertFalse(NvHTTP.shouldUseRemoteTimeouts("127.0.0.1", false));
+        assertEquals(NvHTTP.SIDELANTERN_LOCAL_TIMEOUT_SECONDS, NvHTTP.getSideLanternTimeoutSeconds(false));
+
+        assertTrue(NvHTTP.shouldUseRemoteTimeouts("127.0.0.1", true));
+        assertTrue(NvHTTP.shouldUseRemoteTimeouts("100.64.0.5", false));
+        assertTrue(NvHTTP.shouldUseRemoteTimeouts("100.127.255.254", false));
+        assertTrue(NvHTTP.shouldUseRemoteTimeouts("fd7a:115c:a1e0::1", false));
+        assertTrue(NvHTTP.shouldUseRemoteTimeouts("203.0.113.10", false));
+        assertTrue(NvHTTP.shouldUseRemoteTimeouts("pc.example.com", false));
+        assertEquals(NvHTTP.SIDELANTERN_REMOTE_TIMEOUT_SECONDS, NvHTTP.getSideLanternTimeoutSeconds(true));
+        assertTrue(NvHTTP.SIDELANTERN_REMOTE_TIMEOUT_SECONDS >= 25);
     }
 
     @Test
@@ -174,5 +221,56 @@ public class ManualVideoTest {
         ctrl2.requestSettings(new ManualVideoSettings(1920, 1080, 120, 15000), ManualVideoSettings.FIELD_FRAMERATE);
         assertEquals(ManualVideoController.State.UNAVAILABLE, ctrl2.getState());
         assertEquals("stale_session", ctrl2.getErrorReason());
+        assertFalse(ctrl2.canRetryRefresh());
+        assertFalse(ctrl.canRetryRefresh());
+    }
+
+    @Test
+    public void controllerSupportsRemoteDeadlineAndRecoversFromTransientFailures() {
+        final List<ManualVideoSettings.Response> scripted = new ArrayList<>();
+        final List<Runnable> scheduled = new ArrayList<>();
+        final long[] now = new long[]{0L};
+
+        ManualVideoController ctrl = new ManualVideoController(
+                (sid, settings, cb) -> {
+                    if (settings != null) {
+                        // Simulate slow 16s POST over 5G/DERP
+                        now[0] += 16_000L;
+                    }
+                    cb.onResponse(scripted.remove(0));
+                },
+                (delayMs, op) -> {
+                    now[0] += delayMs;
+                    scheduled.add(op);
+                },
+                () -> now[0],
+                ManualVideoController.REMOTE_DEADLINE_MS
+        );
+
+        // Initial GET fails transiently (network timeout -> 0/null)
+        scripted.add(new ManualVideoSettings.Response(0, null));
+        ctrl.refreshWithBitrateBudget(15000, 2);
+        assertEquals(ManualVideoController.State.FAILED, ctrl.getState());
+        assertFalse(ctrl.isAvailable());
+        assertTrue(ctrl.canRetryRefresh());
+
+        // Retry on sidebar reopen succeeds and still learns BitrateBudget
+        scripted.add(xmlResp(200, 200, "21", 1920, 1080, 60, 10000, "idle", null));
+        ctrl.refresh();
+        assertEquals(ManualVideoController.State.READY, ctrl.getState());
+        assertTrue(ctrl.isAvailable());
+        assertFalse(ctrl.canRetryRefresh());
+
+        // Slow 16s POST succeeds under 30s remote deadline and completes confirmation poll
+        scripted.add(xmlResp(200, 200, "21", 1920, 1080, 60, 10000, "idle", null));
+        scripted.add(xmlResp(202, 202, "21", 1920, 1080, 60, 10000, "pending", null));
+        scripted.add(xmlResp(200, 200, "21", 1920, 1080, 60, 8000, "applied", null));
+
+        ctrl.requestSettings(ctrl.getResponse().settings, ManualVideoSettings.FIELD_BITRATE, 12000);
+        assertEquals(ManualVideoController.State.APPLYING, ctrl.getState());
+        assertEquals(1, scheduled.size());
+        scheduled.remove(0).run();
+        assertEquals(ManualVideoController.State.READY, ctrl.getState());
+        assertEquals(8000, ctrl.getResponse().settings.bitrate);
     }
 }

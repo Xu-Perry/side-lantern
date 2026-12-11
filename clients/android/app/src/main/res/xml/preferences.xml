@@ -22,15 +22,26 @@
             android:defaultValue="60" />
         <com.limelight.preferences.SeekBarPreference
             android:key="seekbar_bitrate_kbps"
-            android:dialogMessage="@string/summary_seekbar_bitrate"
+            android:dialogMessage="@string/sl_settings_lan_bitrate_summary"
             seekbar:min="500"
             android:max="150000"
             seekbar:step="500"
             seekbar:keyStep="1000"
             seekbar:divisor="1000"
-            android:summary="@string/summary_seekbar_bitrate"
+            android:summary="@string/sl_settings_lan_bitrate_summary"
             android:text="@string/suffix_seekbar_bitrate_mbps"
-            android:title="@string/title_seekbar_bitrate" />
+            android:title="@string/sl_settings_lan_bitrate_title" />
+        <com.limelight.preferences.SeekBarPreference
+            android:key="seekbar_remote_bitrate_kbps"
+            android:dialogMessage="@string/sl_settings_remote_bitrate_summary"
+            seekbar:min="500"
+            android:max="150000"
+            seekbar:step="500"
+            seekbar:keyStep="1000"
+            seekbar:divisor="1000"
+            android:summary="@string/sl_settings_remote_bitrate_summary"
+            android:text="@string/suffix_seekbar_bitrate_mbps"
+            android:title="@string/sl_settings_remote_bitrate_title" />
         <ListPreference
             android:key="video_format"
             android:title="@string/title_video_format"

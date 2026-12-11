@@ -42,6 +42,7 @@ import com.limelight.nvstream.http.StreamModesResponse;
 import com.limelight.nvstream.input.MouseButtonPacket;
 import com.limelight.nvstream.jni.MoonBridge;
 import com.limelight.tailscale.TailscaleManager;
+import com.limelight.utils.NetHelper;
 
 public class NvConnection {
     // Context parameters
@@ -238,6 +239,11 @@ public class NvConnection {
     private boolean startApp() throws XmlPullParserException, IOException
     {
         NvHTTP h = new NvHTTP(context.serverAddress, context.httpsPort, uniqueId, context.serverCert, cryptoProvider);
+        if (!h.isUsingRemoteTimeouts()
+                && (context.streamConfig.getRemote() == StreamConfiguration.STREAM_CFG_REMOTE
+                    || NetHelper.isActiveNetworkVpn(appContext))) {
+            h.setUseRemoteTimeouts(true);
+        }
 
         String serverInfo = h.getServerInfo(true);
         

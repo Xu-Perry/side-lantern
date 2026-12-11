@@ -36,13 +36,15 @@ public class ManualVideoController {
         void onStateChanged(ManualVideoController controller);
     }
 
-    private static final long DEADLINE_MS = 15_000L;
+    public static final long DEFAULT_DEADLINE_MS = 15_000L;
+    public static final long REMOTE_DEADLINE_MS = 30_000L;
     private static final long POLL_INTERVAL_MS = 250L;
     private static final int MAX_POLLS = 40;
 
     private final Transport transport;
     private final Scheduler scheduler;
     private final Clock clock;
+    private final long deadlineDurationMs;
 
     private Listener listener;
     private State state = State.UNAVAILABLE;
@@ -65,9 +67,14 @@ public class ManualVideoController {
     private long deadlineMs;
 
     public ManualVideoController(Transport transport, Scheduler scheduler, Clock clock) {
+        this(transport, scheduler, clock, DEFAULT_DEADLINE_MS);
+    }
+
+    public ManualVideoController(Transport transport, Scheduler scheduler, Clock clock, long deadlineDurationMs) {
         this.transport = transport;
         this.scheduler = scheduler;
         this.clock = clock != null ? clock : System::currentTimeMillis;
+        this.deadlineDurationMs = deadlineDurationMs > 0 ? deadlineDurationMs : DEFAULT_DEADLINE_MS;
     }
 
     public void setListener(Listener listener) {
@@ -101,6 +108,14 @@ public class ManualVideoController {
         appliedFields = 0;
     }
 
+    public synchronized boolean canRetryRefresh() {
+        if (cancelled || busy) {
+            return false;
+        }
+        return state == State.FAILED
+                || (state == State.UNAVAILABLE && "unconfirmed".equals(errorReason));
+    }
+
     public synchronized void refresh() {
         if (cancelled || busy) {
             return;
@@ -109,7 +124,7 @@ public class ManualVideoController {
         polls = 0;
         errorReason = null;
         state = State.LOADING;
-        deadlineMs = clock.nowMs() + DEADLINE_MS;
+        deadlineMs = clock.nowMs() + deadlineDurationMs;
         notifyChanged();
         query(generation);
     }
@@ -153,6 +168,11 @@ public class ManualVideoController {
         }
         ManualVideoSettings desired = base.replacingFields(fields, settings);
         if (desired.equals(base)) {
+            if (!busy && state == State.FAILED) {
+                errorReason = null;
+                state = State.READY;
+                notifyChanged();
+            }
             return;
         }
         queued = desired;
@@ -161,7 +181,7 @@ public class ManualVideoController {
         if (!busy) {
             busy = true;
             polls = 0;
-            deadlineMs = clock.nowMs() + DEADLINE_MS;
+            deadlineMs = clock.nowMs() + deadlineDurationMs;
             state = State.APPLYING;
             notifyChanged();
             query(generation);
@@ -285,7 +305,7 @@ public class ManualVideoController {
         queued = null;
         queuedFields = 0;
         polls = 0;
-        deadlineMs = clock.nowMs() + DEADLINE_MS;
+        deadlineMs = clock.nowMs() + deadlineDurationMs;
         if (!sent.isValid()) {
             fail("invalid_video_settings", false);
             return;
@@ -301,6 +321,8 @@ public class ManualVideoController {
                     fail(resp.reason, "stale_session".equals(resp.reason));
                     return;
                 }
+                // Give confirmation polling a fresh window after the host accepts the change.
+                deadlineMs = clock.nowMs() + deadlineDurationMs;
                 poll(gen);
             }
         });

@@ -322,6 +322,12 @@ public class StreamSettings extends Activity {
         public void onCreate(Bundle savedInstanceState) {
             super.onCreate(savedInstanceState);
 
+            // Seed Remote (Tailscale) bitrate before inflating preferences so SeekBarPreference
+            // displays the real default on first open without overwriting any existing value.
+            SharedPreferences defaultPrefs = PreferenceManager.getDefaultSharedPreferences(getActivity());
+            PreferenceConfiguration currentConfig = PreferenceConfiguration.readPreferences(getActivity());
+            PreferenceConfiguration.ensureRemoteBitrateSeeded(defaultPrefs, currentConfig.bitrate);
+
             addPreferencesFromResource(R.xml.preferences);
             PreferenceScreen screen = getPreferenceScreen();
 

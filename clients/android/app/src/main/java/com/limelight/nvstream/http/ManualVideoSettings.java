@@ -122,8 +122,9 @@ public final class ManualVideoSettings {
                 this.fraction = 1.0;
             } else {
                 this.fec = -1;
+                // Fallback ratio already reflects FEC, audio, transport overhead, and any host cap.
                 this.fraction = Math.min(1.0, (double) encoderBitrate / (double) budget);
-                this.audioOverhead = channels * 256;
+                this.audioOverhead = 0;
             }
         }
 
@@ -137,10 +138,7 @@ public final class ManualVideoSettings {
             if (fec >= 0) {
                 return encoderBitrateForBudget(budget, fec, audioOverhead);
             }
-            int video = (int) (budget * fraction);
-            video -= Math.min(audioOverhead, video / 5);
-            video -= Math.min(500, video / 10);
-            return video;
+            return (int) Math.round(budget * fraction);
         }
     }
 
