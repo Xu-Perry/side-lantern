@@ -9,6 +9,7 @@
 #import "AppDelegate.h"
 #if !TARGET_OS_TV
 #import "SceneDelegate.h"
+#import "SWRevealViewController.h"
 #endif
 
 @implementation AppDelegate
@@ -48,6 +49,32 @@ static NSString* DB_NAME = @"Limelight_iOS.sqlite";
     _shortcutCompletionHandler = completionHandler;
 }
 
+static UIViewController *ActivePresentedViewControllerFrom(UIViewController *controller) {
+    UIViewController *active = nil;
+    UIViewController *cursor = controller;
+    for (NSUInteger hops = 0; cursor != nil && hops < 16; hops++) {
+        UIViewController *presented = cursor.presentedViewController;
+        if (presented != nil) {
+            if (!presented.isBeingDismissed) {
+                active = presented;
+            }
+            cursor = presented;
+            continue;
+        }
+        if ([cursor isKindOfClass:UINavigationController.class]) {
+            cursor = [(UINavigationController *)cursor topViewController];
+        } else if ([cursor isKindOfClass:UITabBarController.class]) {
+            cursor = [(UITabBarController *)cursor selectedViewController];
+        } else if ([cursor isKindOfClass:SWRevealViewController.class]) {
+            UIViewController *front = [(SWRevealViewController *)cursor frontViewController];
+            cursor = (front != cursor) ? front : nil;
+        } else {
+            cursor = nil;
+        }
+    }
+    return active;
+}
+
 - (UIInterfaceOrientationMask)application:(UIApplication *)application supportedInterfaceOrientationsForWindow:(UIWindow *)window {
     UIInterfaceOrientationMask allowed = (UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad)
         ? UIInterfaceOrientationMaskAll
@@ -56,8 +83,10 @@ static NSString* DB_NAME = @"Limelight_iOS.sqlite";
     if (root == nil) {
         return allowed;
     }
-    UIInterfaceOrientationMask rootMask = [root supportedInterfaceOrientations];
-    UIInterfaceOrientationMask combined = rootMask & allowed;
+    UIViewController *activePresented = ActivePresentedViewControllerFrom(root);
+    UIViewController *effectiveController = activePresented ?: root;
+    UIInterfaceOrientationMask controllerMask = [effectiveController supportedInterfaceOrientations];
+    UIInterfaceOrientationMask combined = controllerMask & allowed;
     return combined != 0 ? combined : allowed;
 }
 #endif

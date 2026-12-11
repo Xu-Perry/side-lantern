@@ -51,19 +51,22 @@
     _needsPortraitRestoreOnMainFrameReturn = YES;
 }
 
-- (BOOL)hasActiveTransitionOrModal {
+- (BOOL)hasActiveTransition {
     UIViewController *root = self.viewIfLoaded.window.rootViewController ?: self.revealViewController;
-    if (self.transitionCoordinator != nil ||
+    return self.transitionCoordinator != nil ||
         self.topViewController.transitionCoordinator != nil ||
-        root.transitionCoordinator != nil) {
-        return YES;
-    }
-    if (self.presentedViewController != nil ||
-        self.topViewController.presentedViewController != nil ||
-        root.presentedViewController != nil) {
-        return YES;
-    }
-    return NO;
+        root.transitionCoordinator != nil;
+}
+
+- (UIViewController *)activePresentedViewController {
+    UIViewController *root = self.viewIfLoaded.window.rootViewController ?: self.revealViewController;
+    return self.topViewController.presentedViewController ?:
+        self.presentedViewController ?:
+        root.presentedViewController;
+}
+
+- (BOOL)hasActiveTransitionOrModal {
+    return [self hasActiveTransition] || [self activePresentedViewController] != nil;
 }
 
 - (void)notifySupportedInterfaceOrientationsChanged {
@@ -89,10 +92,18 @@
         return;
     }
     _portraitRestoreLockMask = 0;
+    _portraitRestoreGeneration++;
     [self notifySupportedInterfaceOrientationsChanged];
 }
 
-- (void)scheduleDeferredPortraitRestoreAttempt:(NSUInteger)attempt {
+- (void)cancelPendingPortraitRestore {
+    _needsPortraitRestoreOnMainFrameReturn = NO;
+    _portraitRestoreDeferredScheduled = NO;
+    _portraitRestoreGeneration++;
+    [self releasePortraitRestoreLockIfNeeded];
+}
+
+- (void)scheduleDeferredPortraitRestoreAttempt:(NSUInteger)transitionAttempt modalWaitCount:(NSUInteger)modalWaitCount {
     if (_portraitRestoreDeferredScheduled) {
         return;
     }
@@ -112,20 +123,47 @@
             return;
         }
         if (![strongSelf.topViewController isKindOfClass:MainFrameViewController.class]) {
+            [strongSelf cancelPendingPortraitRestore];
             return;
         }
-        if ([strongSelf hasActiveTransitionOrModal]) {
-            if (attempt < 15) {
-                [strongSelf scheduleDeferredPortraitRestoreAttempt:attempt + 1];
+        UIWindowScene *scene = [strongSelf activeWindowScene];
+        if (scene != nil && [strongSelf isCurrentlyPortraitInScene:scene]) {
+            strongSelf->_needsPortraitRestoreOnMainFrameReturn = NO;
+            [strongSelf releasePortraitRestoreLockIfNeeded];
+            return;
+        }
+        if ([strongSelf hasActiveTransition]) {
+            if (transitionAttempt < 20) {
+                [strongSelf scheduleDeferredPortraitRestoreAttempt:transitionAttempt + 1 modalWaitCount:modalWaitCount];
+            } else {
+                strongSelf->_needsPortraitRestoreOnMainFrameReturn = NO;
+            }
+            return;
+        }
+        UIViewController *presented = [strongSelf activePresentedViewController];
+        if (presented != nil) {
+            if (presented.isBeingDismissed) {
+                if (transitionAttempt < 20) {
+                    [strongSelf scheduleDeferredPortraitRestoreAttempt:transitionAttempt + 1 modalWaitCount:modalWaitCount];
+                } else {
+                    strongSelf->_needsPortraitRestoreOnMainFrameReturn = NO;
+                }
+            } else if (modalWaitCount < 40) {
+                [strongSelf scheduleDeferredPortraitRestoreAttempt:0 modalWaitCount:modalWaitCount + 1];
+            } else {
+                // Modal remained open long enough that the stream-exit context is stale;
+                // clear the flag so a future app foreground transition does not unexpectedly snap.
+                strongSelf->_needsPortraitRestoreOnMainFrameReturn = NO;
             }
             return;
         }
         [strongSelf performPendingPortraitRestoreIfActive];
     };
-    if (attempt == 0) {
+    if (transitionAttempt == 0 && modalWaitCount == 0) {
         dispatch_async(dispatch_get_main_queue(), resume);
     } else {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)),
+        NSTimeInterval delay = (transitionAttempt > 0) ? 0.05 : 0.25;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)),
                        dispatch_get_main_queue(),
                        resume);
     }
@@ -147,7 +185,7 @@
     // during viewDidAppear: and didShowViewController:). Wait until the transition settles
     // before requesting Portrait so UISceneErrorDomain Code=101 is never triggered.
     if ([self hasActiveTransitionOrModal]) {
-        [self scheduleDeferredPortraitRestoreAttempt:0];
+        [self scheduleDeferredPortraitRestoreAttempt:0 modalWaitCount:0];
         return;
     }
     _needsPortraitRestoreOnMainFrameReturn = NO;
@@ -183,6 +221,12 @@
     if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive) {
         _needsPortraitRestoreOnMainFrameReturn = YES;
         [self releasePortraitRestoreLockIfNeeded];
+        return;
+    }
+    if ([self hasActiveTransitionOrModal]) {
+        _needsPortraitRestoreOnMainFrameReturn = YES;
+        [self releasePortraitRestoreLockIfNeeded];
+        [self scheduleDeferredPortraitRestoreAttempt:0 modalWaitCount:0];
         return;
     }
     UIWindowScene *scene = [self activeWindowScene];
@@ -278,10 +322,7 @@
 - (void)navigationController:(UINavigationController *)navigationController
       willShowViewController:(UIViewController *)viewController animated:(BOOL)animated {
     if (![viewController isKindOfClass:MainFrameViewController.class]) {
-        _needsPortraitRestoreOnMainFrameReturn = NO;
-        _portraitRestoreDeferredScheduled = NO;
-        _portraitRestoreGeneration++;
-        [self releasePortraitRestoreLockIfNeeded];
+        [self cancelPendingPortraitRestore];
     }
     // Use the transition's animation flag so UIKit coordinates the bar with
     // native push/pop, including an interactive pop's progress and rollback.
@@ -300,6 +341,10 @@
         [self performPendingPortraitRestoreIfActive];
         [viewController.view setNeedsLayout];
         [viewController.view layoutIfNeeded];
+    } else {
+        // Clean up stale restore state if an interactive pop back to MainFrame
+        // was cancelled or another view controller became active.
+        [self cancelPendingPortraitRestore];
     }
 }
 
