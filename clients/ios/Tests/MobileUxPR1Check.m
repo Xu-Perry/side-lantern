@@ -68,6 +68,8 @@
 - (void)schedulePortraitRestoreOnMainFrameReturn;
 - (void)performPendingPortraitRestoreForApplicationState:(UIApplicationState)applicationState;
 - (void)navigationController:(UINavigationController *)navigationController
+      willShowViewController:(UIViewController *)viewController animated:(BOOL)animated;
+- (void)navigationController:(UINavigationController *)navigationController
        didShowViewController:(UIViewController *)viewController animated:(BOOL)animated;
 @end
 
@@ -247,9 +249,48 @@ static void CheckOrientationRestoreLogic(void) {
     [navVC navigationController:navVC didShowViewController:mainVC animated:NO];
     Require(![[(id)navVC valueForKey:@"_needsPortraitRestoreOnMainFrameReturn"] boolValue],
             @"didShowViewController:MainFrameViewController did not consume pending portrait restore while active");
+
+    // Verify temporary Portrait restore lock mask propagates through SWRevealViewController and AppDelegate
+    id<UIApplicationDelegate> appDelegate = UIApplication.sharedApplication.delegate;
+    Require([appDelegate respondsToSelector:@selector(application:supportedInterfaceOrientationsForWindow:)],
+            @"AppDelegate must implement application:supportedInterfaceOrientationsForWindow:");
+    UIWindow *testWindow = [[UIWindow alloc] initWithFrame:CGRectMake(0, 0, 390, 844)];
+    testWindow.rootViewController = revealVC;
+
+    UIInterfaceOrientationMask expectedDefault = (UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad)
+        ? UIInterfaceOrientationMaskAll
+        : UIInterfaceOrientationMaskAllButUpsideDown;
+    Require([appDelegate application:UIApplication.sharedApplication supportedInterfaceOrientationsForWindow:testWindow] == expectedDefault,
+            @"AppDelegate must preserve idiom default orientation mask when unlocked");
+
+    [(id)navVC setValue:@(UIInterfaceOrientationMaskPortrait) forKey:@"_portraitRestoreLockMask"];
+    Require([navVC supportedInterfaceOrientations] == UIInterfaceOrientationMaskPortrait,
+            @"SideLanternNavigationController did not enforce temporary portrait restore lock on MainFrameViewController");
+    Require([revealVC supportedInterfaceOrientations] == UIInterfaceOrientationMaskPortrait,
+            @"SWRevealViewController did not propagate temporary portrait restore lock");
+    Require([appDelegate application:UIApplication.sharedApplication supportedInterfaceOrientationsForWindow:testWindow] == UIInterfaceOrientationMaskPortrait,
+            @"AppDelegate did not propagate temporary portrait restore lock");
+
+    // Navigating away from MainFrameViewController must immediately cancel pending restore & clear lock
+    [navVC schedulePortraitRestoreOnMainFrameReturn];
+    [navVC navigationController:navVC willShowViewController:streamVC animated:NO];
+    Require(![[(id)navVC valueForKey:@"_needsPortraitRestoreOnMainFrameReturn"] boolValue],
+            @"willShowViewController:StreamFrameViewController must cancel pending portrait restore");
+    Require([[(id)navVC valueForKey:@"_portraitRestoreLockMask"] unsignedIntegerValue] == 0,
+            @"willShowViewController:StreamFrameViewController must release temporary portrait restore lock");
+
+    // Verify AppDelegate propagates StreamFrameViewController landscape lock
+    [navVC pushViewController:streamVC animated:NO];
+    [streamVC setValue:@(UIInterfaceOrientationMaskLandscape) forKey:@"_lockedOrientationMask"];
+    Require([appDelegate application:UIApplication.sharedApplication supportedInterfaceOrientationsForWindow:testWindow] == UIInterfaceOrientationMaskLandscape,
+            @"AppDelegate did not propagate StreamFrameViewController landscape lock");
+    [streamVC setValue:@(0) forKey:@"_lockedOrientationMask"];
+    [navVC popToRootViewControllerAnimated:NO];
+    testWindow.rootViewController = nil;
+
     [revealVC setPrimaryViewController:mainVC];
 
-    puts("PR1 Task 1 checks passed: SWRevealViewController delegation, orientation restore predicate, exit unlock, and MainFrame return hook.");
+    puts("PR1 Task 1 checks passed: AppDelegate + SWRevealViewController delegation, orientation restore predicate, temporary portrait lock, exit unlock, and MainFrame return hook.");
 }
 
 static void CheckOverlayAndTouchIsolation(void) {
@@ -508,6 +549,116 @@ static void CheckOverlayAndTouchIsolation(void) {
     }
 }
 
+static BOOL WaitForConditionOnMain(NSTimeInterval timeoutSeconds, BOOL (^predicate)(void)) {
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:timeoutSeconds];
+    while ([deadline timeIntervalSinceNow] > 0) {
+        __block BOOL met = NO;
+        OnMain(^{
+            met = predicate();
+        });
+        if (met) {
+            return YES;
+        }
+        usleep(50000);
+    }
+    return NO;
+}
+
+static void CheckLiveAnimatedPortraitRestore(void) {
+    __block UIWindowScene *scene = nil;
+    __block UIWindow *window = nil;
+    __block UIViewController *savedRoot = nil;
+    __block UINavigationController *nav = nil;
+    __block UIViewController *streamVC = nil;
+
+    OnMain(^{
+        scene = (UIWindowScene *)UIApplication.sharedApplication.connectedScenes.anyObject;
+        window = scene.windows.firstObject;
+        Require(scene != nil && window != nil, @"Live animated portrait restore requires active window scene");
+        savedRoot = window.rootViewController;
+
+        NSString *storyboardName = UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad ? @"iPad" : @"iPhone";
+        UIStoryboard *storyboard = [UIStoryboard storyboardWithName:storyboardName bundle:nil];
+        UIViewController *revealRoot = [storyboard instantiateInitialViewController];
+        window.rootViewController = revealRoot;
+        [window layoutIfNeeded];
+
+        nav = [revealRoot valueForKey:@"frontViewController"];
+        Require([nav isKindOfClass:NSClassFromString(@"SideLanternNavigationController")],
+                @"Storyboard frontViewController must be SideLanternNavigationController");
+        Require([nav.viewControllers.firstObject isKindOfClass:NSClassFromString(@"MainFrameViewController")],
+                @"SideLanternNavigationController root must be MainFrameViewController");
+
+        // Ensure we start in Portrait before pushing stream
+        if (!UIInterfaceOrientationIsPortrait(scene.interfaceOrientation)) {
+            UIWindowSceneGeometryPreferencesIOS *portraitPrefs =
+                [[UIWindowSceneGeometryPreferencesIOS alloc] initWithInterfaceOrientations:UIInterfaceOrientationMaskPortrait];
+            [scene requestGeometryUpdateWithPreferences:portraitPrefs errorHandler:nil];
+        }
+    });
+
+    Require(WaitForConditionOnMain(2.0, ^BOOL {
+        return UIInterfaceOrientationIsPortrait(scene.interfaceOrientation) &&
+            window.bounds.size.width < window.bounds.size.height;
+    }), @"Live check did not start in Portrait");
+
+    OnMain(^{
+        UIViewController *mainVC = nav.viewControllers.firstObject;
+        streamVC = [mainVC.storyboard instantiateViewControllerWithIdentifier:@"streamFrame"];
+        id config = [NSClassFromString(@"StreamConfiguration") new];
+        [config setValue:@1920 forKey:@"width"];
+        [config setValue:@1080 forKey:@"height"];
+        [config setValue:@60 forKey:@"frameRate"];
+        [config setValue:@"Desktop" forKey:@"appName"];
+        [streamVC setValue:config forKey:@"streamConfig"];
+        [nav pushViewController:streamVC animated:YES];
+    });
+
+    Require(WaitForConditionOnMain(2.0, ^BOOL {
+        return nav.topViewController == streamVC && nav.transitionCoordinator == nil;
+    }), @"StreamFrameViewController push animation did not settle");
+
+    OnMain(^{
+        Require([[streamVC valueForKey:@"_hasCapturedEntryOrientation"] boolValue] &&
+                UIInterfaceOrientationIsPortrait([[streamVC valueForKey:@"_entryOrientation"] integerValue]),
+                @"StreamFrameViewController must capture Portrait entry orientation before rotation");
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
+        [streamVC performSelector:NSSelectorFromString(@"toggleStreamOrientation")];
+#pragma clang diagnostic pop
+    });
+
+    Require(WaitForConditionOnMain(2.5, ^BOOL {
+        return UIInterfaceOrientationIsLandscape(scene.interfaceOrientation) &&
+            window.bounds.size.width > window.bounds.size.height;
+    }), @"toggleStreamOrientation did not rotate scene to Landscape");
+
+    // Exit stream via animated pop (the exact real-device path that previously hit UISceneErrorDomain 101)
+    OnMain(^{
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
+        [streamVC performSelector:NSSelectorFromString(@"returnToMainFrame")];
+#pragma clang diagnostic pop
+    });
+
+    Require(WaitForConditionOnMain(3.0, ^BOOL {
+        return [nav.topViewController isKindOfClass:NSClassFromString(@"MainFrameViewController")] &&
+            UIInterfaceOrientationIsPortrait(scene.interfaceOrientation) &&
+            window.bounds.size.width < window.bounds.size.height;
+    }), @"Animated stream exit from Landscape did not restore Portrait on MainFrameViewController");
+
+    Require(WaitForConditionOnMain(2.0, ^BOOL {
+        return ![[nav valueForKey:@"_needsPortraitRestoreOnMainFrameReturn"] boolValue] &&
+            [[nav valueForKey:@"_portraitRestoreLockMask"] unsignedIntegerValue] == 0;
+    }), @"Temporary portrait restore lock was not released after Portrait rotation completed");
+
+    OnMain(^{
+        window.rootViewController = savedRoot;
+    });
+
+    puts("PR1 Task 1 live animated check passed: Portrait -> Stream -> Landscape -> animated pop restored Portrait and released temporary lock.");
+}
+
 __attribute__((constructor)) static void StartMobileUxPR1Check(void) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         @try {
@@ -515,6 +666,7 @@ __attribute__((constructor)) static void StartMobileUxPR1Check(void) {
                 CheckOrientationRestoreLogic();
                 CheckOverlayAndTouchIsolation();
             });
+            CheckLiveAnimatedPortraitRestore();
             fflush(stdout);
             _exit(0);
         } @catch (NSException *exception) {

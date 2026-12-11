@@ -1045,7 +1045,20 @@ static BOOL StreamHasTextResponder(UIView *view) {
 }
 
 #if !TARGET_OS_TV
+- (void)notifyOrientationHierarchyChanged {
+    if (@available(iOS 16.0, *)) {
+        [self setNeedsUpdateOfSupportedInterfaceOrientations];
+        [self.navigationController setNeedsUpdateOfSupportedInterfaceOrientations];
+        [self.revealViewController setNeedsUpdateOfSupportedInterfaceOrientations];
+        UIViewController *root = self.view.window.rootViewController;
+        if (root != nil && root != self && root != self.navigationController && root != self.revealViewController) {
+            [root setNeedsUpdateOfSupportedInterfaceOrientations];
+        }
+    }
+}
+
 - (void)toggleStreamOrientation {
+    [self captureEntryOrientationIfNeeded];
     UIWindowScene *scene = [self activeWindowScene];
     UIInterfaceOrientation current = [self currentInterfaceOrientation];
     BOOL isLandscape = UIInterfaceOrientationIsLandscape(current) ||
@@ -1053,9 +1066,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
     _didForceOrientation = YES;
     _lockedOrientationMask = isLandscape ? UIInterfaceOrientationMaskPortrait : UIInterfaceOrientationMaskLandscape;
     if (@available(iOS 16.0, *)) {
-        [self setNeedsUpdateOfSupportedInterfaceOrientations];
-        [self.navigationController setNeedsUpdateOfSupportedInterfaceOrientations];
-        [self.revealViewController setNeedsUpdateOfSupportedInterfaceOrientations];
+        [self notifyOrientationHierarchyChanged];
         if (scene != nil) {
             UIWindowSceneGeometryPreferencesIOS *prefs = [[UIWindowSceneGeometryPreferencesIOS alloc] initWithInterfaceOrientations:_lockedOrientationMask];
             [scene requestGeometryUpdateWithPreferences:prefs errorHandler:^(NSError * _Nonnull error) {
@@ -1070,13 +1081,13 @@ static BOOL StreamHasTextResponder(UIView *view) {
 }
 
 - (void)restoreOrientationOnExit {
+    if (_didRestoreOrientationOnExit) {
+        _lockedOrientationMask = 0;
+        return;
+    }
     _didRestoreOrientationOnExit = YES;
     _lockedOrientationMask = 0;
-    if (@available(iOS 16.0, *)) {
-        [self setNeedsUpdateOfSupportedInterfaceOrientations];
-        [self.navigationController setNeedsUpdateOfSupportedInterfaceOrientations];
-        [self.revealViewController setNeedsUpdateOfSupportedInterfaceOrientations];
-    }
+    [self notifyOrientationHierarchyChanged];
 
     UIInterfaceOrientation current = [self currentInterfaceOrientation];
     UIInterfaceOrientation entry = _hasCapturedEntryOrientation ? _entryOrientation : UIInterfaceOrientationUnknown;

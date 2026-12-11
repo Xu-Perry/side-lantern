@@ -47,6 +47,19 @@ static NSString* DB_NAME = @"Limelight_iOS.sqlite";
     _pcUuidToLoad = (NSString*)[shortcutItem.userInfo objectForKey:@"UUID"];
     _shortcutCompletionHandler = completionHandler;
 }
+
+- (UIInterfaceOrientationMask)application:(UIApplication *)application supportedInterfaceOrientationsForWindow:(UIWindow *)window {
+    UIInterfaceOrientationMask allowed = (UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad)
+        ? UIInterfaceOrientationMaskAll
+        : UIInterfaceOrientationMaskAllButUpsideDown;
+    UIViewController *root = window.rootViewController;
+    if (root == nil) {
+        return allowed;
+    }
+    UIInterfaceOrientationMask rootMask = [root supportedInterfaceOrientations];
+    UIInterfaceOrientationMask combined = rootMask & allowed;
+    return combined != 0 ? combined : allowed;
+}
 #endif
 
 - (void)applicationWillResignActive:(UIApplication *)application
