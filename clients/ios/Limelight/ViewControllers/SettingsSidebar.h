@@ -18,6 +18,7 @@
 @property (nonatomic, copy) void (^keyboardToggleHandler)(void);
 @property (nonatomic, copy) void (^keyboardShortcutHandler)(KeyboardShortcut *shortcut);
 @property (nonatomic, copy) void (^shortcutEditingHandler)(void);
+@property (nonatomic, copy) void (^customizeGamepadLayoutHandler)(void);
 - (instancetype)initWithParent:(UIViewController *)parent;
 - (instancetype)initWithParent:(UIViewController *)parent overlayParent:(UIViewController *)overlayParent;
 - (void)showForHost:(TemporaryHost *)host frame:(CGRect)frame streaming:(BOOL)streaming;

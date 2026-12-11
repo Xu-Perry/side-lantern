@@ -430,6 +430,33 @@ BOOL isCustomResolution(CGSize res) {
         UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:pendingLabel ? @[pendingLabel, presented] : @[presented]];
         row.axis = UILayoutConstraintAxisVertical;
         row.spacing = 10;
+        if (self.streaming && source == self.onscreenControlSelector) {
+            UIButton *customizeButton = [UIButton buttonWithType:UIButtonTypeSystem];
+            UIButtonConfiguration *btnConfig = [UIButtonConfiguration tintedButtonConfiguration];
+            btnConfig.title = NSLocalizedStringFromTable(@"gamepad.layout.customize", @"StreamTarget", nil);
+            btnConfig.image = [UIImage systemImageNamed:@"slider.horizontal.3"];
+            btnConfig.imagePadding = 6;
+            btnConfig.contentInsets = NSDirectionalEdgeInsetsMake(10, 12, 10, 12);
+            UIColor *pineAccent = [UIColor colorWithDynamicProvider:^UIColor * _Nonnull(UITraitCollection * _Nonnull traits) {
+                if (traits.userInterfaceStyle == UIUserInterfaceStyleDark) {
+                    return [UIColor colorWithRed:155.0 / 255.0 green:213.0 / 255.0 blue:173.0 / 255.0 alpha:1.0];
+                }
+                return [UIColor colorWithRed:32.0 / 255.0 green:98.0 / 255.0 blue:71.0 / 255.0 alpha:1.0];
+            }];
+            btnConfig.baseForegroundColor = pineAccent;
+            btnConfig.baseBackgroundColor = pineAccent;
+            btnConfig.titleTextAttributesTransformer = ^NSDictionary<NSAttributedStringKey, id> *(NSDictionary<NSAttributedStringKey, id> *attributes) {
+                NSMutableDictionary *updated = [attributes mutableCopy];
+                updated[NSFontAttributeName] = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
+                return updated;
+            };
+            customizeButton.configuration = btnConfig;
+            customizeButton.accessibilityIdentifier = @"setting-customize-gamepad-layout";
+            customizeButton.accessibilityLabel = btnConfig.title;
+            [customizeButton.heightAnchor constraintGreaterThanOrEqualToConstant:44].active = YES;
+            [customizeButton addTarget:self action:@selector(customizeGamepadLayoutTapped:) forControlEvents:UIControlEventTouchUpInside];
+            [row addArrangedSubview:customizeButton];
+        }
         if (!self.streaming) [row addArrangedSubview:[self effectLabelForControl:source identifier:identifier]];
         [_allSettingRows addObject:row];
         [_rowControls setObject:source forKey:row];
@@ -670,6 +697,14 @@ BOOL isCustomResolution(CGSize res) {
 
 - (void) touchModeChanged {
     self.onScreenControlsAvailable = (self.touchModeSelector.selectedSegmentIndex == TouchModeRelative);
+}
+
+- (void)customizeGamepadLayoutTapped:(UIButton *)sender {
+    (void)sender;
+    [self saveSettings];
+    if (self.customizeGamepadLayoutHandler) {
+        self.customizeGamepadLayoutHandler();
+    }
 }
 
 - (void)viewWillDisappear:(BOOL)animated {

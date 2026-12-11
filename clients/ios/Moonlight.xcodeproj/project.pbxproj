@@ -73,6 +73,9 @@
 		AABB00172026120800000006 /* TailscaleManager.m in Sources */ = {isa = PBXBuildFile; fileRef = AABB00172026120800000005 /* TailscaleManager.m */; };
 		AABB00172026120800000009 /* TailscaleViewController.m in Sources */ = {isa = PBXBuildFile; fileRef = AABB00172026120800000008 /* TailscaleViewController.m */; };
 		AABB0017202612080000000B /* TsnetMobile.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = AABB0017202612080000000A /* TsnetMobile.xcframework */; };
+		AABB00182026121100000003 /* VirtualGamepadLayout.m in Sources */ = {isa = PBXBuildFile; fileRef = AABB00182026121100000002 /* VirtualGamepadLayout.m */; };
+		AABB00182026121100000004 /* VirtualGamepadLayout.m in Sources */ = {isa = PBXBuildFile; fileRef = AABB00182026121100000002 /* VirtualGamepadLayout.m */; };
+		AABB00182026121100000007 /* OnScreenControlsEditorView.m in Sources */ = {isa = PBXBuildFile; fileRef = AABB00182026121100000006 /* OnScreenControlsEditorView.m */; };
 		BA4CEEC8850892FE3C4B7D75 /* FileTransferManager.m in Sources */ = {isa = PBXBuildFile; fileRef = 808D4E48CAD045040D174CC3 /* FileTransferManager.m */; };
 		DC1F5A07206436B20037755F /* ConnectionHelper.m in Sources */ = {isa = PBXBuildFile; fileRef = DC1F5A06206436B20037755F /* ConnectionHelper.m */; };
 		DF738CE1A94B68D90FDE4563 /* DeviceBrowserViewController.m in Sources */ = {isa = PBXBuildFile; fileRef = 8D3F41CFB6A1B678B2D5DACA /* DeviceBrowserViewController.m */; };
@@ -302,6 +305,10 @@
 		AABB00172026120800000005 /* TailscaleManager.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = TailscaleManager.m; sourceTree = "<group>"; };
 		AABB00172026120800000007 /* TailscaleViewController.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = TailscaleViewController.h; sourceTree = "<group>"; };
 		AABB00172026120800000008 /* TailscaleViewController.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = TailscaleViewController.m; sourceTree = "<group>"; };
+		AABB00182026121100000001 /* VirtualGamepadLayout.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = VirtualGamepadLayout.h; sourceTree = "<group>"; };
+		AABB00182026121100000002 /* VirtualGamepadLayout.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = VirtualGamepadLayout.m; sourceTree = "<group>"; };
+		AABB00182026121100000005 /* OnScreenControlsEditorView.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = OnScreenControlsEditorView.h; sourceTree = "<group>"; };
+		AABB00182026121100000006 /* OnScreenControlsEditorView.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = OnScreenControlsEditorView.m; sourceTree = "<group>"; };
 		AABB0017202612080000000A /* TsnetMobile.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = TsnetMobile.xcframework; path = Frameworks/TsnetMobile.xcframework; sourceTree = "<group>"; };
 		CC432DA58B6CA386C4081E0B /* RemoteFilesViewController.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = RemoteFilesViewController.m; path = ViewControllers/RemoteFilesViewController.m; sourceTree = "<group>"; };
 		D4746EEA1CBC740C006FB401 /* Moonlight-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = "Moonlight-Bridging-Header.h"; path = "Input/Moonlight-Bridging-Header.h"; sourceTree = "<group>"; };
@@ -635,6 +642,10 @@
 				FB89460D19F646E200339C8A /* StreamView.m */,
 				FB4678EB1A50C40900377732 /* OnScreenControls.h */,
 				FB4678EC1A50C40900377732 /* OnScreenControls.m */,
+				AABB00182026121100000001 /* VirtualGamepadLayout.h */,
+				AABB00182026121100000002 /* VirtualGamepadLayout.m */,
+				AABB00182026121100000005 /* OnScreenControlsEditorView.h */,
+				AABB00182026121100000006 /* OnScreenControlsEditorView.m */,
 				FB1A674B2131E65900507771 /* KeyboardSupport.h */,
 				FB1A674C2131E65900507771 /* KeyboardSupport.m */,
 				9897B6A0221260EF00966419 /* Controller.m */,
@@ -1044,6 +1055,7 @@
 				FB1A67D82132460400507771 /* StreamView.m in Sources */,
 				9896219A23D56E8100211983 /* X1Kit.swift in Sources */,
 				FB1A67DA2132460400507771 /* OnScreenControls.m in Sources */,
+				AABB00182026121100000004 /* VirtualGamepadLayout.m in Sources */,
 				FB1A67DC2132460400507771 /* KeyboardSupport.m in Sources */,
 				FB1A67CD213245F800507771 /* DataManager.m in Sources */,
 				FB1A67CF213245F800507771 /* TemporaryApp.m in Sources */,
@@ -1079,6 +1091,8 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				AABB00182026121100000003 /* VirtualGamepadLayout.m in Sources */,
+				AABB00182026121100000007 /* OnScreenControlsEditorView.m in Sources */,
 				AABB00122026112100000003 /* KeyboardShortcut.m in Sources */,
 				AABB00132026112100000003 /* KeyboardShortcutBar.m in Sources */,
 				AABB00142026112100000003 /* KeyboardShortcutsViewController.m in Sources */,

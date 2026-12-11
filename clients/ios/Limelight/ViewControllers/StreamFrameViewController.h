@@ -27,6 +27,9 @@
                                           entryOrientation:(UIInterfaceOrientation)entryOrientation
                                         currentOrientation:(UIInterfaceOrientation)currentOrientation
                                                      idiom:(UIUserInterfaceIdiom)idiom;
+@property (nonatomic, readonly, getter=isEditingGamepadLayout) BOOL editingGamepadLayout;
+- (void)beginEditingGamepadLayout;
+- (void)cancelEditingGamepadLayout;
 #endif
 
 @end
