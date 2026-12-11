@@ -153,14 +153,16 @@ public class VirtualGamepadLayoutStoreTest {
                 new SafeArea(16, 96, 1064, 2340),   // 20:9 phone with status/notch cutout
                 new SafeArea(12, 12, 1068, 1908),   // 16:9 phone
                 new SafeArea(12, 60, 708, 1560),    // compact 720p portrait phone
-                new SafeArea(16, 48, 1520, 2000)    // 3:4 portrait tablet
+                new SafeArea(16, 48, 1520, 2000),   // 3:4 portrait tablet
+                new SafeArea(16, 48, 1752, 2160)    // 4:5 foldable inner portrait screen
         };
 
         SafeArea[] landscapeSafeAreas = new SafeArea[]{
                 new SafeArea(120, 16, 2280, 1064),  // 20:9 phone with camera cutout
                 new SafeArea(12, 12, 1908, 1068),   // 16:9 standard landscape
                 new SafeArea(12, 12, 1268, 788),    // 16:10 compact landscape
-                new SafeArea(16, 16, 2544, 1584)    // 16:10 tablet landscape
+                new SafeArea(16, 16, 2544, 1584),   // 16:10 tablet landscape
+                new SafeArea(16, 16, 2032, 1520)    // 4:3 tablet landscape
         };
 
         for (String preset : presets) {
@@ -419,5 +421,89 @@ public class VirtualGamepadLayoutStoreTest {
         assertEquals(50, VirtualGamepadLayoutStore.opacityToPercent(0.50f));
         assertEquals(90, VirtualGamepadLayoutStore.opacityToPercent(0.90f));
         assertEquals(100, VirtualGamepadLayoutStore.opacityToPercent(1.5f));
+    }
+
+    @Test
+    public void builtInPresetsHaveZeroPairwiseVisibleControlOverlapsAcrossPhoneTabletAndFoldableScreens() {
+        String[] presets = new String[]{
+                VirtualGamepadLayoutStore.PRESET_DEFAULT,
+                VirtualGamepadLayoutStore.PRESET_COMPACT,
+                VirtualGamepadLayoutStore.PRESET_FPS,
+                VirtualGamepadLayoutStore.PRESET_MINIMAL
+        };
+        SafeArea[] safeAreas = new SafeArea[]{
+                // Landscape phones & tablets
+                new SafeArea(120, 16, 2280, 1064),  // 20:9 phone with cutout
+                new SafeArea(12, 12, 1908, 1068),   // 16:9 phone
+                new SafeArea(16, 16, 2544, 1584),   // 16:10 tablet
+                new SafeArea(16, 16, 2032, 1520),   // 4:3 tablet
+                // Portrait phones, tablets & foldables
+                new SafeArea(16, 96, 1064, 2340),   // 20:9 phone
+                new SafeArea(12, 12, 1068, 1908),   // 16:9 phone
+                new SafeArea(16, 48, 1520, 2000),   // 3:4 portrait tablet
+                new SafeArea(16, 48, 1752, 2160)    // 4:5 foldable inner portrait screen
+        };
+
+        List<ElementSpec> specs = VirtualGamepadLayoutStore.getAllSpecs();
+        for (String preset : presets) {
+            for (SafeArea safe : safeAreas) {
+                VirtualGamepadLayoutProfile profile =
+                        VirtualGamepadLayoutStore.createPresetProfile(preset, safe.isPortrait(), true);
+                for (int i = 0; i < specs.size(); i++) {
+                    ElementSpec specA = specs.get(i);
+                    VirtualGamepadElementLayout elemA = profile.get(specA.key);
+                    if (elemA == null || !elemA.visible) {
+                        continue;
+                    }
+                    PixelRect rectA = VirtualGamepadLayoutStore.resolveElementBounds(safe, specA, elemA);
+                    for (int j = i + 1; j < specs.size(); j++) {
+                        ElementSpec specB = specs.get(j);
+                        VirtualGamepadElementLayout elemB = profile.get(specB.key);
+                        if (elemB == null || !elemB.visible) {
+                            continue;
+                        }
+                        PixelRect rectB = VirtualGamepadLayoutStore.resolveElementBounds(safe, specB, elemB);
+                        int overlapW = Math.min(rectA.right(), rectB.right()) - Math.max(rectA.left, rectB.left);
+                        int overlapH = Math.min(rectA.bottom(), rectB.bottom()) - Math.max(rectA.top, rectB.top);
+                        boolean overlaps = overlapW > 0 && overlapH > 0;
+                        assertFalse(
+                                String.format(
+                                        "Overlap detected in preset=%s portrait=%s safe=%.0fx%.0f between %s [%d,%d,%d,%d] and %s [%d,%d,%d,%d] (%dx%d)",
+                                        preset, safe.isPortrait(), safe.width(), safe.height(),
+                                        specA.key, rectA.left, rectA.top, rectA.right(), rectA.bottom(),
+                                        specB.key, rectB.left, rectB.top, rectB.right(), rectB.bottom(),
+                                        overlapW, overlapH),
+                                overlaps);
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    public void nanAndInfinityInputsClampSafelyAndNullPresetFallsBackCleanly() {
+        VirtualGamepadElementLayout nanElem = new VirtualGamepadElementLayout(
+                Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY, Float.NaN, true);
+        assertEquals(0.5f, nanElem.cx, 0.0001f);
+        assertEquals(0.5f, nanElem.cy, 0.0001f);
+        assertEquals(1.0f, nanElem.scale, 0.0001f);
+        assertNotNull(nanElem.opacity);
+        assertEquals(0.9f, nanElem.opacity, 0.0001f);
+
+        SafeArea safe = new SafeArea(20, 40, 1020, 1940);
+        ElementSpec aSpec = VirtualGamepadLayoutStore.getSpec(VirtualGamepadLayoutStore.KEY_A);
+        float[] normNan = VirtualGamepadLayoutStore.pixelCenterToNormalized(
+                safe, aSpec, Float.NaN, Float.NaN, Float.POSITIVE_INFINITY);
+        assertEquals(0.5f, normNan[0], 0.001f);
+        assertEquals(0.5f, normNan[1], 0.001f);
+
+        String nullPresetJson = "{"
+                + "\"version\":1,"
+                + "\"globalOpacity\":0.85,"
+                + "\"profiles\":{\"landscape\":{\"preset\":null,\"elements\":{}},\"portrait\":{\"preset\":null,\"elements\":{}}}"
+                + "}";
+        VirtualGamepadLayoutDocument doc = VirtualGamepadLayoutDocument.fromJsonString(nullPresetJson, 0.90f, false);
+        assertEquals(VirtualGamepadLayoutStore.PRESET_DEFAULT, doc.landscape.presetId);
+        assertEquals(VirtualGamepadLayoutStore.PRESET_DEFAULT, doc.portrait.presetId);
     }
 }

@@ -135,6 +135,25 @@ public class DigitalButton extends VirtualControllerElement {
     }
 
     @Override
+    public void resetInputState() {
+        if (virtualController != null) {
+            virtualController.getHandler().removeCallbacks(longClickRunnable);
+        }
+        movingButton = null;
+        super.resetInputState();
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        if (virtualController != null) {
+            virtualController.getHandler().removeCallbacks(longClickRunnable);
+        }
+        movingButton = null;
+        setPressed(false);
+        super.onDetachedFromWindow();
+    }
+
+    @Override
     protected void onElementDraw(Canvas canvas) {
         // set transparent background
         canvas.drawColor(Color.TRANSPARENT);

@@ -45,7 +45,6 @@ public abstract class VirtualControllerElement extends View {
     private Float customOpacity = null;
     private boolean layoutVisible = true;
     private boolean editorMode = false;
-    private boolean editorSelected = false;
 
     private final Paint paint = new Paint();
 
@@ -114,13 +113,21 @@ public abstract class VirtualControllerElement extends View {
         setOpacity(percent);
     }
 
-    public void setEditorState(boolean editorMode, boolean selected) {
-        boolean changed = (this.editorMode != editorMode) || (this.editorSelected != selected);
-        this.editorMode = editorMode;
-        this.editorSelected = selected;
-        if (changed) {
+    public void setEditorMode(boolean editorMode) {
+        if (this.editorMode != editorMode) {
+            this.editorMode = editorMode;
             invalidate();
         }
+    }
+
+    /**
+     * Resets local pressed/visual state when the controller is hidden, detached, or entering
+     * layout edit mode so no visual or gesture state remains stuck.
+     */
+    public void resetInputState() {
+        setPressed(false);
+        actionCancel();
+        invalidate();
     }
 
     protected void moveElement(int pressed_x, int pressed_y, int x, int y) {
@@ -287,11 +294,14 @@ public abstract class VirtualControllerElement extends View {
 
     @Override
     public boolean onTouchEvent(MotionEvent event) {
+        int action = event.getActionMasked();
         if (!layoutVisible || getVisibility() != View.VISIBLE || editorMode || virtualController.isEditingLayout()) {
+            if (action == MotionEvent.ACTION_CANCEL) {
+                virtualController.onElementTouchEnded(this);
+                resetInputState();
+            }
             return false;
         }
-
-        int action = event.getActionMasked();
         int actionIndex = event.getActionIndex();
         int pointerId = event.getPointerId(actionIndex);
 

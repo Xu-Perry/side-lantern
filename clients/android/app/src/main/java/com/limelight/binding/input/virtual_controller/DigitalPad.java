@@ -35,6 +35,12 @@ public class DigitalPad extends VirtualControllerElement {
     }
 
     @Override
+    public void resetInputState() {
+        direction = DIGITAL_PAD_DIRECTION_NO_DIRECTION;
+        super.resetInputState();
+    }
+
+    @Override
     protected void onElementDraw(Canvas canvas) {
         // set transparent background
         canvas.drawColor(Color.TRANSPARENT);

@@ -61,9 +61,11 @@ public final class VirtualGamepadLayoutProfile {
         if (obj == null) {
             return base;
         }
-        String parsedPreset = obj.optString("preset", base.presetId);
-        if (parsedPreset != null && !parsedPreset.isEmpty()) {
-            base.presetId = parsedPreset;
+        if (!obj.isNull("preset")) {
+            String parsedPreset = obj.optString("preset", base.presetId);
+            if (parsedPreset != null && !parsedPreset.isEmpty()) {
+                base.presetId = parsedPreset;
+            }
         }
         JSONObject elemsObj = obj.optJSONObject("elements");
         if (elemsObj == null) {

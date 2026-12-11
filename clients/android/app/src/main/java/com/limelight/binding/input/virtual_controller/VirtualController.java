@@ -64,7 +64,6 @@ public class VirtualController {
 
     private VirtualGamepadLayoutDocument activeLayout;
     private VirtualGamepadLayoutDocument draftLayout;
-    private String editorSelectedKey;
     private VirtualGamepadLayoutStore.SafeArea lastAppliedSafeArea;
 
     public VirtualController(final ControllerHandler controllerHandler, FrameLayout layout, final Context context) {
@@ -82,8 +81,10 @@ public class VirtualController {
         visible = false;
         resetActiveTouches();
         for (VirtualControllerElement element : elements) {
+            element.resetInputState();
             element.setVisibility(element.isLayoutVisible() ? View.INVISIBLE : View.GONE);
         }
+        clearInputContext();
     }
 
     public void show() {
@@ -112,9 +113,11 @@ public class VirtualController {
     public void removeElements() {
         resetActiveTouches();
         for (VirtualControllerElement element : elements) {
+            element.resetInputState();
             frame_layout.removeView(element);
         }
         elements.clear();
+        clearInputContext();
     }
 
     void onElementPointerDown(VirtualControllerElement element, int pointerId) {
@@ -353,20 +356,21 @@ public class VirtualController {
             activeLayout = VirtualGamepadLayoutStore.load(context);
         }
         resetActiveTouches();
+        for (VirtualControllerElement element : elements) {
+            element.resetInputState();
+        }
         clearInputContext();
         currentMode = ControllerMode.EditLayout;
         draftLayout = activeLayout.copy();
-        editorSelectedKey = null;
         applyLayoutDocumentInternal(draftLayout);
         return draftLayout;
     }
 
-    public void applyPreviewLayout(VirtualGamepadLayoutDocument previewDoc, String selectedKey) {
+    public void applyPreviewLayout(VirtualGamepadLayoutDocument previewDoc) {
         if (previewDoc == null) {
             return;
         }
         this.draftLayout = previewDoc;
-        this.editorSelectedKey = selectedKey;
         if (!elements.isEmpty()) {
             applyLayoutDocumentInternal(previewDoc);
         }
@@ -378,7 +382,6 @@ public class VirtualController {
             this.activeLayout = finalDoc.copy();
         }
         this.draftLayout = null;
-        this.editorSelectedKey = null;
         this.currentMode = ControllerMode.Active;
         if (activeLayout != null && !elements.isEmpty()) {
             applyLayoutDocumentInternal(activeLayout);
@@ -387,7 +390,6 @@ public class VirtualController {
 
     public void cancelLayoutEdit() {
         this.draftLayout = null;
-        this.editorSelectedKey = null;
         this.currentMode = ControllerMode.Active;
         if (activeLayout != null && !elements.isEmpty()) {
             applyLayoutDocumentInternal(activeLayout);
@@ -434,7 +436,7 @@ public class VirtualController {
             element.setCustomOpacity(elemLayout.opacity);
             element.setLayoutVisible(elemLayout.visible);
             element.setEffectiveOpacity(elemLayout.effectiveOpacity(doc.globalOpacity));
-            element.setEditorState(editing, editing && key.equals(editorSelectedKey));
+            element.setEditorMode(editing);
 
             if (!elemLayout.visible) {
                 element.setVisibility(View.GONE);

@@ -205,8 +205,22 @@ public final class VirtualGamepadLayoutStore {
     // ---- Bounds resolution & clamping ----
 
     /**
+     * Computes the reference base unit for control sizing from safeArea.
+     * In Landscape, returns min(safeW, safeH) == safeH.
+     * In Portrait, caps min(safeW, safeH) at 0.52 * safeH so wide 3:4 tablets and
+     * 4:5 foldables keep ergonomic phone-like proportions without vertical overlaps.
+     */
+    public static float computeBaseUnit(SafeArea safeArea) {
+        float minDim = safeArea.minDim();
+        if (safeArea.isPortrait()) {
+            return Math.min(minDim, safeArea.height() * 0.52f);
+        }
+        return minDim;
+    }
+
+    /**
      * Resolves a normalized element layout into safe-area-clamped pixel bounds.
-     * Base dimensions are derived from min(safeW, safeH) so elements never blow up
+     * Base dimensions are derived from computeBaseUnit(safeArea) so elements never blow up
      * or shift off-screen when switching between Landscape and Portrait.
      */
     public static PixelRect resolveElementBounds(
@@ -214,7 +228,7 @@ public final class VirtualGamepadLayoutStore {
             ElementSpec spec,
             VirtualGamepadElementLayout layout) {
         float scale = VirtualGamepadElementLayout.clampScale(layout != null ? layout.scale : 1.0f);
-        float baseUnit = safeArea.minDim();
+        float baseUnit = computeBaseUnit(safeArea);
         float rawW = baseUnit * spec.baseWidthFactor * scale;
         float rawH = baseUnit * spec.baseHeightFactor * scale;
 
@@ -278,11 +292,18 @@ public final class VirtualGamepadLayoutStore {
             float centerX,
             float centerY) {
         float clampedScale = VirtualGamepadElementLayout.clampScale(scale);
-        float baseUnit = safeArea.minDim();
+        float baseUnit = computeBaseUnit(safeArea);
         float width = Math.max(Math.min(MIN_ELEMENT_PX, safeArea.width()),
                 Math.min(baseUnit * spec.baseWidthFactor * clampedScale, safeArea.width()));
         float height = Math.max(Math.min(MIN_ELEMENT_PX, safeArea.height()),
                 Math.min(baseUnit * spec.baseHeightFactor * clampedScale, safeArea.height()));
+
+        float safeCenterX = (Float.isNaN(centerX) || Float.isInfinite(centerX))
+                ? (safeArea.left + safeArea.right) * 0.5f
+                : centerX;
+        float safeCenterY = (Float.isNaN(centerY) || Float.isInfinite(centerY))
+                ? (safeArea.top + safeArea.bottom) * 0.5f
+                : centerY;
 
         float minCenterX = safeArea.left + width * 0.5f;
         float maxCenterX = safeArea.right - width * 0.5f;
@@ -290,10 +311,10 @@ public final class VirtualGamepadLayoutStore {
         float maxCenterY = safeArea.bottom - height * 0.5f;
 
         float clampedCx = minCenterX <= maxCenterX
-                ? Math.max(minCenterX, Math.min(maxCenterX, centerX))
+                ? Math.max(minCenterX, Math.min(maxCenterX, safeCenterX))
                 : (safeArea.left + safeArea.right) * 0.5f;
         float clampedCy = minCenterY <= maxCenterY
-                ? Math.max(minCenterY, Math.min(maxCenterY, centerY))
+                ? Math.max(minCenterY, Math.min(maxCenterY, safeCenterY))
                 : (safeArea.top + safeArea.bottom) * 0.5f;
 
         float normX = VirtualGamepadElementLayout.clampCoord((clampedCx - safeArea.left) / safeArea.width());
@@ -354,47 +375,47 @@ public final class VirtualGamepadLayoutStore {
 
     private static VirtualGamepadLayoutProfile createDefaultLandscape(boolean showGuide) {
         VirtualGamepadLayoutProfile p = new VirtualGamepadLayoutProfile(PRESET_DEFAULT);
-        p.put(KEY_L2, new VirtualGamepadElementLayout(0.08f, 0.14f, 1.0f, null, true));
-        p.put(KEY_L1, new VirtualGamepadElementLayout(0.21f, 0.14f, 1.0f, null, true));
-        p.put(KEY_R1, new VirtualGamepadElementLayout(0.79f, 0.14f, 1.0f, null, true));
-        p.put(KEY_R2, new VirtualGamepadElementLayout(0.92f, 0.14f, 1.0f, null, true));
+        p.put(KEY_L2, new VirtualGamepadElementLayout(0.08f, 0.12f, 1.0f, null, true));
+        p.put(KEY_L1, new VirtualGamepadElementLayout(0.22f, 0.12f, 1.0f, null, true));
+        p.put(KEY_R1, new VirtualGamepadElementLayout(0.78f, 0.12f, 1.0f, null, true));
+        p.put(KEY_R2, new VirtualGamepadElementLayout(0.92f, 0.12f, 1.0f, null, true));
 
-        p.put(KEY_LS, new VirtualGamepadElementLayout(0.14f, 0.43f, 1.0f, null, true));
+        p.put(KEY_LS, new VirtualGamepadElementLayout(0.14f, 0.42f, 1.0f, null, true));
         p.put(KEY_DPAD, new VirtualGamepadElementLayout(0.15f, 0.78f, 1.0f, null, true));
 
-        p.put(KEY_Y, new VirtualGamepadElementLayout(0.86f, 0.31f, 1.0f, null, true));
-        p.put(KEY_X, new VirtualGamepadElementLayout(0.79f, 0.44f, 1.0f, null, true));
-        p.put(KEY_B, new VirtualGamepadElementLayout(0.93f, 0.44f, 1.0f, null, true));
-        p.put(KEY_A, new VirtualGamepadElementLayout(0.86f, 0.57f, 1.0f, null, true));
+        p.put(KEY_Y, new VirtualGamepadElementLayout(0.85f, 0.285f, 1.0f, null, true));
+        p.put(KEY_X, new VirtualGamepadElementLayout(0.75f, 0.405f, 1.0f, null, true));
+        p.put(KEY_B, new VirtualGamepadElementLayout(0.95f, 0.405f, 1.0f, null, true));
+        p.put(KEY_A, new VirtualGamepadElementLayout(0.85f, 0.525f, 1.0f, null, true));
 
-        p.put(KEY_RS, new VirtualGamepadElementLayout(0.82f, 0.79f, 1.0f, null, true));
+        p.put(KEY_RS, new VirtualGamepadElementLayout(0.83f, 0.79f, 1.0f, null, true));
 
-        p.put(KEY_SELECT, new VirtualGamepadElementLayout(0.39f, 0.91f, 1.0f, null, true));
+        p.put(KEY_SELECT, new VirtualGamepadElementLayout(0.38f, 0.91f, 1.0f, null, true));
         p.put(KEY_GUIDE, new VirtualGamepadElementLayout(0.50f, 0.91f, 1.0f, null, showGuide));
-        p.put(KEY_START, new VirtualGamepadElementLayout(0.61f, 0.91f, 1.0f, null, true));
+        p.put(KEY_START, new VirtualGamepadElementLayout(0.62f, 0.91f, 1.0f, null, true));
 
-        p.put(KEY_L3, new VirtualGamepadElementLayout(0.28f, 0.89f, 0.90f, null, false));
-        p.put(KEY_R3, new VirtualGamepadElementLayout(0.72f, 0.89f, 0.90f, null, false));
+        p.put(KEY_L3, new VirtualGamepadElementLayout(0.30f, 0.77f, 0.90f, null, false));
+        p.put(KEY_R3, new VirtualGamepadElementLayout(0.70f, 0.77f, 0.90f, null, false));
         return p;
     }
 
     private static VirtualGamepadLayoutProfile createDefaultPortrait(boolean showGuide) {
         VirtualGamepadLayoutProfile p = new VirtualGamepadLayoutProfile(PRESET_DEFAULT);
         // Controls sit cleanly in the lower half below the portrait video area
-        p.put(KEY_L2, new VirtualGamepadElementLayout(0.12f, 0.54f, 0.85f, null, true));
-        p.put(KEY_L1, new VirtualGamepadElementLayout(0.30f, 0.54f, 0.85f, null, true));
-        p.put(KEY_R1, new VirtualGamepadElementLayout(0.70f, 0.54f, 0.85f, null, true));
-        p.put(KEY_R2, new VirtualGamepadElementLayout(0.88f, 0.54f, 0.85f, null, true));
+        p.put(KEY_L2, new VirtualGamepadElementLayout(0.12f, 0.53f, 0.85f, null, true));
+        p.put(KEY_L1, new VirtualGamepadElementLayout(0.30f, 0.53f, 0.85f, null, true));
+        p.put(KEY_R1, new VirtualGamepadElementLayout(0.70f, 0.53f, 0.85f, null, true));
+        p.put(KEY_R2, new VirtualGamepadElementLayout(0.88f, 0.53f, 0.85f, null, true));
 
-        p.put(KEY_DPAD, new VirtualGamepadElementLayout(0.21f, 0.67f, 0.85f, null, true));
+        p.put(KEY_DPAD, new VirtualGamepadElementLayout(0.21f, 0.665f, 0.85f, null, true));
 
-        p.put(KEY_Y, new VirtualGamepadElementLayout(0.78f, 0.615f, 0.85f, null, true));
-        p.put(KEY_X, new VirtualGamepadElementLayout(0.67f, 0.675f, 0.85f, null, true));
-        p.put(KEY_B, new VirtualGamepadElementLayout(0.89f, 0.675f, 0.85f, null, true));
-        p.put(KEY_A, new VirtualGamepadElementLayout(0.78f, 0.735f, 0.85f, null, true));
+        p.put(KEY_Y, new VirtualGamepadElementLayout(0.78f, 0.605f, 0.85f, null, true));
+        p.put(KEY_X, new VirtualGamepadElementLayout(0.66f, 0.665f, 0.85f, null, true));
+        p.put(KEY_B, new VirtualGamepadElementLayout(0.90f, 0.665f, 0.85f, null, true));
+        p.put(KEY_A, new VirtualGamepadElementLayout(0.78f, 0.725f, 0.85f, null, true));
 
-        p.put(KEY_LS, new VirtualGamepadElementLayout(0.24f, 0.84f, 0.82f, null, true));
-        p.put(KEY_RS, new VirtualGamepadElementLayout(0.76f, 0.84f, 0.82f, null, true));
+        p.put(KEY_LS, new VirtualGamepadElementLayout(0.24f, 0.835f, 0.82f, null, true));
+        p.put(KEY_RS, new VirtualGamepadElementLayout(0.76f, 0.835f, 0.82f, null, true));
 
         p.put(KEY_SELECT, new VirtualGamepadElementLayout(0.35f, 0.95f, 0.80f, null, true));
         p.put(KEY_GUIDE, new VirtualGamepadElementLayout(0.50f, 0.95f, 0.80f, null, showGuide));
@@ -407,24 +428,24 @@ public final class VirtualGamepadLayoutStore {
 
     private static VirtualGamepadLayoutProfile createCompactLandscape(boolean showGuide) {
         VirtualGamepadLayoutProfile p = new VirtualGamepadLayoutProfile(PRESET_COMPACT);
-        p.put(KEY_L2, new VirtualGamepadElementLayout(0.07f, 0.14f, 0.80f, null, true));
-        p.put(KEY_L1, new VirtualGamepadElementLayout(0.18f, 0.14f, 0.80f, null, true));
-        p.put(KEY_R1, new VirtualGamepadElementLayout(0.82f, 0.14f, 0.80f, null, true));
-        p.put(KEY_R2, new VirtualGamepadElementLayout(0.93f, 0.14f, 0.80f, null, true));
+        p.put(KEY_L2, new VirtualGamepadElementLayout(0.07f, 0.13f, 0.80f, null, true));
+        p.put(KEY_L1, new VirtualGamepadElementLayout(0.19f, 0.13f, 0.80f, null, true));
+        p.put(KEY_R1, new VirtualGamepadElementLayout(0.81f, 0.13f, 0.80f, null, true));
+        p.put(KEY_R2, new VirtualGamepadElementLayout(0.93f, 0.13f, 0.80f, null, true));
 
-        p.put(KEY_LS, new VirtualGamepadElementLayout(0.11f, 0.47f, 0.80f, null, true));
+        p.put(KEY_LS, new VirtualGamepadElementLayout(0.11f, 0.45f, 0.80f, null, true));
         p.put(KEY_DPAD, new VirtualGamepadElementLayout(0.12f, 0.80f, 0.80f, null, true));
 
-        p.put(KEY_Y, new VirtualGamepadElementLayout(0.88f, 0.36f, 0.80f, null, true));
-        p.put(KEY_X, new VirtualGamepadElementLayout(0.82f, 0.47f, 0.80f, null, true));
-        p.put(KEY_B, new VirtualGamepadElementLayout(0.94f, 0.47f, 0.80f, null, true));
-        p.put(KEY_A, new VirtualGamepadElementLayout(0.88f, 0.58f, 0.80f, null, true));
+        p.put(KEY_Y, new VirtualGamepadElementLayout(0.87f, 0.33f, 0.80f, null, true));
+        p.put(KEY_X, new VirtualGamepadElementLayout(0.78f, 0.435f, 0.80f, null, true));
+        p.put(KEY_B, new VirtualGamepadElementLayout(0.955f, 0.435f, 0.80f, null, true));
+        p.put(KEY_A, new VirtualGamepadElementLayout(0.87f, 0.54f, 0.80f, null, true));
 
-        p.put(KEY_RS, new VirtualGamepadElementLayout(0.85f, 0.81f, 0.80f, null, true));
+        p.put(KEY_RS, new VirtualGamepadElementLayout(0.85f, 0.80f, 0.80f, null, true));
 
-        p.put(KEY_SELECT, new VirtualGamepadElementLayout(0.41f, 0.93f, 0.78f, null, true));
+        p.put(KEY_SELECT, new VirtualGamepadElementLayout(0.40f, 0.93f, 0.78f, null, true));
         p.put(KEY_GUIDE, new VirtualGamepadElementLayout(0.50f, 0.93f, 0.78f, null, showGuide));
-        p.put(KEY_START, new VirtualGamepadElementLayout(0.59f, 0.93f, 0.78f, null, true));
+        p.put(KEY_START, new VirtualGamepadElementLayout(0.60f, 0.93f, 0.78f, null, true));
 
         p.put(KEY_L3, new VirtualGamepadElementLayout(0.25f, 0.92f, 0.75f, null, false));
         p.put(KEY_R3, new VirtualGamepadElementLayout(0.75f, 0.92f, 0.75f, null, false));
@@ -433,17 +454,17 @@ public final class VirtualGamepadLayoutStore {
 
     private static VirtualGamepadLayoutProfile createCompactPortrait(boolean showGuide) {
         VirtualGamepadLayoutProfile p = new VirtualGamepadLayoutProfile(PRESET_COMPACT);
-        p.put(KEY_L2, new VirtualGamepadElementLayout(0.11f, 0.61f, 0.72f, null, true));
-        p.put(KEY_L1, new VirtualGamepadElementLayout(0.27f, 0.61f, 0.72f, null, true));
-        p.put(KEY_R1, new VirtualGamepadElementLayout(0.73f, 0.61f, 0.72f, null, true));
-        p.put(KEY_R2, new VirtualGamepadElementLayout(0.89f, 0.61f, 0.72f, null, true));
+        p.put(KEY_L2, new VirtualGamepadElementLayout(0.11f, 0.60f, 0.72f, null, true));
+        p.put(KEY_L1, new VirtualGamepadElementLayout(0.27f, 0.60f, 0.72f, null, true));
+        p.put(KEY_R1, new VirtualGamepadElementLayout(0.73f, 0.60f, 0.72f, null, true));
+        p.put(KEY_R2, new VirtualGamepadElementLayout(0.89f, 0.60f, 0.72f, null, true));
 
-        p.put(KEY_DPAD, new VirtualGamepadElementLayout(0.19f, 0.72f, 0.72f, null, true));
+        p.put(KEY_DPAD, new VirtualGamepadElementLayout(0.19f, 0.71f, 0.72f, null, true));
 
-        p.put(KEY_Y, new VirtualGamepadElementLayout(0.80f, 0.675f, 0.72f, null, true));
-        p.put(KEY_X, new VirtualGamepadElementLayout(0.70f, 0.725f, 0.72f, null, true));
-        p.put(KEY_B, new VirtualGamepadElementLayout(0.90f, 0.725f, 0.72f, null, true));
-        p.put(KEY_A, new VirtualGamepadElementLayout(0.80f, 0.775f, 0.72f, null, true));
+        p.put(KEY_Y, new VirtualGamepadElementLayout(0.80f, 0.66f, 0.72f, null, true));
+        p.put(KEY_X, new VirtualGamepadElementLayout(0.70f, 0.71f, 0.72f, null, true));
+        p.put(KEY_B, new VirtualGamepadElementLayout(0.90f, 0.71f, 0.72f, null, true));
+        p.put(KEY_A, new VirtualGamepadElementLayout(0.80f, 0.76f, 0.72f, null, true));
 
         p.put(KEY_LS, new VirtualGamepadElementLayout(0.22f, 0.86f, 0.72f, null, true));
         p.put(KEY_RS, new VirtualGamepadElementLayout(0.78f, 0.86f, 0.72f, null, true));
@@ -459,54 +480,54 @@ public final class VirtualGamepadLayoutStore {
 
     private static VirtualGamepadLayoutProfile createFpsLandscape(boolean showGuide) {
         VirtualGamepadLayoutProfile p = new VirtualGamepadLayoutProfile(PRESET_FPS);
-        // Prominent triggers/bumpers and large sticks with L3/R3 accessible for sprint & melee
-        p.put(KEY_L2, new VirtualGamepadElementLayout(0.09f, 0.14f, 1.15f, null, true));
-        p.put(KEY_L1, new VirtualGamepadElementLayout(0.24f, 0.14f, 1.10f, null, true));
-        p.put(KEY_R1, new VirtualGamepadElementLayout(0.76f, 0.14f, 1.10f, null, true));
-        p.put(KEY_R2, new VirtualGamepadElementLayout(0.91f, 0.14f, 1.15f, null, true));
+        // Prominent triggers/bumpers and large sticks with L3/R3 accessible and zero overlaps across 4:3..21:9
+        p.put(KEY_L2, new VirtualGamepadElementLayout(0.09f, 0.10f, 1.05f, null, true));
+        p.put(KEY_L1, new VirtualGamepadElementLayout(0.24f, 0.10f, 1.00f, null, true));
+        p.put(KEY_R1, new VirtualGamepadElementLayout(0.76f, 0.10f, 1.00f, null, true));
+        p.put(KEY_R2, new VirtualGamepadElementLayout(0.91f, 0.10f, 1.05f, null, true));
 
-        p.put(KEY_LS, new VirtualGamepadElementLayout(0.15f, 0.56f, 1.15f, null, true));
-        p.put(KEY_RS, new VirtualGamepadElementLayout(0.84f, 0.62f, 1.15f, null, true));
+        p.put(KEY_LS, new VirtualGamepadElementLayout(0.14f, 0.48f, 1.12f, null, true));
+        p.put(KEY_RS, new VirtualGamepadElementLayout(0.84f, 0.73f, 1.12f, null, true));
 
-        p.put(KEY_DPAD, new VirtualGamepadElementLayout(0.30f, 0.82f, 0.80f, null, true));
+        p.put(KEY_DPAD, new VirtualGamepadElementLayout(0.32f, 0.83f, 0.78f, null, true));
 
-        p.put(KEY_Y, new VirtualGamepadElementLayout(0.73f, 0.34f, 0.95f, null, true));
-        p.put(KEY_X, new VirtualGamepadElementLayout(0.66f, 0.46f, 0.95f, null, true));
-        p.put(KEY_B, new VirtualGamepadElementLayout(0.80f, 0.46f, 0.95f, null, true));
-        p.put(KEY_A, new VirtualGamepadElementLayout(0.70f, 0.76f, 1.05f, null, true));
+        p.put(KEY_Y, new VirtualGamepadElementLayout(0.85f, 0.24f, 0.90f, null, true));
+        p.put(KEY_X, new VirtualGamepadElementLayout(0.76f, 0.35f, 0.90f, null, true));
+        p.put(KEY_B, new VirtualGamepadElementLayout(0.94f, 0.35f, 0.90f, null, true));
+        p.put(KEY_A, new VirtualGamepadElementLayout(0.85f, 0.46f, 0.90f, null, true));
 
-        p.put(KEY_L3, new VirtualGamepadElementLayout(0.12f, 0.89f, 0.95f, null, true));
-        p.put(KEY_R3, new VirtualGamepadElementLayout(0.88f, 0.90f, 0.95f, null, true));
+        p.put(KEY_L3, new VirtualGamepadElementLayout(0.10f, 0.86f, 0.90f, null, true));
+        p.put(KEY_R3, new VirtualGamepadElementLayout(0.63f, 0.85f, 0.90f, null, true));
 
-        p.put(KEY_SELECT, new VirtualGamepadElementLayout(0.42f, 0.12f, 0.85f, null, true));
-        p.put(KEY_GUIDE, new VirtualGamepadElementLayout(0.50f, 0.12f, 0.85f, null, showGuide));
-        p.put(KEY_START, new VirtualGamepadElementLayout(0.58f, 0.12f, 0.85f, null, true));
+        p.put(KEY_SELECT, new VirtualGamepadElementLayout(0.39f, 0.09f, 0.80f, null, true));
+        p.put(KEY_GUIDE, new VirtualGamepadElementLayout(0.50f, 0.09f, 0.80f, null, showGuide));
+        p.put(KEY_START, new VirtualGamepadElementLayout(0.61f, 0.09f, 0.80f, null, true));
         return p;
     }
 
     private static VirtualGamepadLayoutProfile createFpsPortrait(boolean showGuide) {
         VirtualGamepadLayoutProfile p = new VirtualGamepadLayoutProfile(PRESET_FPS);
-        p.put(KEY_L2, new VirtualGamepadElementLayout(0.13f, 0.53f, 0.92f, null, true));
-        p.put(KEY_L1, new VirtualGamepadElementLayout(0.32f, 0.53f, 0.88f, null, true));
-        p.put(KEY_R1, new VirtualGamepadElementLayout(0.68f, 0.53f, 0.88f, null, true));
-        p.put(KEY_R2, new VirtualGamepadElementLayout(0.87f, 0.53f, 0.92f, null, true));
+        p.put(KEY_L2, new VirtualGamepadElementLayout(0.12f, 0.52f, 0.88f, null, true));
+        p.put(KEY_L1, new VirtualGamepadElementLayout(0.31f, 0.52f, 0.88f, null, true));
+        p.put(KEY_R1, new VirtualGamepadElementLayout(0.69f, 0.52f, 0.88f, null, true));
+        p.put(KEY_R2, new VirtualGamepadElementLayout(0.88f, 0.52f, 0.88f, null, true));
 
-        p.put(KEY_LS, new VirtualGamepadElementLayout(0.22f, 0.69f, 0.92f, null, true));
-        p.put(KEY_RS, new VirtualGamepadElementLayout(0.78f, 0.69f, 0.92f, null, true));
+        p.put(KEY_LS, new VirtualGamepadElementLayout(0.21f, 0.65f, 0.90f, null, true));
+        p.put(KEY_RS, new VirtualGamepadElementLayout(0.79f, 0.65f, 0.90f, null, true));
 
-        p.put(KEY_DPAD, new VirtualGamepadElementLayout(0.20f, 0.86f, 0.72f, null, true));
+        p.put(KEY_L3, new VirtualGamepadElementLayout(0.425f, 0.67f, 0.76f, null, true));
+        p.put(KEY_R3, new VirtualGamepadElementLayout(0.575f, 0.67f, 0.76f, null, true));
 
-        p.put(KEY_Y, new VirtualGamepadElementLayout(0.78f, 0.81f, 0.78f, null, true));
-        p.put(KEY_X, new VirtualGamepadElementLayout(0.68f, 0.86f, 0.78f, null, true));
-        p.put(KEY_B, new VirtualGamepadElementLayout(0.88f, 0.86f, 0.78f, null, true));
-        p.put(KEY_A, new VirtualGamepadElementLayout(0.78f, 0.91f, 0.78f, null, true));
+        p.put(KEY_DPAD, new VirtualGamepadElementLayout(0.20f, 0.825f, 0.72f, null, true));
 
-        p.put(KEY_L3, new VirtualGamepadElementLayout(0.42f, 0.77f, 0.78f, null, true));
-        p.put(KEY_R3, new VirtualGamepadElementLayout(0.58f, 0.77f, 0.78f, null, true));
+        p.put(KEY_Y, new VirtualGamepadElementLayout(0.79f, 0.775f, 0.74f, null, true));
+        p.put(KEY_X, new VirtualGamepadElementLayout(0.685f, 0.825f, 0.74f, null, true));
+        p.put(KEY_B, new VirtualGamepadElementLayout(0.895f, 0.825f, 0.74f, null, true));
+        p.put(KEY_A, new VirtualGamepadElementLayout(0.79f, 0.875f, 0.74f, null, true));
 
-        p.put(KEY_SELECT, new VirtualGamepadElementLayout(0.36f, 0.96f, 0.72f, null, true));
-        p.put(KEY_GUIDE, new VirtualGamepadElementLayout(0.50f, 0.96f, 0.72f, null, showGuide));
-        p.put(KEY_START, new VirtualGamepadElementLayout(0.64f, 0.96f, 0.72f, null, true));
+        p.put(KEY_SELECT, new VirtualGamepadElementLayout(0.35f, 0.955f, 0.72f, null, true));
+        p.put(KEY_GUIDE, new VirtualGamepadElementLayout(0.50f, 0.955f, 0.72f, null, showGuide));
+        p.put(KEY_START, new VirtualGamepadElementLayout(0.65f, 0.955f, 0.72f, null, true));
         return p;
     }
 

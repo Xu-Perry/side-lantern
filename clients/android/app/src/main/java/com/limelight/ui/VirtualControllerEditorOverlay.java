@@ -36,7 +36,8 @@ import java.util.Locale;
  * - Renders alignment grid, safe-area frame, and live selection/drag crosshairs
  * - Supports drag-to-reposition (safe-area clamped), tap-to-select, per-element scale (0.6x-1.8x),
  *   global/selected opacity (15%-100%) with inherit reset, hide/restore chips, presets,
- *   auto-switching Landscape/Portrait profile indicator, Reset, Cancel, and Save.
+ *   auto-switching Landscape/Portrait profile indicator, collapse/expand & top/bottom dock toggles,
+ *   Reset, Cancel, and Save.
  */
 public class VirtualControllerEditorOverlay extends FrameLayout {
     public interface Callbacks {
@@ -53,6 +54,7 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
     private String selectedKey = null;
     private boolean opacityScopeSelected = false;
     private boolean dockedBottom = false;
+    private boolean inspectorCollapsed = false;
     private boolean updatingSeekBars = false;
 
     // Touch / drag state
@@ -79,13 +81,14 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
 
     // Floating inspector views
     private final LinearLayout inspectorCard;
+    private final LinearLayout inspectorBody;
     private final TextView profileBadgeView;
+    private final TextView collapseToggleBtn;
     private final TextView dockToggleBtn;
     private final LinearLayout presetRow;
     private final TextView tapHintView;
-    private final LinearLayout selectedRow;
+    private final LinearLayout selectedSection;
     private final TextView selectedNameView;
-    private final TextView hideBtn;
     private final TextView scaleValueView;
     private final SeekBar scaleSeekBar;
     private final TextView opacityScopeGlobalChip;
@@ -107,14 +110,18 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
         inspectorCard = new LinearLayout(context);
         inspectorCard.setOrientation(LinearLayout.VERTICAL);
         inspectorCard.setClickable(true);
-        inspectorCard.setPadding(dp(12), dp(10), dp(12), dp(10));
+        inspectorCard.setPadding(dp(10), dp(8), dp(10), dp(8));
         inspectorCard.setBackground(SideLanternTheme.roundedRectBordered(
                 SideLanternTheme.withAlpha(SideLanternTheme.background(context), 0xEE),
                 SideLanternTheme.divider(context),
                 dp(1),
                 dp(14)));
 
-        // Row 1: Profile badge + dock flip + Reset / Cancel / Save
+        // Row 1: Scroll-safe header row (Profile badge + collapse + dock flip + Reset / Cancel / Save)
+        HorizontalScrollView headerScroll = new HorizontalScrollView(context);
+        headerScroll.setHorizontalScrollBarEnabled(false);
+        headerScroll.setFillViewport(true);
+
         LinearLayout headerRow = new LinearLayout(context);
         headerRow.setOrientation(LinearLayout.HORIZONTAL);
         headerRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -123,7 +130,7 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
         profileBadgeView.setTextSize(11);
         profileBadgeView.setTypeface(null, Typeface.BOLD);
         profileBadgeView.setSingleLine(true);
-        profileBadgeView.setPadding(dp(8), dp(4), dp(8), dp(4));
+        profileBadgeView.setPadding(dp(7), dp(4), dp(7), dp(4));
         int gold = SideLanternTheme.accentGold(context);
         profileBadgeView.setTextColor(gold);
         profileBadgeView.setBackground(SideLanternTheme.roundedRect(
@@ -131,7 +138,15 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
         headerRow.addView(profileBadgeView);
 
         View spacer = new View(context);
-        headerRow.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
+        headerRow.addView(spacer, new LinearLayout.LayoutParams(dp(4), 1, 1f));
+
+        collapseToggleBtn = makeCompactButton("▴", SideLanternTheme.textSecondary(context),
+                SideLanternTheme.surface(context));
+        collapseToggleBtn.setOnClickListener(v -> {
+            inspectorCollapsed = !inspectorCollapsed;
+            updateCollapseState();
+        });
+        addWithLeftMargin(headerRow, collapseToggleBtn, dp(4));
 
         dockToggleBtn = makeCompactButton("⇅", SideLanternTheme.textSecondary(context),
                 SideLanternTheme.surface(context));
@@ -164,7 +179,15 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
         saveBtn.setOnClickListener(v -> saveAndClose());
         addWithLeftMargin(headerRow, saveBtn, dp(4));
 
-        inspectorCard.addView(headerRow, new LinearLayout.LayoutParams(
+        headerScroll.addView(headerRow, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        inspectorCard.addView(headerScroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // Collapsible inspector body
+        inspectorBody = new LinearLayout(context);
+        inspectorBody.setOrientation(LinearLayout.VERTICAL);
+        inspectorCard.addView(inspectorBody, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         // Row 2: Presets (horizontally scrollable)
@@ -175,8 +198,8 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
         presetScroll.addView(presetRow);
         LinearLayout.LayoutParams presetLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        presetLp.topMargin = dp(8);
-        inspectorCard.addView(presetScroll, presetLp);
+        presetLp.topMargin = dp(6);
+        inspectorBody.addView(presetScroll, presetLp);
 
         // Row 3a: Hint when no control selected
         tapHintView = new TextView(context);
@@ -186,27 +209,50 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
         tapHintView.setGravity(Gravity.CENTER_HORIZONTAL);
         LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        hintLp.topMargin = dp(8);
-        inspectorCard.addView(tapHintView, hintLp);
+        hintLp.topMargin = dp(6);
+        inspectorBody.addView(tapHintView, hintLp);
 
-        // Row 3b: Selected control inspector (Name + Scale SeekBar + Hide button)
-        selectedRow = new LinearLayout(context);
-        selectedRow.setOrientation(LinearLayout.HORIZONTAL);
-        selectedRow.setGravity(Gravity.CENTER_VERTICAL);
-        selectedRow.setVisibility(GONE);
+        // Row 3b: Selected control section (header row + full-width Scale SeekBar)
+        selectedSection = new LinearLayout(context);
+        selectedSection.setOrientation(LinearLayout.VERTICAL);
+        selectedSection.setVisibility(GONE);
+
+        LinearLayout selectedHeaderRow = new LinearLayout(context);
+        selectedHeaderRow.setOrientation(LinearLayout.HORIZONTAL);
+        selectedHeaderRow.setGravity(Gravity.CENTER_VERTICAL);
 
         selectedNameView = new TextView(context);
         selectedNameView.setTextSize(12);
         selectedNameView.setTypeface(null, Typeface.BOLD);
         selectedNameView.setTextColor(SideLanternTheme.accent(context));
         selectedNameView.setSingleLine(true);
-        selectedRow.addView(selectedNameView);
+        selectedHeaderRow.addView(selectedNameView);
 
         TextView sizeLabel = new TextView(context);
         sizeLabel.setText(R.string.sl_osc_editor_size);
         sizeLabel.setTextSize(11);
         sizeLabel.setTextColor(SideLanternTheme.textSecondary(context));
-        addWithLeftMargin(selectedRow, sizeLabel, dp(8));
+        addWithLeftMargin(selectedHeaderRow, sizeLabel, dp(8));
+
+        scaleValueView = new TextView(context);
+        scaleValueView.setTextSize(11);
+        scaleValueView.setTextColor(SideLanternTheme.textPrimary(context));
+        scaleValueView.setSingleLine(true);
+        addWithLeftMargin(selectedHeaderRow, scaleValueView, dp(4));
+
+        View selSpacer = new View(context);
+        selectedHeaderRow.addView(selSpacer, new LinearLayout.LayoutParams(0, 1, 1f));
+
+        int danger = SideLanternTheme.dangerRed(context);
+        TextView hideBtn = makeCompactButton(
+                context.getString(R.string.sl_osc_editor_hide),
+                danger,
+                SideLanternTheme.withAlpha(danger, 0x24));
+        hideBtn.setOnClickListener(v -> hideSelectedControl());
+        addWithLeftMargin(selectedHeaderRow, hideBtn, dp(6));
+
+        selectedSection.addView(selectedHeaderRow, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         scaleSeekBar = new SeekBar(context);
         scaleSeekBar.setMax(SCALE_STEPS);
@@ -228,46 +274,35 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
             public void onStopTrackingTouch(SeekBar seekBar) {}
         });
         LinearLayout.LayoutParams scaleSeekLp = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        scaleSeekLp.leftMargin = dp(4);
-        selectedRow.addView(scaleSeekBar, scaleSeekLp);
-
-        scaleValueView = new TextView(context);
-        scaleValueView.setTextSize(11);
-        scaleValueView.setTextColor(SideLanternTheme.textPrimary(context));
-        scaleValueView.setSingleLine(true);
-        addWithLeftMargin(selectedRow, scaleValueView, dp(4));
-
-        int danger = SideLanternTheme.dangerRed(context);
-        hideBtn = makeCompactButton(
-                context.getString(R.string.sl_osc_editor_hide),
-                danger,
-                SideLanternTheme.withAlpha(danger, 0x24));
-        hideBtn.setOnClickListener(v -> hideSelectedControl());
-        addWithLeftMargin(selectedRow, hideBtn, dp(6));
-
-        LinearLayout.LayoutParams selRowLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        selRowLp.topMargin = dp(8);
-        inspectorCard.addView(selectedRow, selRowLp);
+        scaleSeekLp.topMargin = dp(2);
+        selectedSection.addView(scaleSeekBar, scaleSeekLp);
 
-        // Row 4: Opacity row (Global / Selected toggle + SeekBar + Inherit reset)
-        LinearLayout opacityRow = new LinearLayout(context);
-        opacityRow.setOrientation(LinearLayout.HORIZONTAL);
-        opacityRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams selSecLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        selSecLp.topMargin = dp(6);
+        inspectorBody.addView(selectedSection, selSecLp);
+
+        // Row 4: Opacity section (Scope chips header row + full-width Opacity SeekBar)
+        LinearLayout opacitySection = new LinearLayout(context);
+        opacitySection.setOrientation(LinearLayout.VERTICAL);
+
+        LinearLayout opacityHeaderRow = new LinearLayout(context);
+        opacityHeaderRow.setOrientation(LinearLayout.HORIZONTAL);
+        opacityHeaderRow.setGravity(Gravity.CENTER_VERTICAL);
 
         TextView opacityLabel = new TextView(context);
         opacityLabel.setText(R.string.sl_osc_editor_opacity);
         opacityLabel.setTextSize(11);
         opacityLabel.setTextColor(SideLanternTheme.textSecondary(context));
-        opacityRow.addView(opacityLabel);
+        opacityHeaderRow.addView(opacityLabel);
 
         opacityScopeGlobalChip = makeMiniChip(context.getString(R.string.sl_osc_editor_scope_global));
         opacityScopeGlobalChip.setOnClickListener(v -> {
             opacityScopeSelected = false;
             refreshInspectorUi();
         });
-        addWithLeftMargin(opacityRow, opacityScopeGlobalChip, dp(6));
+        addWithLeftMargin(opacityHeaderRow, opacityScopeGlobalChip, dp(6));
 
         opacityScopeSelectedChip = makeMiniChip(context.getString(R.string.sl_osc_editor_scope_selected));
         opacityScopeSelectedChip.setOnClickListener(v -> {
@@ -276,7 +311,24 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
                 refreshInspectorUi();
             }
         });
-        addWithLeftMargin(opacityRow, opacityScopeSelectedChip, dp(4));
+        addWithLeftMargin(opacityHeaderRow, opacityScopeSelectedChip, dp(4));
+
+        opacityInheritChip = makeMiniChip(context.getString(R.string.sl_osc_editor_inherit));
+        opacityInheritChip.setOnClickListener(v -> clearSelectedOpacityOverride());
+        opacityInheritChip.setVisibility(GONE);
+        addWithLeftMargin(opacityHeaderRow, opacityInheritChip, dp(4));
+
+        View opSpacer = new View(context);
+        opacityHeaderRow.addView(opSpacer, new LinearLayout.LayoutParams(dp(4), 1, 1f));
+
+        opacityValueView = new TextView(context);
+        opacityValueView.setTextSize(11);
+        opacityValueView.setTextColor(SideLanternTheme.textPrimary(context));
+        opacityValueView.setSingleLine(true);
+        addWithLeftMargin(opacityHeaderRow, opacityValueView, dp(4));
+
+        opacitySection.addView(opacityHeaderRow, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         opacitySeekBar = new SeekBar(context);
         opacitySeekBar.setMax(OPACITY_MAX_PERCENT - OPACITY_MIN_PERCENT);
@@ -298,25 +350,14 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
             public void onStopTrackingTouch(SeekBar seekBar) {}
         });
         LinearLayout.LayoutParams opSeekLp = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        opSeekLp.leftMargin = dp(4);
-        opacityRow.addView(opacitySeekBar, opSeekLp);
-
-        opacityValueView = new TextView(context);
-        opacityValueView.setTextSize(11);
-        opacityValueView.setTextColor(SideLanternTheme.textPrimary(context));
-        opacityValueView.setSingleLine(true);
-        addWithLeftMargin(opacityRow, opacityValueView, dp(4));
-
-        opacityInheritChip = makeMiniChip(context.getString(R.string.sl_osc_editor_inherit));
-        opacityInheritChip.setOnClickListener(v -> clearSelectedOpacityOverride());
-        opacityInheritChip.setVisibility(GONE);
-        addWithLeftMargin(opacityRow, opacityInheritChip, dp(4));
-
-        LinearLayout.LayoutParams opRowLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        opRowLp.topMargin = dp(6);
-        inspectorCard.addView(opacityRow, opRowLp);
+        opSeekLp.topMargin = dp(2);
+        opacitySection.addView(opacitySeekBar, opSeekLp);
+
+        LinearLayout.LayoutParams opSecLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        opSecLp.topMargin = dp(6);
+        inspectorBody.addView(opacitySection, opSecLp);
 
         // Row 5: Hidden control restore chips
         hiddenContainer = new LinearLayout(context);
@@ -343,7 +384,7 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
         LinearLayout.LayoutParams hidLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         hidLp.topMargin = dp(6);
-        inspectorCard.addView(hiddenContainer, hidLp);
+        inspectorBody.addView(hiddenContainer, hidLp);
 
         FrameLayout.LayoutParams cardLp = new FrameLayout.LayoutParams(
                 dp(380), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
@@ -408,12 +449,12 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
         this.selectedKey = null;
         this.opacityScopeSelected = false;
         this.dockedBottom = false;
-        this.dragging = false;
-        this.dragKey = null;
-        this.activePointerId = MotionEvent.INVALID_POINTER_ID;
+        this.inspectorCollapsed = false;
+        resetDragState();
 
         setVisibility(VISIBLE);
         bringToFront();
+        updateCollapseState();
         updateInspectorPosition();
         refreshInspectorUi();
         invalidate();
@@ -423,6 +464,7 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
         if (!isOpen() || virtualController == null || draftDoc == null) {
             return;
         }
+        resetDragState();
         virtualController.onContainerSizeChanged();
         VirtualGamepadLayoutProfile activeProfile = getActiveProfile();
         if (selectedKey != null) {
@@ -432,7 +474,7 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
                 opacityScopeSelected = false;
             }
         }
-        virtualController.applyPreviewLayout(draftDoc, selectedKey);
+        virtualController.applyPreviewLayout(draftDoc);
         updateInspectorPosition();
         refreshInspectorUi();
         invalidate();
@@ -463,12 +505,21 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
         setVisibility(GONE);
         draftDoc = null;
         selectedKey = null;
-        dragKey = null;
-        dragging = false;
-        activePointerId = MotionEvent.INVALID_POINTER_ID;
+        resetDragState();
         if (callbacks != null) {
             callbacks.onClosed(saved);
         }
+    }
+
+    private void resetDragState() {
+        dragging = false;
+        dragKey = null;
+        activePointerId = MotionEvent.INVALID_POINTER_ID;
+    }
+
+    private void updateCollapseState() {
+        inspectorBody.setVisibility(inspectorCollapsed ? GONE : VISIBLE);
+        collapseToggleBtn.setText(inspectorCollapsed ? "▾" : "▴");
     }
 
     private VirtualGamepadLayoutProfile getActiveProfile() {
@@ -519,7 +570,7 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
 
         if (selectedElem != null) {
             tapHintView.setVisibility(GONE);
-            selectedRow.setVisibility(VISIBLE);
+            selectedSection.setVisibility(VISIBLE);
             selectedNameView.setText(VirtualGamepadLayoutStore.displayNameForKey(selectedKey));
             updatingSeekBars = true;
             int scaleProgress = Math.round(
@@ -529,7 +580,7 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
             updatingSeekBars = false;
         } else {
             tapHintView.setVisibility(VISIBLE);
-            selectedRow.setVisibility(GONE);
+            selectedSection.setVisibility(GONE);
         }
 
         // Opacity scope & SeekBar
@@ -612,7 +663,7 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
         draftDoc.setProfile(portrait, newProfile);
         selectedKey = null;
         opacityScopeSelected = false;
-        virtualController.applyPreviewLayout(draftDoc, null);
+        virtualController.applyPreviewLayout(draftDoc);
         refreshInspectorUi();
         invalidate();
     }
@@ -640,7 +691,7 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
         elem.scale = VirtualGamepadElementLayout.clampScale(scale);
         profile.presetId = VirtualGamepadLayoutStore.PRESET_CUSTOM;
         scaleValueView.setText(String.format(Locale.US, "%.2fx", elem.scale));
-        virtualController.applyPreviewLayout(draftDoc, selectedKey);
+        virtualController.applyPreviewLayout(draftDoc);
         rebuildPresetChips(profile.presetId);
         invalidate();
     }
@@ -658,13 +709,17 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
             VirtualGamepadElementLayout elem = profile.get(selectedKey);
             if (elem != null) {
                 elem.opacity = clamped;
+                if (!VirtualGamepadLayoutStore.PRESET_CUSTOM.equals(profile.presetId)) {
+                    profile.presetId = VirtualGamepadLayoutStore.PRESET_CUSTOM;
+                    rebuildPresetChips(profile.presetId);
+                }
                 opacityInheritChip.setVisibility(VISIBLE);
                 styleMiniChip(opacityInheritChip, false, true);
             }
         } else {
             draftDoc.globalOpacity = clamped;
         }
-        virtualController.applyPreviewLayout(draftDoc, selectedKey);
+        virtualController.applyPreviewLayout(draftDoc);
         invalidate();
     }
 
@@ -672,10 +727,12 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
         if (draftDoc == null || virtualController == null || selectedKey == null) {
             return;
         }
-        VirtualGamepadElementLayout elem = getActiveProfile().get(selectedKey);
+        VirtualGamepadLayoutProfile profile = getActiveProfile();
+        VirtualGamepadElementLayout elem = profile.get(selectedKey);
         if (elem != null) {
             elem.opacity = null;
-            virtualController.applyPreviewLayout(draftDoc, selectedKey);
+            profile.presetId = VirtualGamepadLayoutStore.PRESET_CUSTOM;
+            virtualController.applyPreviewLayout(draftDoc);
             refreshInspectorUi();
             invalidate();
         }
@@ -693,7 +750,7 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
         }
         selectedKey = null;
         opacityScopeSelected = false;
-        virtualController.applyPreviewLayout(draftDoc, null);
+        virtualController.applyPreviewLayout(draftDoc);
         refreshInspectorUi();
         invalidate();
     }
@@ -710,7 +767,7 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
         elem.visible = true;
         profile.presetId = VirtualGamepadLayoutStore.PRESET_CUSTOM;
         selectedKey = key;
-        virtualController.applyPreviewLayout(draftDoc, selectedKey);
+        virtualController.applyPreviewLayout(draftDoc);
         refreshInspectorUi();
         invalidate();
     }
@@ -828,7 +885,7 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
                     }
                     if (!hitKey.equals(selectedKey)) {
                         selectedKey = hitKey;
-                        virtualController.applyPreviewLayout(draftDoc, selectedKey);
+                        virtualController.applyPreviewLayout(draftDoc);
                         refreshInspectorUi();
                     }
                     invalidate();
@@ -868,7 +925,7 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
                         profile.presetId = VirtualGamepadLayoutStore.PRESET_CUSTOM;
                         rebuildPresetChips(profile.presetId);
                     }
-                    virtualController.applyPreviewLayout(draftDoc, selectedKey);
+                    virtualController.applyPreviewLayout(draftDoc);
                     invalidate();
                 }
                 return true;
@@ -895,13 +952,11 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
             selectedKey = null;
             opacityScopeSelected = false;
             if (virtualController != null && draftDoc != null) {
-                virtualController.applyPreviewLayout(draftDoc, null);
+                virtualController.applyPreviewLayout(draftDoc);
             }
             refreshInspectorUi();
         }
-        dragging = false;
-        dragKey = null;
-        activePointerId = MotionEvent.INVALID_POINTER_ID;
+        resetDragState();
         invalidate();
     }
 
@@ -956,10 +1011,10 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
         TextView tv = new TextView(getContext());
         tv.setText(text);
         tv.setTextColor(textColor);
-        tv.setTextSize(12);
+        tv.setTextSize(11);
         tv.setSingleLine(true);
         tv.setGravity(Gravity.CENTER);
-        tv.setPadding(dp(10), dp(6), dp(10), dp(6));
+        tv.setPadding(dp(8), dp(5), dp(8), dp(5));
         tv.setBackground(SideLanternTheme.roundedRect(bgColor, dp(8)));
         return tv;
     }
@@ -970,7 +1025,7 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
         tv.setTextSize(11);
         tv.setSingleLine(true);
         tv.setGravity(Gravity.CENTER);
-        tv.setPadding(dp(9), dp(5), dp(9), dp(5));
+        tv.setPadding(dp(8), dp(4), dp(8), dp(4));
         return tv;
     }
 
