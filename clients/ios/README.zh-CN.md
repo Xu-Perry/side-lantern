@@ -4,14 +4,9 @@
 
 基于 [Moonlight iOS](https://github.com/moonlight-stream/moonlight-ios) 定制的 iOS / iPadOS 串流客户端，专为 [SideLantern](https://github.com/Xu-Perry/side-lantern) 主机优化，同时兼容标准 [Sunshine](https://github.com/LizardByte/Sunshine) 与 GameStream 主机。
 
-## 全端生态
+## 仓库说明
 
-| 组件 | 仓库 |
-| --- | --- |
-| 主机端（Windows / macOS）与 `tsnet-mobile` | [Xu-Perry/side-lantern](https://github.com/Xu-Perry/side-lantern) |
-| iOS / iPadOS 客户端 | [Xu-Perry/side-lantern-ios](https://github.com/Xu-Perry/side-lantern-ios) |
-| Android 客户端 | [Xu-Perry/sidelantern-android](https://github.com/Xu-Perry/sidelantern-android) |
-| 桌面客户端（Windows / macOS） | [Xu-Perry/sidelatern-qt](https://github.com/Xu-Perry/sidelatern-qt) |
+本客户端现已统一整合至 [Xu-Perry/side-lantern](https://github.com/Xu-Perry/side-lantern) 单一仓库（`clients/ios/`）。桌面双角色应用、Android 客户端与公网 Tailscale P2P 说明请见[根目录 README](../../README.zh-CN.md)。
 
 ## 核心特性
 
