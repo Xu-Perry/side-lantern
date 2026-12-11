@@ -3,6 +3,7 @@ package tsnetmobile
 import (
 	"encoding/json"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"sort"
 	"strings"
@@ -26,6 +27,7 @@ type Peer struct {
 	Online         bool   `json:"online"`
 	IsSideLantern  bool   `json:"isSideLantern"`
 	ConnectionMode string `json:"connectionMode"`
+	DirectIPFamily string `json:"directIpFamily,omitempty"`
 	Relay          string `json:"relay"`
 }
 
@@ -39,6 +41,7 @@ type State struct {
 	TargetIP       string `json:"targetIp"`
 	TargetBasePort int    `json:"targetBasePort"`
 	ConnectionMode string `json:"connectionMode"`
+	DirectIPFamily string `json:"directIpFamily,omitempty"`
 	Relay          string `json:"relay"`
 	Error          string `json:"error"`
 	Peers          []Peer `json:"peers"`
@@ -137,4 +140,22 @@ func SanitizeHostname(raw string) string {
 		return "sidelantern-mobile"
 	}
 	return cleaned
+}
+
+// DirectAddrIPFamily reports the IP address family ("ipv4" or "ipv6") of a Tailscale peer's
+// direct endpoint address (host:port), unmapping IPv4-mapped IPv6 addresses to "ipv4".
+// Returns "" when curAddr is empty or cannot be parsed as an IP:port.
+func DirectAddrIPFamily(curAddr string) string {
+	ap, err := netip.ParseAddrPort(strings.TrimSpace(curAddr))
+	if err != nil {
+		return ""
+	}
+	addr := ap.Addr().Unmap()
+	if addr.Is4() {
+		return "ipv4"
+	}
+	if addr.Is6() {
+		return "ipv6"
+	}
+	return ""
 }

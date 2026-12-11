@@ -396,45 +396,125 @@ func TestPeerConnectionModeAndStatusMapping(t *testing.T) {
 		byIP[p.IP] = p
 	}
 
-	if p := byIP["100.64.0.10"]; p.ConnectionMode != "direct" || p.Relay != "hkg" {
+	if p := byIP["100.64.0.10"]; p.ConnectionMode != "direct" || p.DirectIPFamily != "ipv4" || p.Relay != "hkg" {
 		t.Fatalf("direct peer mismatch: %+v", p)
 	}
-	if p := byIP["100.64.0.11"]; p.ConnectionMode != "relay" || p.Relay != "tok" {
+	if p := byIP["100.64.0.11"]; p.ConnectionMode != "relay" || p.DirectIPFamily != "" || p.Relay != "tok" {
 		t.Fatalf("relay peer mismatch: %+v", p)
 	}
-	if p := byIP["100.64.0.12"]; p.ConnectionMode != "idle" || p.Relay != "" {
+	if p := byIP["100.64.0.12"]; p.ConnectionMode != "idle" || p.DirectIPFamily != "" || p.Relay != "" {
 		t.Fatalf("idle peer mismatch: %+v", p)
 	}
 
 	// Verify top-level target mode derivation
 	got.TargetIP = "100.64.0.10"
 	applyTargetConnectionMode(&got)
-	if got.ConnectionMode != "direct" || got.Relay != "" {
-		t.Fatalf("expected direct target with empty top-level relay, got mode=%q relay=%q", got.ConnectionMode, got.Relay)
+	if got.ConnectionMode != "direct" || got.DirectIPFamily != "ipv4" || got.Relay != "" {
+		t.Fatalf("expected direct ipv4 target with empty top-level relay, got mode=%q family=%q relay=%q", got.ConnectionMode, got.DirectIPFamily, got.Relay)
 	}
 
 	got.TargetIP = "100.64.0.11"
 	applyTargetConnectionMode(&got)
-	if got.ConnectionMode != "relay" || got.Relay != "tok" {
-		t.Fatalf("expected relay target with relay=tok, got mode=%q relay=%q", got.ConnectionMode, got.Relay)
+	if got.ConnectionMode != "relay" || got.DirectIPFamily != "" || got.Relay != "tok" {
+		t.Fatalf("expected relay target with relay=tok, got mode=%q family=%q relay=%q", got.ConnectionMode, got.DirectIPFamily, got.Relay)
 	}
 
 	got.TargetIP = "100.64.0.12"
 	applyTargetConnectionMode(&got)
-	if got.ConnectionMode != "" || got.Relay != "" {
-		t.Fatalf("expected empty top-level mode for idle peer, got mode=%q relay=%q", got.ConnectionMode, got.Relay)
+	if got.ConnectionMode != "" || got.DirectIPFamily != "" || got.Relay != "" {
+		t.Fatalf("expected empty top-level mode for idle peer, got mode=%q family=%q relay=%q", got.ConnectionMode, got.DirectIPFamily, got.Relay)
 	}
 
 	got.TargetIP = "100.64.0.99"
 	applyTargetConnectionMode(&got)
-	if got.ConnectionMode != "" || got.Relay != "" {
-		t.Fatalf("expected empty top-level mode for unknown peer, got mode=%q relay=%q", got.ConnectionMode, got.Relay)
+	if got.ConnectionMode != "" || got.DirectIPFamily != "" || got.Relay != "" {
+		t.Fatalf("expected empty top-level mode for unknown peer, got mode=%q family=%q relay=%q", got.ConnectionMode, got.DirectIPFamily, got.Relay)
 	}
 
 	got.TargetIP = ""
 	applyTargetConnectionMode(&got)
-	if got.ConnectionMode != "" || got.Relay != "" {
-		t.Fatalf("expected empty top-level mode when targetIp is empty, got mode=%q relay=%q", got.ConnectionMode, got.Relay)
+	if got.ConnectionMode != "" || got.DirectIPFamily != "" || got.Relay != "" {
+		t.Fatalf("expected empty top-level mode when targetIp is empty, got mode=%q family=%q relay=%q", got.ConnectionMode, got.DirectIPFamily, got.Relay)
+	}
+}
+
+func TestDirectAddrIPFamilyAndTargetPropagation(t *testing.T) {
+	cases := []struct {
+		name    string
+		curAddr string
+		want    string
+	}{
+		{name: "ipv4", curAddr: "203.0.113.10:41642", want: "ipv4"},
+		{name: "ipv6", curAddr: "[240e:3b4:1234::1]:41642", want: "ipv6"},
+		{name: "ipv4-mapped ipv6", curAddr: "[::ffff:203.0.113.1]:41642", want: "ipv4"},
+		{name: "empty", curAddr: "", want: ""},
+		{name: "malformed", curAddr: "not-an-addr", want: ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := DirectAddrIPFamily(tc.curAddr); got != tc.want {
+				t.Errorf("DirectAddrIPFamily(%q) = %q, want %q", tc.curAddr, got, tc.want)
+			}
+		})
+	}
+
+	st := &ipnstate.Status{
+		BackendState: "Running",
+		TailscaleIPs: []netip.Addr{netip.MustParseAddr("100.64.0.1")},
+		Peer: map[key.NodePublic]*ipnstate.PeerStatus{
+			key.NewNode().Public(): {
+				ID:           tailcfg.StableNodeID("node-v6"),
+				HostName:     "v6-sl-server",
+				TailscaleIPs: []netip.Addr{netip.MustParseAddr("100.64.0.21")},
+				Online:       true,
+				CurAddr:      "[240e:3b4:5678::2]:41642",
+				Relay:        "hkg",
+			},
+			key.NewNode().Public(): {
+				ID:           tailcfg.StableNodeID("node-mapped"),
+				HostName:     "mapped-sl-server",
+				TailscaleIPs: []netip.Addr{netip.MustParseAddr("100.64.0.22")},
+				Online:       true,
+				CurAddr:      "[::ffff:198.51.100.5]:41642",
+			},
+			key.NewNode().Public(): {
+				ID:           tailcfg.StableNodeID("node-bad"),
+				HostName:     "bad-sl-server",
+				TailscaleIPs: []netip.Addr{netip.MustParseAddr("100.64.0.23")},
+				Online:       true,
+				CurAddr:      "malformed",
+			},
+		},
+	}
+
+	got := statusToState(st, "iphone-sl-ios")
+	got.TargetIP = "100.64.0.21"
+	applyTargetConnectionMode(&got)
+	if got.ConnectionMode != "direct" || got.DirectIPFamily != "ipv6" {
+		t.Fatalf("v6 target mismatch: mode=%q family=%q", got.ConnectionMode, got.DirectIPFamily)
+	}
+	if !strings.Contains(got.MarshalJSONString(), `"directIpFamily":"ipv6"`) {
+		t.Fatalf("expected directIpFamily ipv6 in JSON: %s", got.MarshalJSONString())
+	}
+
+	got.TargetIP = "100.64.0.22"
+	applyTargetConnectionMode(&got)
+	if got.ConnectionMode != "direct" || got.DirectIPFamily != "ipv4" {
+		t.Fatalf("ipv4-mapped target mismatch: mode=%q family=%q", got.ConnectionMode, got.DirectIPFamily)
+	}
+
+	got.TargetIP = "100.64.0.23"
+	applyTargetConnectionMode(&got)
+	if got.ConnectionMode != "direct" || got.DirectIPFamily != "" {
+		t.Fatalf("malformed target mismatch: mode=%q family=%q", got.ConnectionMode, got.DirectIPFamily)
+	}
+	// Verify omitempty on top-level State when DirectIPFamily is empty.
+	var decoded map[string]any
+	if err := json.Unmarshal([]byte(got.MarshalJSONString()), &decoded); err != nil {
+		t.Fatalf("unmarshal state: %v", err)
+	}
+	if _, exists := decoded["directIpFamily"]; exists {
+		t.Fatalf("expected directIpFamily omitted when empty, got %v", decoded["directIpFamily"])
 	}
 }
 

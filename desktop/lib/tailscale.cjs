@@ -37,6 +37,12 @@ function isAllowedAuthUrl(rawUrl) {
   }
 }
 
+function normalizeDirectIpFamily(rawFamily) {
+  if (typeof rawFamily !== 'string') return '';
+  const lower = rawFamily.trim().toLowerCase();
+  return lower === 'ipv4' || lower === 'ipv6' ? lower : '';
+}
+
 function createTailscaleController({
   binaryPath,
   stateDirectory,
@@ -70,6 +76,7 @@ function createTailscaleController({
     dnsName: '',
     hostname,
     connectionMode: '',
+    directIpFamily: '',
     authUrl: '',
     peers: [],
     activeTarget: null,
@@ -127,6 +134,7 @@ function createTailscaleController({
   }
 
   function normalizePeer(peer) {
+    const connectionMode = typeof peer?.connectionMode === 'string' ? peer.connectionMode : '';
     return {
       id: typeof peer?.id === 'string' ? peer.id : '',
       hostname: typeof peer?.hostname === 'string' ? peer.hostname : '',
@@ -135,7 +143,8 @@ function createTailscaleController({
       os: typeof peer?.os === 'string' ? peer.os : '',
       online: Boolean(peer?.online),
       sideLanternHost: Boolean(peer?.sideLanternHost),
-      connectionMode: typeof peer?.connectionMode === 'string' ? peer.connectionMode : '',
+      connectionMode,
+      directIpFamily: connectionMode === 'direct' ? normalizeDirectIpFamily(peer?.directIpFamily) : '',
       relay: typeof peer?.relay === 'string' ? peer.relay : ''
     };
   }
@@ -222,9 +231,17 @@ function createTailscaleController({
       if (clearAuth) lastOpenedAuthUrl = '';
       const nextIp = typeof event.ip === 'string' ? event.ip : '';
       const nextMode = typeof event.connectionMode === 'string' ? event.connectionMode : '';
+      const nextDirectIpFamily = nextMode === 'direct' ? normalizeDirectIpFamily(event.directIpFamily) : '';
       const nextHosting = typeof event.hostingEnabled === 'boolean' ? event.hostingEnabled : state.hostingEnabled;
-      if (phase !== state.phase || nextIp !== state.ip || nextMode !== state.connectionMode || nextHosting !== state.hostingEnabled) {
-        emitLog(`[lifecycle] status phase=${phase} ip=${nextIp || '-'} mode=${nextMode || '-'} hosting=${nextHosting}`);
+      if (
+        phase !== state.phase ||
+        nextIp !== state.ip ||
+        nextMode !== state.connectionMode ||
+        nextDirectIpFamily !== state.directIpFamily ||
+        nextHosting !== state.hostingEnabled
+      ) {
+        const familySuffix = nextMode === 'direct' && nextDirectIpFamily ? ` family=${nextDirectIpFamily}` : '';
+        emitLog(`[lifecycle] status phase=${phase} ip=${nextIp || '-'} mode=${nextMode || '-'}${familySuffix} hosting=${nextHosting}`);
       }
       update({
         phase,
@@ -232,6 +249,7 @@ function createTailscaleController({
         dnsName: typeof event.dnsName === 'string' ? event.dnsName : '',
         hostname: typeof event.hostname === 'string' && event.hostname ? event.hostname : state.hostname,
         connectionMode: nextMode,
+        directIpFamily: nextDirectIpFamily,
         hostingEnabled: nextHosting,
         authUrl: clearAuth ? '' : state.authUrl,
         ...(phase !== 'running' ? { peers: phase === 'stopped' ? [] : state.peers, activeTarget: phase === 'stopped' ? null : state.activeTarget } : {}),
@@ -300,6 +318,7 @@ function createTailscaleController({
           ip: '',
           dnsName: '',
           connectionMode: '',
+          directIpFamily: '',
           authUrl: '',
           peers: [],
           activeTarget: null,
@@ -318,6 +337,7 @@ function createTailscaleController({
             ip: '',
             dnsName: '',
             connectionMode: '',
+            directIpFamily: '',
             authUrl: '',
             peers: [],
             activeTarget: null
@@ -328,6 +348,7 @@ function createTailscaleController({
             ip: '',
             dnsName: '',
             connectionMode: '',
+            directIpFamily: '',
             authUrl: '',
             peers: [],
             activeTarget: null,
@@ -354,6 +375,7 @@ function createTailscaleController({
         ip: '',
         dnsName: '',
         connectionMode: '',
+        directIpFamily: '',
         authUrl: '',
         peers: [],
         activeTarget: null,
@@ -387,6 +409,7 @@ function createTailscaleController({
       ip: '',
       dnsName: '',
       connectionMode: '',
+      directIpFamily: '',
       authUrl: '',
       peers: [],
       activeTarget: null,

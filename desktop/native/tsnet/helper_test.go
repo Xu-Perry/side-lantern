@@ -394,7 +394,7 @@ func TestHelperBidirectionalCommands(t *testing.T) {
 		case "peers":
 			if ev.Peers != nil && len(*ev.Peers) == 2 {
 				p := *ev.Peers
-				if p[0].Hostname == "studio-pc-sl-server" && p[0].SideLanternHost && p[0].ConnectionMode == "direct" && !p[1].SideLanternHost {
+				if p[0].Hostname == "studio-pc-sl-server" && p[0].SideLanternHost && p[0].ConnectionMode == "direct" && p[0].DirectIPFamily == "ipv4" && !p[1].SideLanternHost && p[1].DirectIPFamily == "" {
 					sawPeers = true
 				}
 			}
@@ -507,4 +507,108 @@ func TestProbeHostAndStopDoNotRaceOnWaitGroup(t *testing.T) {
 	}
 	h.stop()
 	wg.Wait()
+}
+
+func TestExtractPeersAndStatusToEventDirectIPFamily(t *testing.T) {
+	mkPeer := func(id, host, tsIP, curAddr, relay string, active bool) *ipnstate.PeerStatus {
+		return &ipnstate.PeerStatus{
+			ID:           tailcfg.StableNodeID(id),
+			HostName:     host,
+			DNSName:      host + ".tailnet.ts.net.",
+			OS:           "windows",
+			Online:       true,
+			Active:       active,
+			CurAddr:      curAddr,
+			Relay:        relay,
+			TailscaleIPs: []netip.Addr{netip.MustParseAddr(tsIP)},
+		}
+	}
+
+	// 1. Single active direct IPv4 peer + IPv4-mapped IPv6 peer + relay peer + inactive peer with CurAddr.
+	stV4 := &ipnstate.Status{
+		BackendState: "Running",
+		TailscaleIPs: []netip.Addr{netip.MustParseAddr("100.64.0.10")},
+		Peer: map[key.NodePublic]*ipnstate.PeerStatus{
+			key.NewNode().Public(): mkPeer("n-v4", "alpha-sl-server", "100.64.0.21", "203.0.113.10:41642", "hkg", true),
+			key.NewNode().Public(): mkPeer("n-mapped", "beta-sl-server", "100.64.0.22", "[::ffff:203.0.113.1]:41642", "hkg", true),
+			key.NewNode().Public(): mkPeer("n-relay", "gamma-sl-server", "100.64.0.23", "", "tok", true),
+			key.NewNode().Public(): mkPeer("n-idle", "delta-sl-server", "100.64.0.24", "[240e:3b4::1]:41642", "sin", false),
+		},
+	}
+	peers := extractPeers(stV4)
+	byID := make(map[string]PeerInfo, len(peers))
+	for _, p := range peers {
+		byID[p.ID] = p
+	}
+	if p := byID["n-v4"]; p.ConnectionMode != "direct" || p.DirectIPFamily != "ipv4" {
+		t.Fatalf("n-v4 mismatch: %+v", p)
+	}
+	if p := byID["n-mapped"]; p.ConnectionMode != "direct" || p.DirectIPFamily != "ipv4" {
+		t.Fatalf("n-mapped should unmap to ipv4: %+v", p)
+	}
+	if p := byID["n-relay"]; p.ConnectionMode != "relay" || p.DirectIPFamily != "" {
+		t.Fatalf("n-relay mismatch: %+v", p)
+	}
+	if p := byID["n-idle"]; p.ConnectionMode != "idle" || p.DirectIPFamily != "" {
+		t.Fatalf("inactive peer must not expose directIpFamily: %+v", p)
+	}
+	evV4 := statusToEvent(stV4, "self", true)
+	if evV4.ConnectionMode != "direct" || evV4.DirectIPFamily != "ipv4" {
+		t.Fatalf("statusToEvent v4 = (mode=%q family=%q), want (direct, ipv4)", evV4.ConnectionMode, evV4.DirectIPFamily)
+	}
+
+	// 2. Active direct IPv6 peer.
+	stV6 := &ipnstate.Status{
+		BackendState: "Running",
+		TailscaleIPs: []netip.Addr{netip.MustParseAddr("100.64.0.10")},
+		Peer: map[key.NodePublic]*ipnstate.PeerStatus{
+			key.NewNode().Public(): mkPeer("n-v6", "v6-sl-server", "100.64.0.31", "[240e:3b4:1234::9]:41642", "hkg", true),
+		},
+	}
+	peersV6 := extractPeers(stV6)
+	if len(peersV6) != 1 || peersV6[0].DirectIPFamily != "ipv6" {
+		t.Fatalf("extractPeers v6 mismatch: %+v", peersV6)
+	}
+	evV6 := statusToEvent(stV6, "self", true)
+	if evV6.ConnectionMode != "direct" || evV6.DirectIPFamily != "ipv6" {
+		t.Fatalf("statusToEvent v6 = (mode=%q family=%q), want (direct, ipv6)", evV6.ConnectionMode, evV6.DirectIPFamily)
+	}
+
+	// 3. Mixed active direct IPv4 + IPv6 peers must deterministically report "ipv6" across repeated map iterations.
+	stMixed := &ipnstate.Status{
+		BackendState: "Running",
+		TailscaleIPs: []netip.Addr{netip.MustParseAddr("100.64.0.10")},
+		Peer: map[key.NodePublic]*ipnstate.PeerStatus{
+			key.NewNode().Public(): mkPeer("m-v4-1", "a-sl-server", "100.64.0.41", "198.51.100.1:41642", "", true),
+			key.NewNode().Public(): mkPeer("m-v6-1", "b-sl-server", "100.64.0.42", "[240e:3b4::2]:41642", "", true),
+			key.NewNode().Public(): mkPeer("m-v4-2", "c-sl-server", "100.64.0.43", "198.51.100.2:41642", "", true),
+			key.NewNode().Public(): mkPeer("m-bad", "d-sl-server", "100.64.0.44", "not-an-addr", "", true),
+		},
+	}
+	for i := 0; i < 64; i++ {
+		ev := statusToEvent(stMixed, "self", true)
+		if ev.ConnectionMode != "direct" || ev.DirectIPFamily != "ipv6" {
+			t.Fatalf("iteration %d: mixed statusToEvent = (mode=%q family=%q), want deterministic (direct, ipv6)", i, ev.ConnectionMode, ev.DirectIPFamily)
+		}
+	}
+
+	// 4. Malformed CurAddr on active direct peer leaves directIpFamily empty (and omitted from JSON).
+	stMalformed := &ipnstate.Status{
+		BackendState: "Running",
+		TailscaleIPs: []netip.Addr{netip.MustParseAddr("100.64.0.10")},
+		Peer: map[key.NodePublic]*ipnstate.PeerStatus{
+			key.NewNode().Public(): mkPeer("n-bad", "bad-sl-server", "100.64.0.51", "malformed", "", true),
+		},
+	}
+	evBad := statusToEvent(stMalformed, "self", true)
+	if evBad.ConnectionMode != "direct" || evBad.DirectIPFamily != "" {
+		t.Fatalf("malformed statusToEvent = (mode=%q family=%q), want (direct, \"\")", evBad.ConnectionMode, evBad.DirectIPFamily)
+	}
+	raw, err := json.Marshal(evBad)
+	if err != nil {
+		t.Fatalf("marshal event: %v", err)
+	}
+	if strings.Contains(string(raw), "directIpFamily") {
+		t.Fatalf("expected directIpFamily to be omitted when empty, got %s", string(raw))
+	}
 }

@@ -49,10 +49,17 @@ Embedded Tailscale allows remote streaming across the public Internet without ex
   - Prefer **Full Cone NAT (NAT1)** on the home router if configurable.
 - **Firewall Rules**:
   - The Windows installer automatically creates an inbound allow rule (`SideLantern-Tsnet-In-UDP`) for `side-lantern-tsnet.exe` on **`UDP 41642–41649`**. If you use third-party antivirus/firewalls or an enterprise firewall, allow `UDP 41642–41649` accordingly.
-- **Account & Warmup**:
+- **Account, Warmup & Link Status Badges**:
   - Both host and client must be signed into the same Tailnet (or permitted via Tailscale ACLs). New connections may briefly start over DERP and upgrade to `DIRECT` within a few seconds once hole punching completes.
+  - SideLantern displays live link status badges in the UI—**`Direct (IPv6)`**, **`Direct (IPv4)`**, or **`Relay (DERP)`** (`DERP Relay`)—so you can tell immediately whether the stream punched through over IPv6, IPv4, or fell back to a DERP relay.
 
-### 2. Broadband Upload Bandwidth & Bitrate Ceiling
+### 2. Public IPv6 P2P Direct (Without Public IPv4)
+- **Public IPv4 is not required for P2P `DIRECT`**. Modern home broadband and 4G/5G cellular networks commonly assign native **public IPv6 unicast** addresses to each device without symmetric NAT.
+- Even when **IPv4 is behind carrier-grade NAT (CGNAT)** on both ends, enabling IPv6 on the home router/ISP (and keeping the router's IPv6 firewall permissive for outbound/stateful UDP hole punching or `UDP 41642–41649`) frequently achieves **`Direct (IPv6)`** P2P directly between host and client.
+- Corporate or campus networks that provide IPv6 or NAT66 egress can also establish **`Direct (IPv6)`** P2P directly to a phone's native 4G/5G public IPv6 endpoint without touching IPv4 NAT.
+- **How to verify**: Check the Tailscale summary card or remote device badge in SideLantern—once connected over IPv6, it shows **`Direct (IPv6)`** (and `tsnet.log` records `mode=direct family=ipv6`).
+
+### 3. Broadband Upload Bandwidth & Bitrate Ceiling
 - **The bottleneck is the Host's public upload bandwidth**, not its download bandwidth and not the client's download speed.
 - Sunshine video streaming adds approximately **20% FEC (Forward Error Correction)** plus **WireGuard / UDP / IP encapsulation overhead** (~25% total wire overhead above the configured video bitrate). For example, setting `80 Mbps` pushes roughly `~100 Mbps` of physical upload traffic.
 - Exceeding the host ISP's upload cap triggers ISP/router token-bucket policing (often in 100 ms windows), causing simultaneous video and audio packet drops and IDR freeze loops even when ping RTT is very low (e.g., 5 ms).
