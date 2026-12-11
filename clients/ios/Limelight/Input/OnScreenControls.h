@@ -35,8 +35,11 @@ typedef NS_ENUM(NSInteger, OnScreenControlsLevel) {
 - (BOOL) handleTouchMovedEvent:(NSSet*)touches;
 - (BOOL) shouldClaimPoint:(CGPoint)point;
 - (BOOL) shouldClaimTouch:(UITouch*)touch;
+- (BOOL) isPointOnInteractiveControl:(CGPoint)point;
+- (BOOL) isTouchOnInteractiveControl:(UITouch*)touch;
 - (BOOL) ownsTouch:(UITouch*)touch;
 - (BOOL) hasActiveTouches;
+- (BOOL) hasActiveInteractiveTouches;
 - (void) setLevel:(OnScreenControlsLevel)level;
 - (OnScreenControlsLevel) getLevel;
 - (void) show;

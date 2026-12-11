@@ -264,8 +264,16 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
     return [onScreenControls shouldClaimTouch:touch];
 }
 
+- (BOOL)isTouchOnInteractiveOnScreenControl:(UITouch *)touch {
+    return [onScreenControls isTouchOnInteractiveControl:touch];
+}
+
 - (BOOL)hasActiveOnScreenControlTouches {
     return [onScreenControls hasActiveTouches];
+}
+
+- (BOOL)hasActiveInteractiveOnScreenControlTouches {
+    return [onScreenControls hasActiveInteractiveTouches];
 }
 
 - (NSSet<UITouch *> *)nonControlTouchesFromSet:(NSSet<UITouch *> *)touches {
@@ -808,11 +816,11 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
     
 #if !TARGET_OS_TV
     NSSet<UITouch *> *streamTouches = [self nonControlTouchesFromSet:touches];
-    if (_controlsOverlayView == nil && _separateControlsView == nil) {
-        [onScreenControls handleTouchUpEvent:touches];
-    }
     if (streamTouches.count > 0) {
         [touchHandler touchesEnded:streamTouches withEvent:event];
+    }
+    if (_controlsOverlayView == nil && _separateControlsView == nil) {
+        [onScreenControls handleTouchUpEvent:touches];
     }
 #else
     if (![onScreenControls handleTouchUpEvent:touches]) {
@@ -824,12 +832,13 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
 - (void)touchesCancelled:(NSSet *)touches withEvent:(UIEvent *)event {
 #if !TARGET_OS_TV
     NSSet<UITouch *> *streamTouches = [self nonControlTouchesFromSet:touches];
-    [onScreenControls handleTouchCancelledEvent:touches];
     [_activeTouchInput minusSet:touches];
-    if ([self ignoreCancelledTouchSequence:touches ending:YES]) return;
-    if (streamTouches.count > 0) {
+    BOOL ignored = [self ignoreCancelledTouchSequence:touches ending:YES];
+    if (!ignored && streamTouches.count > 0) {
         [touchHandler touchesCancelled:streamTouches withEvent:event];
     }
+    [onScreenControls handleTouchCancelledEvent:touches];
+    if (ignored) return;
 #else
     [onScreenControls handleTouchCancelledEvent:touches];
     [touchHandler touchesCancelled:touches withEvent:event];

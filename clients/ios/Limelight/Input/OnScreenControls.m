@@ -168,13 +168,13 @@ static float L3_Y;
 }
 
 - (void)cancelTouches {
-    NSMutableSet *touches = [_deadTouches mutableCopy];
+    NSMutableSet *touches = [NSMutableSet setWithArray:_deadTouches];
     UITouch *active[] = {_aTouch, _bTouch, _xTouch, _yTouch, _dpadTouch, _lsTouch, _rsTouch,
         _startTouch, _selectTouch, _r1Touch, _r2Touch, _r3Touch, _l1Touch, _l2Touch, _l3Touch};
     for (NSUInteger i = 0; i < sizeof(active) / sizeof(*active); i++) {
         if (active[i]) [touches addObject:active[i]];
     }
-    [self handleTouchUpEvent:touches];
+    [self handleTouchCancelledEvent:touches];
     if (l3Set || r3Set) {
         [_controllerSupport clearButtonFlag:_controller flags:LS_CLK_FLAG | RS_CLK_FLAG];
         [_controllerSupport updateFinished:_controller];
@@ -740,7 +740,7 @@ static float L3_Y;
         [_deadTouches containsObject:touch];
 }
 
-- (BOOL)hasActiveTouches {
+- (BOOL)hasActiveInteractiveTouches {
     return _aTouch != nil ||
         _bTouch != nil ||
         _xTouch != nil ||
@@ -755,12 +755,25 @@ static float L3_Y;
         _r3Touch != nil ||
         _l1Touch != nil ||
         _l2Touch != nil ||
-        _l3Touch != nil ||
-        _deadTouches.count > 0;
+        _l3Touch != nil;
 }
 
-- (BOOL)shouldClaimPoint:(CGPoint)point {
+- (BOOL)hasActiveTouches {
+    return [self hasActiveInteractiveTouches] || _deadTouches.count > 0;
+}
+
+- (BOOL)isControlsSurfaceInteractive {
     if (!_visible || _level == OnScreenControlsLevelOff || _view == nil) {
+        return NO;
+    }
+    if (_view.hidden || !_view.userInteractionEnabled || _view.alpha < 0.01) {
+        return NO;
+    }
+    return YES;
+}
+
+- (BOOL)isPointOnInteractiveControl:(CGPoint)point {
+    if (![self isControlsSurfaceInteractive]) {
         return NO;
     }
     CALayer *buttonLayers[] = {
@@ -775,7 +788,28 @@ static float L3_Y;
             return YES;
         }
     }
-    if ([self hitTestLeftStickAtPoint:point] || [self hitTestRightStickAtPoint:point]) {
+    return [self hitTestLeftStickAtPoint:point] || [self hitTestRightStickAtPoint:point];
+}
+
+- (BOOL)isTouchOnInteractiveControl:(UITouch *)touch {
+    if (touch == nil || _view == nil) {
+        return NO;
+    }
+    if ([self ownsTouch:touch] && ![_deadTouches containsObject:touch]) {
+        return YES;
+    }
+    if (![self isControlsSurfaceInteractive]) {
+        return NO;
+    }
+    CGPoint location = [touch locationInView:_view];
+    return [self isPointOnInteractiveControl:location];
+}
+
+- (BOOL)shouldClaimPoint:(CGPoint)point {
+    if (![self isControlsSurfaceInteractive]) {
+        return NO;
+    }
+    if ([self isPointOnInteractiveControl:point]) {
         return YES;
     }
     return [self isPointInDeadZone:point];
@@ -788,7 +822,7 @@ static float L3_Y;
     if ([self ownsTouch:touch]) {
         return YES;
     }
-    if (!_visible || _level == OnScreenControlsLevelOff) {
+    if (![self isControlsSurfaceInteractive]) {
         return NO;
     }
     CGPoint location = [touch locationInView:_view];
@@ -1186,7 +1220,7 @@ static float L3_Y;
 }
 
 - (BOOL)isPointInDeadZone:(CGPoint)point {
-    if (!_visible || _level == OnScreenControlsLevelOff || _view == nil) {
+    if (![self isControlsSurfaceInteractive]) {
         return NO;
     }
     // Dynamically evaluate deadzones based on the controls

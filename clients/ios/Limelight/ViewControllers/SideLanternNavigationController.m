@@ -29,10 +29,39 @@
     self.navigationBar.compactAppearance = appearance;
     self.navigationBar.compactScrollEdgeAppearance = appearance;
     [self setNavigationBarHidden:[self hidesNavigationBarForViewController:self.topViewController] animated:NO];
+    [NSNotificationCenter.defaultCenter addObserver:self
+                                           selector:@selector(applicationDidBecomeActive:)
+                                               name:UIApplicationDidBecomeActiveNotification
+                                             object:nil];
+}
+
+- (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+}
+
+- (void)applicationDidBecomeActive:(NSNotification *)notification {
+    [self performPendingPortraitRestoreIfActive];
 }
 
 - (void)schedulePortraitRestoreOnMainFrameReturn {
     _needsPortraitRestoreOnMainFrameReturn = YES;
+}
+
+- (void)performPendingPortraitRestoreIfActive {
+    [self performPendingPortraitRestoreForApplicationState:UIApplication.sharedApplication.applicationState];
+}
+
+- (void)performPendingPortraitRestoreForApplicationState:(UIApplicationState)applicationState {
+    if (!_needsPortraitRestoreOnMainFrameReturn || applicationState != UIApplicationStateActive) {
+        return;
+    }
+    if (![self.topViewController isKindOfClass:MainFrameViewController.class]) {
+        return;
+    }
+    _needsPortraitRestoreOnMainFrameReturn = NO;
+    [self requestPortraitOrientationIfNeeded];
+    [self.topViewController.view setNeedsLayout];
+    [self.topViewController.view layoutIfNeeded];
 }
 
 - (UIWindowScene *)activeWindowScene {
@@ -105,10 +134,7 @@
             [self setNeedsUpdateOfSupportedInterfaceOrientations];
             [self.revealViewController setNeedsUpdateOfSupportedInterfaceOrientations];
         }
-        if (_needsPortraitRestoreOnMainFrameReturn) {
-            _needsPortraitRestoreOnMainFrameReturn = NO;
-            [self requestPortraitOrientationIfNeeded];
-        }
+        [self performPendingPortraitRestoreIfActive];
         [viewController.view setNeedsLayout];
         [viewController.view layoutIfNeeded];
     }

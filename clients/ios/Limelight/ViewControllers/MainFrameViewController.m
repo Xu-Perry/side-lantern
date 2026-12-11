@@ -29,6 +29,7 @@
 
 #if !TARGET_OS_TV
 #import "StreamModesResponse.h"
+#import "SideLanternNavigationController.h"
 #import "SettingsViewController.h"
 #import "FileTransferViewController.h"
 #import "FileTransferClient.h"
@@ -1483,6 +1484,9 @@ static NSMutableSet* hostList;
     
 #if !TARGET_OS_TV
     [[self revealViewController] setPrimaryViewController:self];
+    if ([self.navigationController isKindOfClass:SideLanternNavigationController.class]) {
+        [(SideLanternNavigationController *)self.navigationController performPendingPortraitRestoreIfActive];
+    }
 #endif
     
 #if TARGET_OS_TV

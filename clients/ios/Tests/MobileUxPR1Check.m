@@ -30,8 +30,11 @@
 - (BOOL)handleTouchCancelledEvent:(NSSet *)touches;
 - (BOOL)shouldClaimPoint:(CGPoint)point;
 - (BOOL)shouldClaimTouch:(UITouch *)touch;
+- (BOOL)isPointOnInteractiveControl:(CGPoint)point;
+- (BOOL)isTouchOnInteractiveControl:(UITouch *)touch;
 - (BOOL)ownsTouch:(UITouch *)touch;
 - (BOOL)hasActiveTouches;
+- (BOOL)hasActiveInteractiveTouches;
 - (BOOL)isPointInDeadZone:(CGPoint)point;
 - (void)setLevel:(NSInteger)level;
 - (void)show;
@@ -63,6 +66,7 @@
 
 @protocol UxCheckNavController <NSObject>
 - (void)schedulePortraitRestoreOnMainFrameReturn;
+- (void)performPendingPortraitRestoreForApplicationState:(UIApplicationState)applicationState;
 - (void)navigationController:(UINavigationController *)navigationController
        didShowViewController:(UIViewController *)viewController animated:(BOOL)animated;
 @end
@@ -131,19 +135,24 @@ static void CheckOrientationRestoreLogic(void) {
                                                                       idiom:UIUserInterfaceIdiomPad],
             @"Portrait entry + forced landscape on iPad must restore portrait");
 
-    // 2. Portrait entry + not forced + currently landscape -> restore Portrait
-    Require([streamClass shouldRestorePortraitOnExitWithDidForceOrientation:NO
-                                                           entryOrientation:UIInterfaceOrientationPortrait
-                                                         currentOrientation:UIInterfaceOrientationLandscapeRight
-                                                                      idiom:UIUserInterfaceIdiomPhone],
-            @"Portrait entry leaving in landscape must restore portrait");
+    // 2. Auto-Rotate users (didForceOrientation == NO) must NOT be forcibly twisted back to Portrait
+    Require(![streamClass shouldRestorePortraitOnExitWithDidForceOrientation:NO
+                                                            entryOrientation:UIInterfaceOrientationPortrait
+                                                          currentOrientation:UIInterfaceOrientationLandscapeRight
+                                                                       idiom:UIUserInterfaceIdiomPhone],
+            @"Auto-Rotate user physically holding landscape on iPhone must not be forced to portrait");
+    Require(![streamClass shouldRestorePortraitOnExitWithDidForceOrientation:NO
+                                                            entryOrientation:UIInterfaceOrientationPortrait
+                                                          currentOrientation:UIInterfaceOrientationLandscapeLeft
+                                                                       idiom:UIUserInterfaceIdiomPad],
+            @"Auto-Rotate user physically holding landscape on iPad must not be forced to portrait");
 
-    // 3. Landscape entry + forced on iPhone -> restore Portrait
-    Require([streamClass shouldRestorePortraitOnExitWithDidForceOrientation:YES
-                                                           entryOrientation:UIInterfaceOrientationLandscapeLeft
-                                                         currentOrientation:UIInterfaceOrientationLandscapeRight
-                                                                      idiom:UIUserInterfaceIdiomPhone],
-            @"Forced orientation on iPhone exiting in landscape should restore portrait");
+    // 3. Landscape entry + forced -> do not force portrait on either idiom
+    Require(![streamClass shouldRestorePortraitOnExitWithDidForceOrientation:YES
+                                                            entryOrientation:UIInterfaceOrientationLandscapeLeft
+                                                          currentOrientation:UIInterfaceOrientationLandscapeRight
+                                                                       idiom:UIUserInterfaceIdiomPhone],
+            @"Landscape entry on iPhone should not force portrait on exit");
 
     // 4. Landscape entry + NOT forced -> keep landscape
     Require(![streamClass shouldRestorePortraitOnExitWithDidForceOrientation:NO
@@ -203,8 +212,11 @@ static void CheckOrientationRestoreLogic(void) {
             @"SideLanternNavigationController did not delegate supportedInterfaceOrientations");
     Require([revealVC supportedInterfaceOrientations] == UIInterfaceOrientationMaskLandscape,
             @"SWRevealViewController did not delegate supportedInterfaceOrientations to frontViewController");
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
     Require([revealVC shouldAutorotate] == [navVC shouldAutorotate],
             @"SWRevealViewController did not delegate shouldAutorotate to frontViewController");
+#pragma clang diagnostic pop
 
     // Simulate landscape exit with portrait entry + forced rotation
     [streamVC setValue:@(UIInterfaceOrientationPortrait) forKey:@"_entryOrientation"];
@@ -219,14 +231,22 @@ static void CheckOrientationRestoreLogic(void) {
     Require([revealVC supportedInterfaceOrientations] == UIInterfaceOrientationMaskAllButUpsideDown,
             @"SWRevealViewController did not unlock orientation after restoreOrientationOnExit");
 
-    // Simulate SideLanternNavigationController returning to MainFrameViewController
+    // Simulate SideLanternNavigationController returning to MainFrameViewController:
+    // Background state must retain pending restore until app becomes active again.
     [navVC schedulePortraitRestoreOnMainFrameReturn];
     Require([[(id)navVC valueForKey:@"_needsPortraitRestoreOnMainFrameReturn"] boolValue],
             @"schedulePortraitRestoreOnMainFrameReturn did not mark pending restore");
     [navVC popToRootViewControllerAnimated:NO];
+    [navVC performPendingPortraitRestoreForApplicationState:UIApplicationStateBackground];
+    Require([[(id)navVC valueForKey:@"_needsPortraitRestoreOnMainFrameReturn"] boolValue],
+            @"Background state must NOT consume pending portrait restore before app becomes active");
+    [navVC performPendingPortraitRestoreForApplicationState:UIApplicationStateActive];
+    Require(![[(id)navVC valueForKey:@"_needsPortraitRestoreOnMainFrameReturn"] boolValue],
+            @"Active state must consume pending portrait restore when MainFrameViewController is top");
+    [navVC schedulePortraitRestoreOnMainFrameReturn];
     [navVC navigationController:navVC didShowViewController:mainVC animated:NO];
     Require(![[(id)navVC valueForKey:@"_needsPortraitRestoreOnMainFrameReturn"] boolValue],
-            @"didShowViewController:MainFrameViewController did not consume pending portrait restore");
+            @"didShowViewController:MainFrameViewController did not consume pending portrait restore while active");
     [revealVC setPrimaryViewController:mainVC];
 
     puts("PR1 Task 1 checks passed: SWRevealViewController delegation, orientation restore predicate, exit unlock, and MainFrame return hook.");
@@ -405,6 +425,44 @@ static void CheckOverlayAndTouchIsolation(void) {
                 @"Pan should allow empty-area touch when no OSC touches are active");
         Require([controller gestureRecognizer:exitSwipe shouldReceiveTouch:(id)emptyTouch],
                 @"Exit swipe should allow empty-area touch when no OSC touches are active");
+
+        // 7b. Verify left-edge exit swipe at (4, MidY) is NOT blocked in Landscape Full OSC
+        CGPoint leftEdgePoint = CGPointMake(4, CGRectGetMidY(overlay.bounds));
+        Require(![osc isPointOnInteractiveControl:leftEdgePoint],
+                @"Left screen edge (4, MidY) must not be treated as an interactive OSC control");
+        UxMockTouch *leftEdgeTouch = [UxMockTouch new];
+        leftEdgeTouch.view = overlay;
+        leftEdgeTouch.point = leftEdgePoint;
+        Require([controller gestureRecognizer:exitSwipe shouldReceiveTouch:(id)leftEdgeTouch],
+                @"Left-edge exit swipe at (4, MidY) must not be blocked by OSC full-edge deadzone");
+        // Even if the edge touch lands in _deadTouches on touchesBegan:, exitSwipe must still be allowed to begin
+        [overlay touchesBegan:(id)[NSSet setWithObject:leftEdgeTouch] withEvent:nil];
+        Require(![osc hasActiveInteractiveTouches],
+                @"Deadzone touch at left edge must not count as an active interactive control touch");
+        Require([controller gestureRecognizerShouldBegin:exitSwipe],
+                @"Left-edge exit swipe must still begin when only a deadzone touch is present");
+        [overlay touchesCancelled:(id)[NSSet setWithObject:leftEdgeTouch] withEvent:nil];
+
+        // 7c. Verify shouldClaimPoint: guards view hidden / interaction disabled / alpha < 0.01
+        overlay.hidden = YES;
+        Require(![osc shouldClaimPoint:aCenter] && ![osc isPointOnInteractiveControl:aCenter],
+                @"Hidden overlay view must not claim points");
+        overlay.hidden = NO;
+        overlay.userInteractionEnabled = NO;
+        Require(![osc shouldClaimPoint:aCenter],
+                @"Non-interactive overlay view must not claim points");
+        overlay.userInteractionEnabled = YES;
+        overlay.alpha = 0.0;
+        Require(![osc shouldClaimPoint:aCenter],
+                @"Transparent (alpha < 0.01) overlay view must not claim points");
+        overlay.alpha = 1.0;
+
+        // 7d. Verify cancelTouches uses cancellation semantics (clears stick without arming L3 timer)
+        [overlay touchesBegan:(id)[NSSet setWithObject:lsTouch] withEvent:nil];
+        Require([(id)osc valueForKey:@"_lsTouch"] == lsTouch, @"Left stick touch should be active before cancelTouches");
+        [osc cancelTouches];
+        Require(![osc hasActiveTouches] && [(id)osc valueForKey:@"l3TouchStart"] == nil,
+                @"cancelTouches must release stick touch without arming l3TouchStart");
 
         // 8. Verify isL3R3DeadZone zero-width bug fix (level = OnScreenControlsLevelAutoGCExtendedGamepad = 5)
         [osc setLevel:5];

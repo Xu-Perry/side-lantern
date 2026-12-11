@@ -125,20 +125,11 @@ static BOOL StreamHasTextResponder(UIView *view) {
                                           entryOrientation:(UIInterfaceOrientation)entryOrientation
                                         currentOrientation:(UIInterfaceOrientation)currentOrientation
                                                      idiom:(UIUserInterfaceIdiom)idiom {
-    if (UIInterfaceOrientationIsPortrait(currentOrientation)) {
+    (void)idiom;
+    if (!didForceOrientation || UIInterfaceOrientationIsPortrait(currentOrientation)) {
         return NO;
     }
-    BOOL entryWasPortrait = UIInterfaceOrientationIsPortrait(entryOrientation);
-    if (entryWasPortrait) {
-        return YES;
-    }
-    if (didForceOrientation) {
-        if (idiom == UIUserInterfaceIdiomPhone) {
-            return YES;
-        }
-        return entryOrientation == UIInterfaceOrientationUnknown;
-    }
-    return NO;
+    return UIInterfaceOrientationIsPortrait(entryOrientation) || entryOrientation == UIInterfaceOrientationUnknown;
 }
 
 - (UIWindowScene *)activeWindowScene {
@@ -761,21 +752,18 @@ static BOOL StreamHasTextResponder(UIView *view) {
 }
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceiveTouch:(UITouch *)touch {
-    // A drag starting on the docked button or virtual gamepad must not trigger exit/pan/pinch gestures.
+    // A drag starting on the docked button or an interactive virtual gamepad control must not trigger exit.
     if (gestureRecognizer == _exitSwipeRecognizer) {
         if ([touch respondsToSelector:@selector(view)] && [touch.view isDescendantOfView:_settingsFloatButton]) return NO;
         if (_settingsSidebar.visible) return NO;
-        if (![self shouldAllowGestureRecognizer:gestureRecognizer forTouch:touch]) return NO;
-    }
-    if (gestureRecognizer == _scrollView.pinchGestureRecognizer || gestureRecognizer == _scrollView.panGestureRecognizer) {
-        return [self shouldAllowGestureRecognizer:gestureRecognizer forTouch:touch];
+        if ([_streamView hasActiveInteractiveOnScreenControlTouches] || [_streamView isTouchOnInteractiveOnScreenControl:touch]) return NO;
     }
     return YES;
 }
 
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gestureRecognizer {
     if (gestureRecognizer == _exitSwipeRecognizer) {
-        if ([_streamView hasActiveOnScreenControlTouches]) return NO;
+        if ([_streamView hasActiveInteractiveOnScreenControlTouches]) return NO;
     }
     return YES;
 }
@@ -995,8 +983,18 @@ static BOOL StreamHasTextResponder(UIView *view) {
         return;
     }
 
-    if ([self.navigationController isKindOfClass:SideLanternNavigationController.class]) {
+    BOOL deferredToNavigationController = NO;
+    if ([self.navigationController isKindOfClass:SideLanternNavigationController.class] &&
+        [self.navigationController.viewControllers.firstObject isKindOfClass:MainFrameViewController.class] &&
+        self.navigationController.viewControllers.firstObject != self) {
         [(SideLanternNavigationController *)self.navigationController schedulePortraitRestoreOnMainFrameReturn];
+        deferredToNavigationController = YES;
+    }
+
+    // Avoid firing duplicate overlapping geometry updates while popping to MainFrameViewController,
+    // or requesting geometry updates while backgrounded (SideLanternNavigationController restores on active).
+    if (deferredToNavigationController || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) {
+        return;
     }
 
     if (@available(iOS 16.0, *)) {
@@ -1374,6 +1372,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
 
 - (void)gamepadPresenceChanged {
 #if !TARGET_OS_TV
+    [self updateScrollViewGestureState];
     if (@available(iOS 11.0, *)) {
         [self setNeedsUpdateOfHomeIndicatorAutoHidden];
     }
