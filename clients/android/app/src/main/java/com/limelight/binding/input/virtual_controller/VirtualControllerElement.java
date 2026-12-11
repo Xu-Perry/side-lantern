@@ -39,6 +39,13 @@ public abstract class VirtualControllerElement extends View {
 
     protected VirtualController virtualController;
     protected final int elementId;
+    private final String elementKey;
+
+    private float layoutScale = 1.0f;
+    private Float customOpacity = null;
+    private boolean layoutVisible = true;
+    private boolean editorMode = false;
+    private boolean editorSelected = false;
 
     private final Paint paint = new Paint();
 
@@ -67,6 +74,53 @@ public abstract class VirtualControllerElement extends View {
 
         this.virtualController = controller;
         this.elementId = elementId;
+        this.elementKey = VirtualGamepadLayoutStore.keyForElementId(elementId);
+    }
+
+    public int getElementId() {
+        return elementId;
+    }
+
+    public String getElementKey() {
+        return elementKey;
+    }
+
+    public float getLayoutScale() {
+        return layoutScale;
+    }
+
+    public void setLayoutScale(float scale) {
+        this.layoutScale = VirtualGamepadElementLayout.clampScale(scale);
+    }
+
+    public Float getCustomOpacity() {
+        return customOpacity;
+    }
+
+    public void setCustomOpacity(Float opacity) {
+        this.customOpacity = opacity == null ? null : VirtualGamepadElementLayout.clampOpacity(opacity);
+    }
+
+    public boolean isLayoutVisible() {
+        return layoutVisible;
+    }
+
+    public void setLayoutVisible(boolean visible) {
+        this.layoutVisible = visible;
+    }
+
+    public void setEffectiveOpacity(float opacity) {
+        int percent = VirtualGamepadLayoutStore.opacityToPercent(opacity);
+        setOpacity(percent);
+    }
+
+    public void setEditorState(boolean editorMode, boolean selected) {
+        boolean changed = (this.editorMode != editorMode) || (this.editorSelected != selected);
+        this.editorMode = editorMode;
+        this.editorSelected = selected;
+        if (changed) {
+            invalidate();
+        }
     }
 
     protected void moveElement(int pressed_x, int pressed_y, int x, int y) {
@@ -168,7 +222,8 @@ public abstract class VirtualControllerElement extends View {
 
     protected int getDefaultStrokeWidth() {
         DisplayMetrics screen = getResources().getDisplayMetrics();
-        return (int)(screen.heightPixels*0.004f);
+        int minDim = Math.min(screen.widthPixels, screen.heightPixels);
+        return Math.max(2, (int) (minDim * 0.004f));
     }
 
     protected void showConfigurationDialog() {
@@ -232,6 +287,10 @@ public abstract class VirtualControllerElement extends View {
 
     @Override
     public boolean onTouchEvent(MotionEvent event) {
+        if (!layoutVisible || getVisibility() != View.VISIBLE || editorMode || virtualController.isEditingLayout()) {
+            return false;
+        }
+
         int action = event.getActionMasked();
         int actionIndex = event.getActionIndex();
         int pointerId = event.getPointerId(actionIndex);

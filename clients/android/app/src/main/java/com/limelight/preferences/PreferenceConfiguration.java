@@ -668,4 +668,10 @@ public class PreferenceConfiguration {
         }
         editor.apply();
     }
+
+    public static void saveOscOpacity(Context context, int opacityPercent) {
+        int clamped = Math.max(10, Math.min(100, opacityPercent));
+        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
+        prefs.edit().putInt(OSC_OPACITY_PREF_STRING, clamped).apply();
+    }
 }

@@ -108,7 +108,8 @@ public class DigitalButton extends VirtualControllerElement {
 
     private void checkMovementForAllButtons(float x, float y) {
         for (VirtualControllerElement element : virtualController.getElements()) {
-            if (element != this && element instanceof DigitalButton) {
+            if (element != this && element instanceof DigitalButton
+                    && element.isLayoutVisible() && element.getVisibility() == VISIBLE) {
                 ((DigitalButton) element).checkMovement(x, y, this);
             }
         }
