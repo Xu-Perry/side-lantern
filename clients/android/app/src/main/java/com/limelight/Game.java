@@ -42,6 +42,7 @@ import com.limelight.ui.SideLanternTheme;
 import com.limelight.ui.StreamSettingsButton;
 import com.limelight.ui.StreamSidebarOverlay;
 import com.limelight.ui.StreamView;
+import com.limelight.ui.VirtualControllerEditorOverlay;
 import com.limelight.utils.Dialog;
 import com.limelight.utils.ServerHelper;
 import com.limelight.utils.ShortcutHelper;
@@ -221,6 +222,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private FrameLayout rootOverlayContainer;
     private StreamSettingsButton settingsButton;
     private StreamSidebarOverlay sidebarOverlay;
+    private VirtualControllerEditorOverlay gamepadLayoutEditorOverlay;
     private KeyboardShortcutStore shortcutStore;
     private KeyboardShortcutBar keyboardShortcutBar;
     private ImeProxyView imeProxyView;
@@ -641,9 +643,12 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         resetStreamZoom();
 
         if (virtualController != null) {
-            // Refresh layout of OSC for possible new screen size
+            // Refresh layout of OSC for possible new screen size / orientation
             virtualController.refreshLayout();
             bringSideLanternOverlaysToFront();
+        }
+        if (gamepadLayoutEditorOverlay != null && gamepadLayoutEditorOverlay.isOpen()) {
+            gamepadLayoutEditorOverlay.post(gamepadLayoutEditorOverlay::onHostBoundsChanged);
         }
 
         if (sidebarOverlay != null) {
@@ -658,6 +663,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             if (isInPictureInPictureMode()) {
                 isHidingOverlays = true;
 
+                if (gamepadLayoutEditorOverlay != null && gamepadLayoutEditorOverlay.isOpen()) {
+                    gamepadLayoutEditorOverlay.cancelAndClose();
+                }
                 if (virtualController != null) {
                     virtualController.hide();
                 }
@@ -688,7 +696,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 if (virtualController != null && prefConfig.onscreenController && prefConfig.touchscreenTrackpad) {
                     virtualController.show();
                 }
-                if (settingsButton != null) {
+                if (settingsButton != null
+                        && (gamepadLayoutEditorOverlay == null || !gamepadLayoutEditorOverlay.isOpen())) {
                     settingsButton.setVisibility(View.VISIBLE);
                 }
 
@@ -841,6 +850,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     @Override
     public void onBackPressed() {
+        if (gamepadLayoutEditorOverlay != null && gamepadLayoutEditorOverlay.isOpen()) {
+            gamepadLayoutEditorOverlay.cancelAndClose();
+            return;
+        }
         if (sidebarOverlay != null && sidebarOverlay.isOpen()) {
             sidebarOverlay.dismiss();
             return;
@@ -2156,8 +2169,13 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             // This case is for fingers
             else
             {
+                if (gamepadLayoutEditorOverlay != null && gamepadLayoutEditorOverlay.isOpen()) {
+                    return true;
+                }
+
                 if (virtualController != null &&
-                        (virtualController.getControllerMode() == VirtualController.ControllerMode.MoveButtons ||
+                        (virtualController.isEditingLayout() ||
+                         virtualController.getControllerMode() == VirtualController.ControllerMode.MoveButtons ||
                          virtualController.getControllerMode() == VirtualController.ControllerMode.ResizeButtons)) {
                     // Ignore presses when the virtual controller is being configured
                     return true;
@@ -3137,6 +3155,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             }
 
             @Override
+            public void onCustomizeGamepadLayout() {
+                openGamepadLayoutEditor();
+            }
+
+            @Override
             public void onStatisticsOverlayChanged(boolean enabled) {
                 applyStatisticsOverlay(enabled);
             }
@@ -3154,6 +3177,21 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             }
         });
         rootOverlayContainer.addView(sidebarOverlay, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        // Virtual gamepad layout editor overlay
+        gamepadLayoutEditorOverlay = new VirtualControllerEditorOverlay(this);
+        gamepadLayoutEditorOverlay.setCallbacks(saved -> {
+            if (saved) {
+                prefConfig.oscOpacity = PreferenceConfiguration.readPreferences(Game.this).oscOpacity;
+            }
+            if (settingsButton != null && !isHidingOverlays) {
+                settingsButton.setVisibility(View.VISIBLE);
+            }
+            bringSideLanternOverlaysToFront();
+            hideSystemUi(300);
+        });
+        rootOverlayContainer.addView(gamepadLayoutEditorOverlay, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         // Touchscreen 2-finger pinch-zoom detector (only active in Touchscreen mode)
@@ -3202,13 +3240,22 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             scaleGestureDetector.setStylusScaleEnabled(false);
         }
 
-        // Position floating button & track IME visibility/height
+        // Position floating button, refresh OSC bounds & track IME visibility/height
         rootOverlayContainer.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or2, ob) -> {
             if ((r - l) != (or2 - ol) || (b - t) != (ob - ot)) {
-                updateSettingsButtonBounds();
-                if (sidebarOverlay != null) {
-                    sidebarOverlay.updatePanelWidth();
-                }
+                v.post(() -> {
+                    updateSettingsButtonBounds();
+                    if (virtualController != null) {
+                        virtualController.onContainerSizeChanged();
+                    }
+                    if (gamepadLayoutEditorOverlay != null && gamepadLayoutEditorOverlay.isOpen()) {
+                        gamepadLayoutEditorOverlay.onHostBoundsChanged();
+                    }
+                    if (sidebarOverlay != null) {
+                        sidebarOverlay.updatePanelWidth();
+                    }
+                    bringSideLanternOverlaysToFront();
+                });
             }
         });
 
@@ -3216,9 +3263,34 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             rootOverlayContainer.setOnApplyWindowInsetsListener((v, insets) -> {
                 int imeBottom = insets.getInsets(WindowInsets.Type.ime()).bottom;
                 onImeHeightChanged(imeBottom);
+                if (virtualController != null) {
+                    rootOverlayContainer.post(() -> {
+                        if (virtualController != null) {
+                            virtualController.onContainerSizeChanged();
+                        }
+                        if (gamepadLayoutEditorOverlay != null && gamepadLayoutEditorOverlay.isOpen()) {
+                            gamepadLayoutEditorOverlay.onHostBoundsChanged();
+                        }
+                    });
+                }
                 return insets;
             });
         } else {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                rootOverlayContainer.setOnApplyWindowInsetsListener((v, insets) -> {
+                    if (virtualController != null) {
+                        rootOverlayContainer.post(() -> {
+                            if (virtualController != null) {
+                                virtualController.onContainerSizeChanged();
+                            }
+                            if (gamepadLayoutEditorOverlay != null && gamepadLayoutEditorOverlay.isOpen()) {
+                                gamepadLayoutEditorOverlay.onHostBoundsChanged();
+                            }
+                        });
+                    }
+                    return insets;
+                });
+            }
             rootOverlayContainer.getViewTreeObserver().addOnGlobalLayoutListener(new ViewTreeObserver.OnGlobalLayoutListener() {
                 private final Rect visibleRect = new Rect();
 
@@ -3290,6 +3362,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
         // Toggle OSC availability (only available in touchpad mode)
         if (!trackpadMode) {
+            if (gamepadLayoutEditorOverlay != null && gamepadLayoutEditorOverlay.isOpen()) {
+                gamepadLayoutEditorOverlay.cancelAndClose();
+            }
             if (virtualController != null) {
                 virtualController.hide();
             }
@@ -3323,6 +3398,32 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
     }
 
+    private void openGamepadLayoutEditor() {
+        if (!prefConfig.touchscreenTrackpad) {
+            return;
+        }
+        if (sidebarOverlay != null && sidebarOverlay.isOpen()) {
+            sidebarOverlay.dismiss();
+        }
+        cancelAllTouches();
+        resetLocalGestureState();
+        hideSoftKeyboard();
+
+        if (!prefConfig.onscreenController) {
+            applyOnScreenControls(true);
+        } else {
+            ensureVirtualControllerVisible();
+        }
+
+        if (settingsButton != null) {
+            settingsButton.setVisibility(View.GONE);
+        }
+        if (gamepadLayoutEditorOverlay != null && virtualController != null) {
+            gamepadLayoutEditorOverlay.open(virtualController);
+            bringSideLanternOverlaysToFront();
+        }
+    }
+
     private void ensureVirtualControllerVisible() {
         if (virtualController == null) {
             virtualController = new VirtualController(controllerHandler, rootOverlayContainer, this);
@@ -3334,6 +3435,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     private void bringSideLanternOverlaysToFront() {
         // Keep SideLantern overlays above virtual controller
+        if (gamepadLayoutEditorOverlay != null) gamepadLayoutEditorOverlay.bringToFront();
         if (keyboardShortcutBar != null) keyboardShortcutBar.bringToFront();
         if (settingsButton != null) settingsButton.bringToFront();
         if (sidebarOverlay != null) sidebarOverlay.bringToFront();
@@ -3364,6 +3466,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     }
 
     private boolean shouldSuppressPinchZoom() {
+        if (gamepadLayoutEditorOverlay != null && gamepadLayoutEditorOverlay.isOpen()) {
+            return true;
+        }
         if (prefConfig.touchscreenTrackpad
                 || (prefConfig.touchMode == PreferenceConfiguration.TOUCH_MODE_NATIVE && !nativeTouchFallbackToAbsolute)) {
             return true;

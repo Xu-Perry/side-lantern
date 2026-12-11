@@ -39,6 +39,12 @@ public abstract class VirtualControllerElement extends View {
 
     protected VirtualController virtualController;
     protected final int elementId;
+    private final String elementKey;
+
+    private float layoutScale = 1.0f;
+    private Float customOpacity = null;
+    private boolean layoutVisible = true;
+    private boolean editorMode = false;
 
     private final Paint paint = new Paint();
 
@@ -67,6 +73,61 @@ public abstract class VirtualControllerElement extends View {
 
         this.virtualController = controller;
         this.elementId = elementId;
+        this.elementKey = VirtualGamepadLayoutStore.keyForElementId(elementId);
+    }
+
+    public int getElementId() {
+        return elementId;
+    }
+
+    public String getElementKey() {
+        return elementKey;
+    }
+
+    public float getLayoutScale() {
+        return layoutScale;
+    }
+
+    public void setLayoutScale(float scale) {
+        this.layoutScale = VirtualGamepadElementLayout.clampScale(scale);
+    }
+
+    public Float getCustomOpacity() {
+        return customOpacity;
+    }
+
+    public void setCustomOpacity(Float opacity) {
+        this.customOpacity = opacity == null ? null : VirtualGamepadElementLayout.clampOpacity(opacity);
+    }
+
+    public boolean isLayoutVisible() {
+        return layoutVisible;
+    }
+
+    public void setLayoutVisible(boolean visible) {
+        this.layoutVisible = visible;
+    }
+
+    public void setEffectiveOpacity(float opacity) {
+        int percent = VirtualGamepadLayoutStore.opacityToPercent(opacity);
+        setOpacity(percent);
+    }
+
+    public void setEditorMode(boolean editorMode) {
+        if (this.editorMode != editorMode) {
+            this.editorMode = editorMode;
+            invalidate();
+        }
+    }
+
+    /**
+     * Resets local pressed/visual state when the controller is hidden, detached, or entering
+     * layout edit mode so no visual or gesture state remains stuck.
+     */
+    public void resetInputState() {
+        setPressed(false);
+        actionCancel();
+        invalidate();
     }
 
     protected void moveElement(int pressed_x, int pressed_y, int x, int y) {
@@ -168,7 +229,8 @@ public abstract class VirtualControllerElement extends View {
 
     protected int getDefaultStrokeWidth() {
         DisplayMetrics screen = getResources().getDisplayMetrics();
-        return (int)(screen.heightPixels*0.004f);
+        int minDim = Math.min(screen.widthPixels, screen.heightPixels);
+        return Math.max(2, (int) (minDim * 0.004f));
     }
 
     protected void showConfigurationDialog() {
@@ -233,6 +295,13 @@ public abstract class VirtualControllerElement extends View {
     @Override
     public boolean onTouchEvent(MotionEvent event) {
         int action = event.getActionMasked();
+        if (!layoutVisible || getVisibility() != View.VISIBLE || editorMode || virtualController.isEditingLayout()) {
+            if (action == MotionEvent.ACTION_CANCEL) {
+                virtualController.onElementTouchEnded(this);
+                resetInputState();
+            }
+            return false;
+        }
         int actionIndex = event.getActionIndex();
         int pointerId = event.getPointerId(actionIndex);
 

@@ -108,7 +108,8 @@ public class DigitalButton extends VirtualControllerElement {
 
     private void checkMovementForAllButtons(float x, float y) {
         for (VirtualControllerElement element : virtualController.getElements()) {
-            if (element != this && element instanceof DigitalButton) {
+            if (element != this && element instanceof DigitalButton
+                    && element.isLayoutVisible() && element.getVisibility() == VISIBLE) {
                 ((DigitalButton) element).checkMovement(x, y, this);
             }
         }
@@ -131,6 +132,25 @@ public class DigitalButton extends VirtualControllerElement {
     public void setIcon(int id) {
         this.icon = id;
         invalidate();
+    }
+
+    @Override
+    public void resetInputState() {
+        if (virtualController != null) {
+            virtualController.getHandler().removeCallbacks(longClickRunnable);
+        }
+        movingButton = null;
+        super.resetInputState();
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        if (virtualController != null) {
+            virtualController.getHandler().removeCallbacks(longClickRunnable);
+        }
+        movingButton = null;
+        setPressed(false);
+        super.onDetachedFromWindow();
     }
 
     @Override

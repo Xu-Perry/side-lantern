@@ -175,6 +175,13 @@ public class AnalogStick extends VirtualControllerElement {
         listeners.add(listener);
     }
 
+    @Override
+    public void resetInputState() {
+        stick_state = STICK_STATE.NO_MOVEMENT;
+        click_state = CLICK_STATE.SINGLE;
+        super.resetInputState();
+    }
+
     private void notifyOnMovement(float x, float y) {
         _DBG("movement x: " + x + " movement y: " + y);
         // notify listeners
