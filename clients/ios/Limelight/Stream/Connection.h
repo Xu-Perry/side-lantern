@@ -21,6 +21,7 @@ typedef struct {
     int framesWithHostProcessingLatency;
     int maxHostProcessingLatency;
     int minHostProcessingLatency;
+    uint64_t receivedBytes;
 } video_stats_t;
 
 @interface Connection : NSOperation <NSStreamDelegate>
@@ -31,5 +32,13 @@ typedef struct {
 -(BOOL) getVideoStats:(video_stats_t*)stats;
 -(NSString*) getActiveCodecName;
 - (void)updateVideoFrameRate:(int)frameRate;
+
++ (void)resetVideoStats;
++ (void)recordVideoDecodeUnitWithFrameNumber:(int)frameNumber
+                                  fullLength:(int)fullLength
+                       hostProcessingLatency:(uint16_t)hostProcessingLatency
+                                      atTime:(CFTimeInterval)timestamp;
++ (BOOL)getVideoStats:(video_stats_t*)stats atTime:(CFTimeInterval)timestamp;
++ (double)bitrateMbpsForVideoStats:(const video_stats_t*)stats;
 
 @end

@@ -2,6 +2,8 @@ package com.limelight.binding.video;
 
 import android.os.SystemClock;
 
+import java.util.Locale;
+
 class VideoStats {
 
     long decoderTimeMs;
@@ -16,6 +18,13 @@ class VideoStats {
     int totalHostProcessingLatency;
     int framesWithHostProcessingLatency;
     long measurementStartTimestamp;
+    long totalBytesReceived;
+
+    void recordBytesReceived(int decodeUnitLength) {
+        if (decodeUnitLength > 0) {
+            this.totalBytesReceived += decodeUnitLength;
+        }
+    }
 
     void add(VideoStats other) {
         this.decoderTimeMs += other.decoderTimeMs;
@@ -25,10 +34,11 @@ class VideoStats {
         this.totalFramesRendered += other.totalFramesRendered;
         this.frameLossEvents += other.frameLossEvents;
         this.framesLost += other.framesLost;
+        this.totalBytesReceived += other.totalBytesReceived;
 
         if (this.minHostProcessingLatency == 0) {
             this.minHostProcessingLatency = other.minHostProcessingLatency;
-        } else {
+        } else if (other.minHostProcessingLatency != 0) {
             this.minHostProcessingLatency = (char) Math.min(this.minHostProcessingLatency, other.minHostProcessingLatency);
         }
         this.maxHostProcessingLatency = (char) Math.max(this.maxHostProcessingLatency, other.maxHostProcessingLatency);
@@ -39,7 +49,7 @@ class VideoStats {
             this.measurementStartTimestamp = other.measurementStartTimestamp;
         }
 
-        assert other.measurementStartTimestamp >= this.measurementStartTimestamp;
+        assert other.measurementStartTimestamp == 0 || other.measurementStartTimestamp >= this.measurementStartTimestamp;
     }
 
     void copy(VideoStats other) {
@@ -55,6 +65,7 @@ class VideoStats {
         this.totalHostProcessingLatency = other.totalHostProcessingLatency;
         this.framesWithHostProcessingLatency = other.framesWithHostProcessingLatency;
         this.measurementStartTimestamp = other.measurementStartTimestamp;
+        this.totalBytesReceived = other.totalBytesReceived;
     }
 
     void clear() {
@@ -70,12 +81,78 @@ class VideoStats {
         this.totalHostProcessingLatency = 0;
         this.framesWithHostProcessingLatency = 0;
         this.measurementStartTimestamp = 0;
+        this.totalBytesReceived = 0;
+    }
+
+    static double computeBitrateMbps(long bytes, double elapsedSec) {
+        if (bytes <= 0 || elapsedSec <= 0.0 || Double.isNaN(elapsedSec) || Double.isInfinite(elapsedSec)) {
+            return 0.0;
+        }
+        return (bytes * 8.0) / (elapsedSec * 1_000_000.0);
+    }
+
+    static String formatBitrate(Locale locale, String template, double bitrateMbps) {
+        double sanitized = (bitrateMbps > 0.0 && !Double.isNaN(bitrateMbps) && !Double.isInfinite(bitrateMbps))
+                ? bitrateMbps
+                : 0.0;
+        return String.format(locale, template, sanitized);
+    }
+
+    static VideoStats rolloverIfDue(
+            VideoStats active,
+            VideoStats last,
+            VideoStats global,
+            long nowMs,
+            long windowDurationMs,
+            boolean buildSnapshot) {
+        if (active.measurementStartTimestamp <= 0 || windowDurationMs <= 0 ||
+                nowMs < active.measurementStartTimestamp + windowDurationMs) {
+            return null;
+        }
+
+        boolean longGap = (nowMs - active.measurementStartTimestamp) >= windowDurationMs * 2;
+        VideoStats snapshot = null;
+        if (buildSnapshot) {
+            snapshot = new VideoStats();
+            if (!longGap) {
+                snapshot.add(last);
+            }
+            snapshot.add(active);
+        }
+
+        global.add(active);
+        if (longGap) {
+            last.clear();
+        } else {
+            last.copy(active);
+        }
+        active.clear();
+        active.measurementStartTimestamp = nowMs;
+        return snapshot;
+    }
+
+    double getBitrateMbps() {
+        return getBitrateMbps(SystemClock.uptimeMillis());
+    }
+
+    double getBitrateMbps(long nowMs) {
+        if (this.measurementStartTimestamp <= 0 || nowMs <= this.measurementStartTimestamp) {
+            return 0.0;
+        }
+        double elapsedSec = (nowMs - this.measurementStartTimestamp) / 1000.0;
+        return computeBitrateMbps(this.totalBytesReceived, elapsedSec);
     }
 
     VideoStatsFps getFps() {
-        float elapsed = (SystemClock.uptimeMillis() - this.measurementStartTimestamp) / (float) 1000;
+        return getFps(SystemClock.uptimeMillis());
+    }
 
+    VideoStatsFps getFps(long nowMs) {
         VideoStatsFps fps = new VideoStatsFps();
+        if (this.measurementStartTimestamp <= 0 || nowMs <= this.measurementStartTimestamp) {
+            return fps;
+        }
+        float elapsed = (nowMs - this.measurementStartTimestamp) / (float) 1000;
         if (elapsed > 0) {
             fps.totalFps = this.totalFrames / elapsed;
             fps.receivedFps = this.totalFramesReceived / elapsed;
