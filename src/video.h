@@ -7,6 +7,7 @@
 // standard includes
 #include <chrono>
 #include <deque>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -45,6 +46,8 @@ namespace video {
   std::string active_capture_output();
 
 #ifdef SUNSHINE_TESTS
+  struct config_t;
+  struct encode_session_t;
   struct encoder_t;
 
   namespace test_support {
@@ -54,6 +57,28 @@ namespace video {
      * @return True when live manual video switching is supported for `encoder`.
      */
     bool supports_manual_video_settings(const encoder_t &encoder);
+
+    /**
+     * @brief Apply one pending manual video settings update using the production encode-loop policy.
+     *
+     * @param session Active encode session, swapped when full encoder replacement occurs.
+     * @param config Active stream configuration, updated on success.
+     * @param build_replacement Factory invoked when a full encoder rebuild is required.
+     * @param prime_replacement Callback invoked to prime a rebuilt session before swapping.
+     * @param release_encoder Callback invoked to tear down the previous or failed replacement session.
+     * @param on_rebuild Callback invoked after a full rebuild updates geometry or frame rate.
+     * @param requested_idr_frame Set to true when the applied update requires an immediate IDR frame.
+     * @return True when a pending update existed and was applied, false otherwise.
+     */
+    bool apply_manual_video_change(
+      std::unique_ptr<encode_session_t> &session,
+      config_t &config,
+      const std::function<std::unique_ptr<encode_session_t>(const config_t &)> &build_replacement,
+      const std::function<bool(encode_session_t &)> &prime_replacement,
+      const std::function<void(std::unique_ptr<encode_session_t>)> &release_encoder,
+      const std::function<void(const config_t &)> &on_rebuild,
+      bool &requested_idr_frame
+    );
 
     /**
      * @brief Publish a sample through the production capture-output snapshot.
@@ -585,6 +610,17 @@ namespace video {
      * @param last_frame Last frame.
      */
     virtual void invalidate_ref_frames(int64_t first_frame, int64_t last_frame) = 0;
+
+    /**
+     * @brief Attempt to update the target video bitrate in place without recreating the encoder.
+     *
+     * @param bitrate_kbps Target encoder bitrate in kilobits per second.
+     * @return True when the encoder updated its bitrate in place; false to fall back to encoder replacement.
+     */
+    virtual bool reconfigure_bitrate(int bitrate_kbps) {
+      (void) bitrate_kbps;
+      return false;
+    }
   };
 
   // encoders

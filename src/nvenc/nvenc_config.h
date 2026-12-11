@@ -4,6 +4,11 @@
  */
 #pragma once
 
+// standard includes
+#include <algorithm>
+#include <cstdint>
+#include <limits>
+
 namespace nvenc {
 
   /**
@@ -64,5 +69,61 @@ namespace nvenc {
     // Enable split-frame encoding if the gpu has multiple NVENC hardware clusters
     nvenc_split_frame_encoding split_frame_encoding = nvenc_split_frame_encoding::driver_decides;  ///< Split frame encoding.
   };
+
+  /**
+   * @brief Computed NVENC rate-control bitrate and VBV buffer size in bits.
+   */
+  struct nvenc_rate_control_t {
+    int effective_bitrate_kbps = 0;  ///< Requested bitrate clamped against host max_bitrate in kbps.
+    std::uint32_t average_bitrate_bps = 0;  ///< Target average bitrate in bits per second.
+    std::uint32_t vbv_buffer_size_bits = 0;  ///< Custom VBV buffer size in bits, or zero if unsupported.
+  };
+
+  /**
+   * @brief Clamp a requested video bitrate in kbps against an optional host ceiling.
+   *
+   * @param requested_bitrate_kbps Requested encoder bitrate in kbps.
+   * @param max_bitrate_kbps Optional host maximum bitrate in kbps (<= 0 disables clamping).
+   * @return Effective encoder bitrate in kbps, clamped to a non-negative value.
+   */
+  constexpr int clamp_bitrate_kbps(int requested_bitrate_kbps, int max_bitrate_kbps) {
+    const int clamped = max_bitrate_kbps > 0 ? std::min(requested_bitrate_kbps, max_bitrate_kbps) : requested_bitrate_kbps;
+    return std::max(clamped, 0);
+  }
+
+  /**
+   * @brief Compute NVENC average bitrate and VBV buffer size for initial setup or live reconfiguration.
+   *
+   * @param requested_bitrate_kbps Requested encoder bitrate in kbps.
+   * @param max_bitrate_kbps Optional host maximum bitrate in kbps (<= 0 disables clamping).
+   * @param framerate Target frame rate in frames per second.
+   * @param vbv_percentage_increase Configured percentage increase over a single-frame VBV buffer.
+   * @param custom_vbv_supported Whether the GPU supports custom VBV buffer sizing.
+   * @return Computed rate-control values for NVENC.
+   */
+  constexpr nvenc_rate_control_t compute_rate_control(
+    int requested_bitrate_kbps,
+    int max_bitrate_kbps,
+    int framerate,
+    int vbv_percentage_increase,
+    bool custom_vbv_supported
+  ) {
+    const int effective_kbps = clamp_bitrate_kbps(requested_bitrate_kbps, max_bitrate_kbps);
+    const std::uint64_t bps_64 = static_cast<std::uint64_t>(effective_kbps) * 1000ULL;
+    const auto avg_bps = static_cast<std::uint32_t>(
+      std::min<std::uint64_t>(bps_64, std::numeric_limits<std::uint32_t>::max())
+    );
+    std::uint32_t vbv_bits = 0;
+    if (custom_vbv_supported && framerate > 0) {
+      std::uint64_t vbv_64 = static_cast<std::uint64_t>(avg_bps) / static_cast<std::uint64_t>(framerate);
+      if (vbv_percentage_increase > 0) {
+        vbv_64 += vbv_64 * static_cast<std::uint64_t>(vbv_percentage_increase) / 100ULL;
+      }
+      vbv_bits = static_cast<std::uint32_t>(
+        std::min<std::uint64_t>(vbv_64, std::numeric_limits<std::uint32_t>::max())
+      );
+    }
+    return {effective_kbps, avg_bps, vbv_bits};
+  }
 
 }  // namespace nvenc
