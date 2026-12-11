@@ -551,6 +551,8 @@ func (h *helper) refreshStatus() {
 		if err := proxy.Start(ctx, srv, basePort, tailscaleBindIPs(st, ev.IP)); err != nil {
 			h.emitError(err)
 			ev.Phase = "error"
+			ev.ConnectionMode = ""
+			ev.DirectIPFamily = ""
 			ev.Message = err.Error()
 		}
 	} else if proxy != nil {
@@ -598,13 +600,17 @@ func extractPeers(st *ipnstate.Status) []PeerInfo {
 		}
 
 		connMode := ""
+		directFamily := ""
+		curAddr := strings.TrimSpace(peer.CurAddr)
+		relay := strings.TrimSpace(peer.Relay)
 		if peer.Active {
-			if peer.CurAddr != "" {
+			if curAddr != "" {
 				connMode = "direct"
-			} else if peer.Relay != "" {
+				directFamily = DirectAddrIPFamily(curAddr)
+			} else if relay != "" {
 				connMode = "relay"
 			}
-		} else if peer.Relay != "" {
+		} else if relay != "" {
 			connMode = "idle"
 		}
 
@@ -626,7 +632,8 @@ func extractPeers(st *ipnstate.Status) []PeerInfo {
 			Online:          peer.Online,
 			SideLanternHost: IsSideLanternHost(hostname),
 			ConnectionMode:  connMode,
-			Relay:           strings.TrimSpace(peer.Relay),
+			DirectIPFamily:  directFamily,
+			Relay:           relay,
 		})
 	}
 	SortPeers(peers)
@@ -697,25 +704,40 @@ func statusToEvent(st *ipnstate.Status, fallbackHostname string, hostingEnabled 
 		}
 	}
 
-	hasDirect := false
-	hasRelay := false
-	for _, peer := range st.Peer {
-		if peer == nil || !peer.Active {
-			continue
+	if ev.Phase == "running" {
+		hasDirect := false
+		hasDirectIPv4 := false
+		hasDirectIPv6 := false
+		hasRelay := false
+		for _, peer := range st.Peer {
+			if peer == nil || !peer.Active {
+				continue
+			}
+			if curAddr := strings.TrimSpace(peer.CurAddr); curAddr != "" {
+				hasDirect = true
+				switch DirectAddrIPFamily(curAddr) {
+				case "ipv4":
+					hasDirectIPv4 = true
+				case "ipv6":
+					hasDirectIPv6 = true
+				}
+			} else if strings.TrimSpace(peer.Relay) != "" {
+				hasRelay = true
+			}
 		}
-		if peer.CurAddr != "" {
-			hasDirect = true
-		} else if peer.Relay != "" {
-			hasRelay = true
+		switch {
+		case hasDirect:
+			ev.ConnectionMode = "direct"
+			if hasDirectIPv6 {
+				ev.DirectIPFamily = "ipv6"
+			} else if hasDirectIPv4 {
+				ev.DirectIPFamily = "ipv4"
+			}
+		case hasRelay:
+			ev.ConnectionMode = "relay"
+		default:
+			ev.ConnectionMode = "idle"
 		}
-	}
-	switch {
-	case hasDirect:
-		ev.ConnectionMode = "direct"
-	case hasRelay:
-		ev.ConnectionMode = "relay"
-	case ev.Phase == "running":
-		ev.ConnectionMode = "idle"
 	}
 	return ev
 }

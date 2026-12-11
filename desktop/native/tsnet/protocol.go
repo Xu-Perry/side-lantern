@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"net"
+	"net/netip"
 	"sort"
 	"strings"
 )
@@ -42,6 +43,7 @@ type PeerInfo struct {
 	Online          bool   `json:"online"`
 	SideLanternHost bool   `json:"sideLanternHost"`
 	ConnectionMode  string `json:"connectionMode,omitempty"`
+	DirectIPFamily  string `json:"directIpFamily,omitempty"`
 	Relay           string `json:"relay,omitempty"`
 }
 
@@ -63,6 +65,7 @@ type Event struct {
 	DNSName        string      `json:"dnsName,omitempty"`
 	Hostname       string      `json:"hostname,omitempty"`
 	ConnectionMode string      `json:"connectionMode,omitempty"`
+	DirectIPFamily string      `json:"directIpFamily,omitempty"`
 	HostingEnabled *bool       `json:"hostingEnabled,omitempty"`
 	URL            string      `json:"url,omitempty"`
 	Message        string      `json:"message,omitempty"`
@@ -168,6 +171,24 @@ func SanitizeHostname(raw string) string {
 		return "sidelantern-mac"
 	}
 	return cleaned
+}
+
+// DirectAddrIPFamily reports the IP address family ("ipv4" or "ipv6") of a Tailscale peer's
+// direct endpoint address (host:port), unmapping IPv4-mapped IPv6 addresses to "ipv4".
+// Returns "" when curAddr is empty or cannot be parsed as an IP:port.
+func DirectAddrIPFamily(curAddr string) string {
+	ap, err := netip.ParseAddrPort(strings.TrimSpace(curAddr))
+	if err != nil {
+		return ""
+	}
+	addr := ap.Addr().Unmap()
+	if addr.Is4() {
+		return "ipv4"
+	}
+	if addr.Is6() {
+		return "ipv6"
+	}
+	return ""
 }
 
 func boolPtr(v bool) *bool {

@@ -17,6 +17,12 @@ function cleanPeerName(hostname) {
     .trim() || String(hostname || '');
 }
 
+function normalizeDirectIpFamily(raw) {
+  if (typeof raw !== 'string') return '';
+  const lower = raw.trim().toLowerCase();
+  return lower === 'ipv4' || lower === 'ipv6' ? lower : '';
+}
+
 /**
  * Merges saved/manual/paired remote hosts, LAN-discovered mDNS hosts, and Tailscale peers
  * into a unified, deduplicated list for the Remote Devices view.
@@ -45,11 +51,16 @@ function mergeRemoteDevices({
     existing.manual = existing.manual || entry.manual;
     if (!existing.platform && entry.platform) existing.platform = entry.platform;
     if (!existing.uniqueId && entry.uniqueId) existing.uniqueId = entry.uniqueId;
-    if (!existing.connectionMode && entry.connectionMode) existing.connectionMode = entry.connectionMode;
     if (!existing.dnsName && entry.dnsName) existing.dnsName = entry.dnsName;
     if (entry.sideLanternHost) existing.sideLanternHost = true;
     if (entry.route === 'lan' && existing.route === 'manual') existing.route = 'lan';
     if (entry.route === 'tailscale' && existing.route === 'manual') existing.route = 'tailscale';
+    if (existing.route !== 'lan') {
+      if (!existing.connectionMode && entry.connectionMode) existing.connectionMode = entry.connectionMode;
+      if (existing.connectionMode === 'direct' && !existing.directIpFamily && entry.directIpFamily) {
+        existing.directIpFamily = entry.directIpFamily;
+      }
+    }
     if (entry.lastConnectedAt > existing.lastConnectedAt) existing.lastConnectedAt = entry.lastConnectedAt;
   };
 
@@ -71,6 +82,7 @@ function mergeRemoteDevices({
       online: host.route === 'manual' ? true : false,
       sideLanternHost: false,
       connectionMode: '',
+      directIpFamily: '',
       dnsName: '',
       lastConnectedAt: Number(host.lastConnectedAt || 0)
     });
@@ -96,6 +108,7 @@ function mergeRemoteDevices({
       online: true,
       sideLanternHost: true,
       connectionMode: '',
+      directIpFamily: '',
       dnsName: '',
       lastConnectedAt: 0
     });
@@ -114,6 +127,7 @@ function mergeRemoteDevices({
       const isDesktopPeer = osNorm === 'macos' || osNorm === 'windows' || osNorm === 'linux';
       if (!peer.sideLanternHost && !alreadySaved && !isDesktopPeer) continue;
 
+      const connectionMode = typeof peer.connectionMode === 'string' ? peer.connectionMode : '';
       addOrMerge(key, {
         id: `ts:${peer.ip}:${DEFAULT_PORT}`,
         name: cleanPeerName(peer.hostname || peer.dnsName || peer.ip),
@@ -127,7 +141,8 @@ function mergeRemoteDevices({
         manual: false,
         online: Boolean(peer.online),
         sideLanternHost: Boolean(peer.sideLanternHost),
-        connectionMode: peer.connectionMode || '',
+        connectionMode,
+        directIpFamily: connectionMode === 'direct' ? normalizeDirectIpFamily(peer.directIpFamily) : '',
         dnsName: peer.dnsName || '',
         lastConnectedAt: 0
       });
