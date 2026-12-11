@@ -14,6 +14,7 @@
 #import "DataManager.h"
 #if !TARGET_OS_TV
 #import "SettingsSidebar.h"
+#import "SideLanternNavigationController.h"
 #import "StreamSettingsButton.h"
 #import "StreamWorkspaceViewController.h"
 #import "ManualVideoController.h"
@@ -24,6 +25,38 @@ static BOOL StreamHasTextResponder(UIView *view) {
     for (UIView *child in view.subviews) if (StreamHasTextResponder(child)) return YES;
     return NO;
 }
+
+@interface UIScrollView (StreamScrollViewGestureDelegate)
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceiveTouch:(UITouch *)touch;
+@end
+
+@interface StreamScrollView : UIScrollView
+@property (nonatomic, copy) BOOL (^shouldReceiveTouchHandler)(UIGestureRecognizer *gestureRecognizer, UITouch *touch);
+@property (nonatomic, copy) BOOL (^gestureShouldBeginHandler)(UIGestureRecognizer *gestureRecognizer);
+@end
+
+@implementation StreamScrollView
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceiveTouch:(UITouch *)touch {
+    if ((gestureRecognizer == self.panGestureRecognizer || gestureRecognizer == self.pinchGestureRecognizer) &&
+        self.shouldReceiveTouchHandler && !self.shouldReceiveTouchHandler(gestureRecognizer, touch)) {
+        return NO;
+    }
+    if ([UIScrollView instancesRespondToSelector:@selector(gestureRecognizer:shouldReceiveTouch:)]) {
+        return [super gestureRecognizer:gestureRecognizer shouldReceiveTouch:touch];
+    }
+    return YES;
+}
+
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gestureRecognizer {
+    if ((gestureRecognizer == self.panGestureRecognizer || gestureRecognizer == self.pinchGestureRecognizer) &&
+        self.gestureShouldBeginHandler && !self.gestureShouldBeginHandler(gestureRecognizer)) {
+        return NO;
+    }
+    return [super gestureRecognizerShouldBegin:gestureRecognizer];
+}
+
+@end
 #endif
 
 #include <sys/socket.h>
@@ -75,6 +108,11 @@ static BOOL StreamHasTextResponder(UIView *view) {
     BOOL _userAdjustedKeyboardOffset;
     CGFloat _keyboardOverlap;
     UIInterfaceOrientationMask _lockedOrientationMask;
+    UIInterfaceOrientation _entryOrientation;
+    BOOL _entryWasPortrait;
+    BOOL _hasCapturedEntryOrientation;
+    BOOL _didForceOrientation;
+    BOOL _didRestoreOrientationOnExit;
 #if DEBUG && TARGET_OS_SIMULATOR
     UIView *_previewCanvas;
     NSString *_lastPreviewGeometry;
@@ -82,13 +120,80 @@ static BOOL StreamHasTextResponder(UIView *view) {
 #endif
 }
 
+#if !TARGET_OS_TV
++ (BOOL)shouldRestorePortraitOnExitWithDidForceOrientation:(BOOL)didForceOrientation
+                                          entryOrientation:(UIInterfaceOrientation)entryOrientation
+                                        currentOrientation:(UIInterfaceOrientation)currentOrientation
+                                                     idiom:(UIUserInterfaceIdiom)idiom {
+    (void)idiom;
+    if (!didForceOrientation || UIInterfaceOrientationIsPortrait(currentOrientation)) {
+        return NO;
+    }
+    return UIInterfaceOrientationIsPortrait(entryOrientation) || entryOrientation == UIInterfaceOrientationUnknown;
+}
+
+- (UIWindowScene *)activeWindowScene {
+    UIWindowScene *scene = self.view.window.windowScene ?: self.navigationController.view.window.windowScene;
+    if (scene != nil) {
+        return scene;
+    }
+    for (UIScene *connectedScene in UIApplication.sharedApplication.connectedScenes) {
+        if ([connectedScene isKindOfClass:UIWindowScene.class] &&
+            connectedScene.activationState == UISceneActivationStateForegroundActive) {
+            return (UIWindowScene *)connectedScene;
+        }
+    }
+    for (UIScene *connectedScene in UIApplication.sharedApplication.connectedScenes) {
+        if ([connectedScene isKindOfClass:UIWindowScene.class]) {
+            return (UIWindowScene *)connectedScene;
+        }
+    }
+    return nil;
+}
+
+- (UIInterfaceOrientation)currentInterfaceOrientation {
+    UIWindowScene *scene = [self activeWindowScene];
+    if (scene != nil && scene.interfaceOrientation != UIInterfaceOrientationUnknown) {
+        return scene.interfaceOrientation;
+    }
+    CGSize size = self.view.bounds.size;
+    if (size.width > 0 && size.height > 0) {
+        return size.width < size.height ? UIInterfaceOrientationPortrait : UIInterfaceOrientationLandscapeRight;
+    }
+    return UIInterfaceOrientationUnknown;
+}
+
+- (void)captureEntryOrientationIfNeeded {
+    if (_hasCapturedEntryOrientation) {
+        return;
+    }
+    UIInterfaceOrientation orientation = [self currentInterfaceOrientation];
+    if (orientation != UIInterfaceOrientationUnknown) {
+        _entryOrientation = orientation;
+        _entryWasPortrait = UIInterfaceOrientationIsPortrait(orientation);
+        _hasCapturedEntryOrientation = YES;
+    }
+}
+
+- (void)viewWillAppear:(BOOL)animated
+{
+    [super viewWillAppear:animated];
+    [self captureEntryOrientationIfNeeded];
+}
+#endif
+
 - (void)viewDidAppear:(BOOL)animated
 {
     [super viewDidAppear:animated];
-    
+
 #if !TARGET_OS_TV
+    [self captureEntryOrientationIfNeeded];
     [[self revealViewController] setPrimaryViewController:self];
-    if (@available(iOS 16.0, *)) [self setNeedsUpdateOfSupportedInterfaceOrientations];
+    if (@available(iOS 16.0, *)) {
+        [self setNeedsUpdateOfSupportedInterfaceOrientations];
+        [self.navigationController setNeedsUpdateOfSupportedInterfaceOrientations];
+        [self.revealViewController setNeedsUpdateOfSupportedInterfaceOrientations];
+    }
 #endif
 }
 
@@ -112,9 +217,11 @@ static BOOL StreamHasTextResponder(UIView *view) {
 - (void)viewDidLoad
 {
     [super viewDidLoad];
-    
+
 #if TARGET_OS_TV
     [self.navigationController setNavigationBarHidden:YES animated:YES];
+#else
+    [self captureEntryOrientationIfNeeded];
 #endif
     
     [UIApplication sharedApplication].idleTimerDisabled = YES;
@@ -234,25 +341,36 @@ static BOOL StreamHasTextResponder(UIView *view) {
     // Keep the same video surface when changing touch modes during a stream.
 #if TARGET_OS_TV
     if (_settings.absoluteTouchMode) {
+        _scrollView = [[UIScrollView alloc] initWithFrame:self.view.frame];
 #else
     {
+        StreamScrollView *streamScrollView = [[StreamScrollView alloc] initWithFrame:self.view.frame];
+        __weak typeof(self) weakScrollSelf = self;
+        streamScrollView.shouldReceiveTouchHandler = ^BOOL(UIGestureRecognizer *gestureRecognizer, UITouch *touch) {
+            StreamFrameViewController *controller = weakScrollSelf;
+            if (!controller) return YES;
+            return [controller shouldAllowGestureRecognizer:gestureRecognizer forTouch:touch];
+        };
+        streamScrollView.gestureShouldBeginHandler = ^BOOL(UIGestureRecognizer *gestureRecognizer) {
+            StreamFrameViewController *controller = weakScrollSelf;
+            if (!controller) return YES;
+            return ![controller->_streamView hasActiveOnScreenControlTouches];
+        };
+        _scrollView = streamScrollView;
 #endif
-        _scrollView = [[UIScrollView alloc] initWithFrame:self.view.frame];
 #if !TARGET_OS_TV
         [_scrollView.panGestureRecognizer setMinimumNumberOfTouches:2];
         _scrollView.delaysContentTouches = NO;
         _scrollView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
-        _scrollView.scrollEnabled = (_settings.touchMode == TouchModeAbsolute);
 #endif
         [_scrollView setShowsHorizontalScrollIndicator:NO];
         [_scrollView setShowsVerticalScrollIndicator:NO];
         [_scrollView setDelegate:self];
         [_scrollView setMaximumZoomScale:10.0f];
 #if !TARGET_OS_TV
-        _scrollView.panGestureRecognizer.enabled = (_settings.touchMode == TouchModeAbsolute);
-        _scrollView.pinchGestureRecognizer.enabled = (_settings.touchMode == TouchModeAbsolute);
+        [self updateScrollViewGestureState];
 #endif
-        
+
         // Add StreamView inside a UIScrollView for absolute mode
         [_scrollView addSubview:_streamView];
 #if TARGET_OS_TV
@@ -268,7 +386,6 @@ static BOOL StreamHasTextResponder(UIView *view) {
 
 #if !TARGET_OS_TV
     _controlsSurface = [_streamView makeControlsSurface];
-    _controlsSurface.hidden = YES;
     _workspace = [[StreamWorkspaceViewController alloc] initWithVideoSurface:_scrollView ?: _streamView
         renderView:_streamView controlsSurface:_controlsSurface];
     [self addChildViewController:_workspace];
@@ -450,7 +567,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
     CGRect videoFrame = _workspace.videoFrame;
     if (separate != _separateControls) {
         _separateControls = separate;
-        [_streamView setSeparateControlsView:separate ? _controlsSurface : nil];
+        [_streamView setSeparateControlsMode:separate];
     }
     BOOL bottomSheet = [self usesBottomSheetSettings];
     _settingsSidebar.bottomSheetMode = bottomSheet;
@@ -523,6 +640,18 @@ static BOOL StreamHasTextResponder(UIView *view) {
     [self updateKeyboardPanAnimated:YES duration:duration];
 }
 - (void)keyboardStateDidChange:(NSNotification *)notification { [self refreshKeyboardState]; [self.view setNeedsLayout]; }
+- (void)updateScrollViewGestureState {
+    if (_scrollView == nil) return;
+    BOOL absoluteMode = (_streamView.touchMode == TouchModeAbsolute);
+    BOOL oscVisible = ([_streamView getCurrentOscState] != OnScreenControlsLevelOff);
+    BOOL allowKeyboardPan = _keyboardPanActive && !oscVisible && (_streamView.touchMode != TouchModeNative);
+    BOOL enablePan = absoluteMode || allowKeyboardPan;
+    BOOL enablePinch = absoluteMode;
+    _scrollView.scrollEnabled = enablePan;
+    _scrollView.panGestureRecognizer.enabled = enablePan;
+    _scrollView.pinchGestureRecognizer.enabled = enablePinch;
+}
+
 - (void)updateKeyboardPanAnimated:(BOOL)animated duration:(NSTimeInterval)duration {
     if (_scrollView == nil) return;
     BOOL separate = !CGRectIsNull([self portraitFoldRegion]);
@@ -539,9 +668,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
     BOOL active = _streamView.keyboardVisible && !separate && overlap > self.view.safeAreaInsets.bottom + 1;
     if (active) {
         _keyboardPanActive = YES;
-        _scrollView.scrollEnabled = YES;
-        _scrollView.panGestureRecognizer.enabled = YES;
-        _scrollView.pinchGestureRecognizer.enabled = (_streamView.touchMode == TouchModeAbsolute);
+        [self updateScrollViewGestureState];
         UIEdgeInsets targetInset = UIEdgeInsetsMake(0, 0, overlap, 0);
         BOOL shouldAutoPan = !_userAdjustedKeyboardOffset && _scrollView.zoomScale == 1;
         CGFloat targetOffsetY = _scrollView.contentOffset.y;
@@ -583,10 +710,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
         _keyboardPanActive = NO;
         _userAdjustedKeyboardOffset = NO;
         _keyboardOverlap = 0;
-        BOOL enableZoomPan = (_streamView.touchMode == TouchModeAbsolute);
-        _scrollView.scrollEnabled = enableZoomPan;
-        _scrollView.panGestureRecognizer.enabled = enableZoomPan;
-        _scrollView.pinchGestureRecognizer.enabled = enableZoomPan;
+        [self updateScrollViewGestureState];
         void (^resetPan)(void) = ^{
             self->_scrollView.contentInset = UIEdgeInsetsZero;
             if (self->_scrollView.zoomScale == 1) {
@@ -601,6 +725,9 @@ static BOOL StreamHasTextResponder(UIView *view) {
             resetPan();
         }
     }
+    else {
+        [self updateScrollViewGestureState];
+    }
 }
 - (void)scrollViewWillBeginDragging:(UIScrollView *)scrollView {
     if (scrollView == _scrollView && _keyboardPanActive) {
@@ -613,10 +740,31 @@ static BOOL StreamHasTextResponder(UIView *view) {
     [self refreshKeyboardState];
 }
 
+- (BOOL)shouldAllowGestureRecognizer:(UIGestureRecognizer *)gestureRecognizer forTouch:(UITouch *)touch {
+    if ([_streamView shouldOnScreenControlsClaimTouch:touch] || [_streamView hasActiveOnScreenControlTouches]) {
+        return NO;
+    }
+    if (_controlsSurface != nil && !_controlsSurface.hidden &&
+        [touch respondsToSelector:@selector(view)] && [touch.view isDescendantOfView:_controlsSurface]) {
+        return NO;
+    }
+    return YES;
+}
+
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceiveTouch:(UITouch *)touch {
-    // A drag starting on the docked button must not trigger the stream's exit gesture.
-    if (gestureRecognizer == _exitSwipeRecognizer && [touch.view isDescendantOfView:_settingsFloatButton]) return NO;
-    if (gestureRecognizer == _exitSwipeRecognizer && _settingsSidebar.visible) return NO;
+    // A drag starting on the docked button or an interactive virtual gamepad control must not trigger exit.
+    if (gestureRecognizer == _exitSwipeRecognizer) {
+        if ([touch respondsToSelector:@selector(view)] && [touch.view isDescendantOfView:_settingsFloatButton]) return NO;
+        if (_settingsSidebar.visible) return NO;
+        if ([_streamView hasActiveInteractiveOnScreenControlTouches] || [_streamView isTouchOnInteractiveOnScreenControl:touch]) return NO;
+    }
+    return YES;
+}
+
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gestureRecognizer {
+    if (gestureRecognizer == _exitSwipeRecognizer) {
+        if ([_streamView hasActiveInteractiveOnScreenControlTouches]) return NO;
+    }
     return YES;
 }
 
@@ -626,10 +774,6 @@ static BOOL StreamHasTextResponder(UIView *view) {
         [_streamView applyTouchMode:settings.touchMode];
         [_scrollView setZoomScale:1 animated:NO];
         _scrollView.contentOffset = CGPointZero;
-        BOOL enableZoomPan = (settings.touchMode == TouchModeAbsolute);
-        _scrollView.scrollEnabled = enableZoomPan || _keyboardPanActive;
-        _scrollView.panGestureRecognizer.enabled = enableZoomPan || _keyboardPanActive;
-        _scrollView.pinchGestureRecognizer.enabled = enableZoomPan;
         [self.view setNeedsLayout];
     }
     _settings.touchMode = settings.touchMode;
@@ -637,6 +781,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
     _settingsSidebar.onScreenControlsAvailable = (settings.touchMode == TouchModeRelative);
     [_streamView applyOnScreenControlsLevel:(settings.touchMode != TouchModeRelative) ? OnScreenControlsLevelOff :
         (OnScreenControlsLevel)settings.onscreenControls.integerValue];
+    [self updateScrollViewGestureState];
     if (_connectionStarted && settings.statsOverlay && _statsUpdateTimer == nil) {
         _statsUpdateTimer = [NSTimer scheduledTimerWithTimeInterval:1 target:self
             selector:@selector(updateStatsOverlay) userInfo:nil repeats:YES];
@@ -698,6 +843,11 @@ static BOOL StreamHasTextResponder(UIView *view) {
     // Only cleanup when we're being destroyed
     if (parent == nil) {
 #if !TARGET_OS_TV
+        if (!_didRestoreOrientationOnExit) {
+            [self restoreOrientationOnExit];
+        } else {
+            _lockedOrientationMask = 0;
+        }
         [_manualVideoController cancel];
         [_settingsSidebar closeImmediately];
         [_streamView cancelTouchInput];
@@ -789,15 +939,18 @@ static BOOL StreamHasTextResponder(UIView *view) {
     }
 }
 
+#if !TARGET_OS_TV
 - (void)toggleStreamOrientation {
-    UIWindowScene *scene = self.view.window.windowScene;
-    UIInterfaceOrientation current = scene ? scene.interfaceOrientation : UIInterfaceOrientationUnknown;
+    UIWindowScene *scene = [self activeWindowScene];
+    UIInterfaceOrientation current = [self currentInterfaceOrientation];
     BOOL isLandscape = UIInterfaceOrientationIsLandscape(current) ||
         (current == UIInterfaceOrientationUnknown && self.view.bounds.size.width > self.view.bounds.size.height);
+    _didForceOrientation = YES;
     _lockedOrientationMask = isLandscape ? UIInterfaceOrientationMaskPortrait : UIInterfaceOrientationMaskLandscape;
     if (@available(iOS 16.0, *)) {
         [self setNeedsUpdateOfSupportedInterfaceOrientations];
         [self.navigationController setNeedsUpdateOfSupportedInterfaceOrientations];
+        [self.revealViewController setNeedsUpdateOfSupportedInterfaceOrientations];
         if (scene != nil) {
             UIWindowSceneGeometryPreferencesIOS *prefs = [[UIWindowSceneGeometryPreferencesIOS alloc] initWithInterfaceOrientations:_lockedOrientationMask];
             [scene requestGeometryUpdateWithPreferences:prefs errorHandler:^(NSError * _Nonnull error) {
@@ -811,23 +964,68 @@ static BOOL StreamHasTextResponder(UIView *view) {
     }
 }
 
-- (void) returnToMainFrame {
-#if !TARGET_OS_TV
+- (void)restoreOrientationOnExit {
+    _didRestoreOrientationOnExit = YES;
     _lockedOrientationMask = 0;
     if (@available(iOS 16.0, *)) {
         [self setNeedsUpdateOfSupportedInterfaceOrientations];
         [self.navigationController setNeedsUpdateOfSupportedInterfaceOrientations];
+        [self.revealViewController setNeedsUpdateOfSupportedInterfaceOrientations];
     }
+
+    UIInterfaceOrientation current = [self currentInterfaceOrientation];
+    UIInterfaceOrientation entry = _hasCapturedEntryOrientation ? _entryOrientation : UIInterfaceOrientationUnknown;
+    BOOL shouldRestorePortrait = [StreamFrameViewController shouldRestorePortraitOnExitWithDidForceOrientation:_didForceOrientation
+                                                                                              entryOrientation:entry
+                                                                                            currentOrientation:current
+                                                                                                         idiom:UIDevice.currentDevice.userInterfaceIdiom];
+    if (!shouldRestorePortrait) {
+        return;
+    }
+
+    BOOL deferredToNavigationController = NO;
+    if ([self.navigationController isKindOfClass:SideLanternNavigationController.class] &&
+        [self.navigationController.viewControllers.firstObject isKindOfClass:MainFrameViewController.class] &&
+        self.navigationController.viewControllers.firstObject != self) {
+        [(SideLanternNavigationController *)self.navigationController schedulePortraitRestoreOnMainFrameReturn];
+        deferredToNavigationController = YES;
+    }
+
+    // Avoid firing duplicate overlapping geometry updates while popping to MainFrameViewController,
+    // or requesting geometry updates while backgrounded (SideLanternNavigationController restores on active).
+    if (deferredToNavigationController || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) {
+        return;
+    }
+
+    if (@available(iOS 16.0, *)) {
+        UIWindowScene *scene = [self activeWindowScene];
+        if (scene != nil) {
+            UIWindowSceneGeometryPreferencesIOS *prefs =
+                [[UIWindowSceneGeometryPreferencesIOS alloc] initWithInterfaceOrientations:UIInterfaceOrientationMaskPortrait];
+            [scene requestGeometryUpdateWithPreferences:prefs errorHandler:^(NSError * _Nonnull error) {
+                Log(LOG_W, @"Restore portrait orientation failed: %@", error);
+            }];
+        }
+    } else {
+        [UIDevice.currentDevice setValue:@(UIInterfaceOrientationPortrait) forKey:@"orientation"];
+        [UIViewController attemptRotationToDeviceOrientation];
+    }
+}
+#endif
+
+- (void) returnToMainFrame {
+#if !TARGET_OS_TV
+    [self restoreOrientationOnExit];
     [_streamView cancelTouchInput];
     [_manualVideoController cancel];
     [_settingsSidebar close];
 #endif
     // Reset display mode back to default
     [self updatePreferredDisplayMode:NO];
-    
+
     [_statsUpdateTimer invalidate];
     _statsUpdateTimer = nil;
-    
+
     [self.navigationController popToRootViewControllerAnimated:YES];
 }
 
@@ -1174,6 +1372,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
 
 - (void)gamepadPresenceChanged {
 #if !TARGET_OS_TV
+    [self updateScrollViewGestureState];
     if (@available(iOS 11.0, *)) {
         [self setNeedsUpdateOfHomeIndicatorAutoHidden];
     }

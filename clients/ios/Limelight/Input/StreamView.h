@@ -38,7 +38,15 @@
 - (CGSize)getVideoAreaSize;
 #if !TARGET_OS_TV
 - (UIView *)makeControlsSurface;
+- (void)setSeparateControlsMode:(BOOL)separate;
 - (void)setSeparateControlsView:(UIView *)view;
+- (BOOL)ownsOnScreenControlTouch:(UITouch *)touch;
+- (BOOL)shouldOnScreenControlsClaimTouch:(UITouch *)touch;
+- (BOOL)isTouchOnInteractiveOnScreenControl:(UITouch *)touch;
+- (BOOL)hasActiveOnScreenControlTouches;
+- (BOOL)hasActiveInteractiveOnScreenControlTouches;
+- (NSSet<UITouch *> *)nonControlTouchesFromSet:(NSSet<UITouch *> *)touches;
+- (NSSet<UITouch *> *)nonControlTouchesFromEvent:(UIEvent *)event;
 - (void)cancelControlTouches;
 - (void)cancelTouchInput;
 - (void)applyTouchMode:(TouchMode)touchMode;
