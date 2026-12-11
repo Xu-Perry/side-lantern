@@ -93,6 +93,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
     StreamView *_streamView;
     UIScrollView *_scrollView;
     BOOL _userIsInteracting;
+    BOOL _isReturningToMainFrame;
     CGSize _keyboardSize;
     
 #if !TARGET_OS_TV
@@ -182,12 +183,16 @@ static BOOL StreamHasTextResponder(UIView *view) {
     }
 }
 
+#endif
+
 - (void)viewWillAppear:(BOOL)animated
 {
     [super viewWillAppear:animated];
+    _isReturningToMainFrame = NO;
+#if !TARGET_OS_TV
     [self captureEntryOrientationIfNeeded];
-}
 #endif
+}
 
 - (void)viewDidAppear:(BOOL)animated
 {
@@ -280,7 +285,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
     [self.view addGestureRecognizer:_playPauseTapGestureRecognizer];
 
 #else
-    _exitSwipeRecognizer = [[UIScreenEdgePanGestureRecognizer alloc] initWithTarget:self action:@selector(edgeSwiped)];
+    _exitSwipeRecognizer = [[UIScreenEdgePanGestureRecognizer alloc] initWithTarget:self action:@selector(edgeSwiped:)];
     _exitSwipeRecognizer.edges = UIRectEdgeLeft;
     _exitSwipeRecognizer.delaysTouchesBegan = NO;
     _exitSwipeRecognizer.delaysTouchesEnded = NO;
@@ -1045,7 +1050,20 @@ static BOOL StreamHasTextResponder(UIView *view) {
 }
 
 #if !TARGET_OS_TV
+- (void)notifyOrientationHierarchyChanged {
+    if (@available(iOS 16.0, *)) {
+        [self setNeedsUpdateOfSupportedInterfaceOrientations];
+        [self.navigationController setNeedsUpdateOfSupportedInterfaceOrientations];
+        [self.revealViewController setNeedsUpdateOfSupportedInterfaceOrientations];
+        UIViewController *root = self.view.window.rootViewController;
+        if (root != nil && root != self && root != self.navigationController && root != self.revealViewController) {
+            [root setNeedsUpdateOfSupportedInterfaceOrientations];
+        }
+    }
+}
+
 - (void)toggleStreamOrientation {
+    [self captureEntryOrientationIfNeeded];
     UIWindowScene *scene = [self activeWindowScene];
     UIInterfaceOrientation current = [self currentInterfaceOrientation];
     BOOL isLandscape = UIInterfaceOrientationIsLandscape(current) ||
@@ -1053,9 +1071,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
     _didForceOrientation = YES;
     _lockedOrientationMask = isLandscape ? UIInterfaceOrientationMaskPortrait : UIInterfaceOrientationMaskLandscape;
     if (@available(iOS 16.0, *)) {
-        [self setNeedsUpdateOfSupportedInterfaceOrientations];
-        [self.navigationController setNeedsUpdateOfSupportedInterfaceOrientations];
-        [self.revealViewController setNeedsUpdateOfSupportedInterfaceOrientations];
+        [self notifyOrientationHierarchyChanged];
         if (scene != nil) {
             UIWindowSceneGeometryPreferencesIOS *prefs = [[UIWindowSceneGeometryPreferencesIOS alloc] initWithInterfaceOrientations:_lockedOrientationMask];
             [scene requestGeometryUpdateWithPreferences:prefs errorHandler:^(NSError * _Nonnull error) {
@@ -1070,13 +1086,13 @@ static BOOL StreamHasTextResponder(UIView *view) {
 }
 
 - (void)restoreOrientationOnExit {
+    if (_didRestoreOrientationOnExit) {
+        _lockedOrientationMask = 0;
+        return;
+    }
     _didRestoreOrientationOnExit = YES;
     _lockedOrientationMask = 0;
-    if (@available(iOS 16.0, *)) {
-        [self setNeedsUpdateOfSupportedInterfaceOrientations];
-        [self.navigationController setNeedsUpdateOfSupportedInterfaceOrientations];
-        [self.revealViewController setNeedsUpdateOfSupportedInterfaceOrientations];
-    }
+    [self notifyOrientationHierarchyChanged];
 
     UIInterfaceOrientation current = [self currentInterfaceOrientation];
     UIInterfaceOrientation entry = _hasCapturedEntryOrientation ? _entryOrientation : UIInterfaceOrientationUnknown;
@@ -1119,6 +1135,10 @@ static BOOL StreamHasTextResponder(UIView *view) {
 #endif
 
 - (void) returnToMainFrame {
+    if (_isReturningToMainFrame) {
+        return;
+    }
+    _isReturningToMainFrame = YES;
 #if !TARGET_OS_TV
     [self restoreOrientationOnExit];
     [self cancelEditingGamepadLayout];
@@ -1132,7 +1152,10 @@ static BOOL StreamHasTextResponder(UIView *view) {
     [_statsUpdateTimer invalidate];
     _statsUpdateTimer = nil;
 
-    [self.navigationController popToRootViewControllerAnimated:YES];
+    NSArray<UIViewController *> *popped = [self.navigationController popToRootViewControllerAnimated:YES];
+    if (self.navigationController != nil && self.navigationController.topViewController == self && popped == nil) {
+        _isReturningToMainFrame = NO;
+    }
 }
 
 // This will fire if the user opens control center or gets a low battery message
@@ -1184,11 +1207,16 @@ static BOOL StreamHasTextResponder(UIView *view) {
     [self returnToMainFrame];
 }
 
-- (void)edgeSwiped {
+#if !TARGET_OS_TV
+- (void)edgeSwiped:(UIScreenEdgePanGestureRecognizer *)recognizer {
+    if (recognizer != nil && recognizer.state != UIGestureRecognizerStateBegan) {
+        return;
+    }
     Log(LOG_I, @"User swiped to end stream");
-    
+
     [self returnToMainFrame];
 }
+#endif
 
 - (void) connectionStarted {
     Log(LOG_I, @"Connection started");
