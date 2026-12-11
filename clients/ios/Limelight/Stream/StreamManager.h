@@ -16,6 +16,13 @@
 - (void) stopStream;
 
 - (NSString*) getStatsOverlayText;
++ (NSString*) formatStatsOverlayTextWithStats:(const video_stats_t*)stats
+                                        width:(int)width
+                                       height:(int)height
+                                    codecName:(NSString*)codecName
+                                       hasRtt:(BOOL)hasRtt
+                                        rttMs:(uint32_t)rttMs
+                                   varianceMs:(uint32_t)varianceMs;
 - (void)updateVideoFrameRate:(int)frameRate bitrate:(int)bitrate;
 
 @end
