@@ -8,6 +8,7 @@
 
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
+#import "VirtualGamepadLayout.h"
 
 @class ControllerSupport;
 @class StreamConfiguration;
@@ -27,6 +28,13 @@ typedef NS_ENUM(NSInteger, OnScreenControlsLevel) {
 };
 
 @property (nonatomic) BOOL separateControlsSurface;
+@property (nonatomic, strong) VirtualGamepadLayout *layout;
+@property (nonatomic, readonly) CGRect controlArea;
+@property (nonatomic, readonly) VirtualGamepadOrientation activeOrientation;
+@property (nonatomic, readonly) BOOL swapABXY;
+
++ (UIImage *)guideButtonImage;
++ (NSString *)effectiveLayoutKeyForElementKey:(NSString *)key swapABXY:(BOOL)swapABXY;
 
 - (id) initWithView:(UIView*)view controllerSup:(ControllerSupport*)controllerSupport streamConfig:(StreamConfiguration*)streamConfig;
 - (BOOL) handleTouchDownEvent:(NSSet*)touches;
@@ -37,6 +45,7 @@ typedef NS_ENUM(NSInteger, OnScreenControlsLevel) {
 - (BOOL) shouldClaimTouch:(UITouch*)touch;
 - (BOOL) isPointOnInteractiveControl:(CGPoint)point;
 - (BOOL) isTouchOnInteractiveControl:(UITouch*)touch;
+- (BOOL) isPointInDeadZone:(CGPoint)point;
 - (BOOL) ownsTouch:(UITouch*)touch;
 - (BOOL) hasActiveTouches;
 - (BOOL) hasActiveInteractiveTouches;
@@ -45,6 +54,10 @@ typedef NS_ENUM(NSInteger, OnScreenControlsLevel) {
 - (void) show;
 - (void)setView:(UIView *)view;
 - (void)layoutControls;
+- (void)applyLayout:(VirtualGamepadLayout *)layout;
+- (void)reloadLayout;
+- (CGRect)frameForElementKey:(NSString *)key;
+- (BOOL)isElementVisibleForKey:(NSString *)key;
 - (void)cancelTouches;
 
 @end

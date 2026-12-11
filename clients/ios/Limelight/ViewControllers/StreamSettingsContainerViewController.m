@@ -490,6 +490,7 @@ static void SetPanelFramePreservingTransform(UIView *panel, CGRect frame) {
     _settings.streaming = YES;
     _settings.onScreenControlsAvailable = self.onScreenControlsAvailable;
     _settings.changeHandler = ^{ if (weakSelf.settingsChanged) weakSelf.settingsChanged(); };
+    _settings.customizeGamepadLayoutHandler = ^{ if (weakSelf.customizeGamepadLayoutHandler) weakSelf.customizeGamepadLayoutHandler(); };
     _settings.videoSettingsChanged = ^(ManualVideoSettings *settings, ManualVideoFields fields) {
         if (weakSelf.videoSettingsChanged) weakSelf.videoSettingsChanged(settings, fields);
     };

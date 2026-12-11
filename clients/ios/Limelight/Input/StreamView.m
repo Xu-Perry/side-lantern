@@ -353,6 +353,21 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
     }
 }
 
+- (VirtualGamepadLayout *)currentVirtualGamepadLayout {
+    if (onScreenControls.layout != nil) {
+        return [onScreenControls.layout copy];
+    }
+    return [[VirtualGamepadLayoutStore sharedStore] loadLayout];
+}
+
+- (void)applyVirtualGamepadLayout:(VirtualGamepadLayout *)layout {
+    [onScreenControls applyLayout:layout];
+}
+
+- (void)reloadVirtualGamepadLayout {
+    [onScreenControls reloadLayout];
+}
+
 - (void)layoutSubviews {
     [super layoutSubviews];
     if (!CGRectEqualToRect(_lastTouchBounds, self.bounds)) {

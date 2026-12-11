@@ -19,6 +19,7 @@
 #import "StreamWorkspaceViewController.h"
 #import "ManualVideoController.h"
 #import "HttpManager.h"
+#import "OnScreenControlsEditorView.h"
 
 static BOOL StreamHasTextResponder(UIView *view) {
     if (view.isFirstResponder && [view conformsToProtocol:@protocol(UITextInput)]) return YES;
@@ -102,6 +103,9 @@ static BOOL StreamHasTextResponder(UIView *view) {
     StreamWorkspaceViewController *_workspace;
     UILayoutGuide *_keyboardViewportGuide;
     ManualVideoController *_manualVideoController;
+    OnScreenControlsEditorView *_layoutEditorView;
+    BOOL _isEditingGamepadLayout;
+    BOOL _wasOscOffBeforeLayoutEdit;
     BOOL _separateControls;
     BOOL _connectionStarted;
     BOOL _keyboardPanActive;
@@ -354,7 +358,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
         streamScrollView.gestureShouldBeginHandler = ^BOOL(UIGestureRecognizer *gestureRecognizer) {
             StreamFrameViewController *controller = weakScrollSelf;
             if (!controller) return YES;
-            return ![controller->_streamView hasActiveOnScreenControlTouches];
+            return !controller->_isEditingGamepadLayout && ![controller->_streamView hasActiveOnScreenControlTouches];
         };
         _scrollView = streamScrollView;
 #endif
@@ -420,6 +424,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
         StreamFrameViewController *controller = weakSelf;
         if (controller) { [controller.view endEditing:YES]; [controller->_streamView hideKeyboard]; }
     };
+    _settingsSidebar.customizeGamepadLayoutHandler = ^{ [weakSelf beginEditingGamepadLayout]; };
     _keyboardViewportGuide = [[UILayoutGuide alloc] init];
     [self.view addLayoutGuide:_keyboardViewportGuide];
     [NSLayoutConstraint activateConstraints:@[
@@ -586,10 +591,16 @@ static BOOL StreamHasTextResponder(UIView *view) {
             buttonArea.size.height = MAX(0, CGRectGetMinY(keyboard) - CGRectGetMinY(buttonArea));
         }
     }
-    _settingsFloatButton.hidden = _settingsSidebar.visible && (separate || bottomSheet || buttonArea.size.width < 76);
+    _settingsFloatButton.hidden = _isEditingGamepadLayout || (_settingsSidebar.visible && (separate || bottomSheet || buttonArea.size.width < 76));
     if (!CGRectIsEmpty(buttonArea)) _settingsFloatButton.movementBounds = buttonArea;
     if (_settingsSidebar.view && !bottomSheet) [self.view bringSubviewToFront:_settingsSidebar.view];
     [self.view bringSubviewToFront:_settingsFloatButton];
+    if (_layoutEditorView != nil) {
+        _controlsSurface.hidden = YES;
+        _layoutEditorView.separateControlsSurface = separate;
+        _layoutEditorView.frame = separate ? _workspace.operationsFrame : workspaceFrame;
+        [self.view bringSubviewToFront:_layoutEditorView];
+    }
     _stageLabel.center = CGPointMake(CGRectGetMidX(videoFrame), CGRectGetMidY(videoFrame));
     _spinner.center = CGPointMake(CGRectGetMidX(videoFrame), CGRectGetMidY(videoFrame) - 50);
     _tipLabel.center = CGPointMake(CGRectGetMidX(videoFrame), CGRectGetMaxY(videoFrame) - 40);
@@ -615,12 +626,73 @@ static BOOL StreamHasTextResponder(UIView *view) {
 }
 
 - (void)toggleStreamSettings {
+    if (_isEditingGamepadLayout) return;
     if (!_settingsSidebar.visible && _streamView.keyboardVisible) [_streamView hideKeyboard];
     [_streamView cancelTouchInput];
     _settingsSidebar.bottomSheetMode = [self usesBottomSheetSettings];
     [_settingsSidebar showForHost:self.streamConfig.settingsHost frame:[self streamSidebarFrame] streaming:YES];
     [self updateManualVideoUI];
     if (_settingsSidebar.visible) [_manualVideoController refresh];
+    [self.view setNeedsLayout];
+}
+
+- (BOOL)isEditingGamepadLayout {
+    return _isEditingGamepadLayout;
+}
+
+- (void)beginEditingGamepadLayout {
+    if (_isEditingGamepadLayout) return;
+    [_settingsSidebar closeImmediately];
+    [_streamView hideKeyboard];
+    [_streamView cancelTouchInput];
+
+    _wasOscOffBeforeLayoutEdit = ([_streamView getCurrentOscState] == OnScreenControlsLevelOff);
+    _isEditingGamepadLayout = YES;
+    _controlsSurface.hidden = YES;
+    _settingsFloatButton.hidden = YES;
+    [self updateScrollViewGestureState];
+
+    VirtualGamepadLayout *currentLayout = [_streamView currentVirtualGamepadLayout];
+    OnScreenControlsEditorView *editor = [[OnScreenControlsEditorView alloc] initWithLayout:currentLayout
+                                                                                   swapABXY:self.streamConfig.swapABXYButtons
+                                                                    separateControlsSurface:_separateControls];
+    editor.frame = _separateControls ? _workspace.operationsFrame : self.view.bounds;
+    editor.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    __weak typeof(self) weakSelf = self;
+    editor.onSave = ^(VirtualGamepadLayout *savedLayout) {
+        [weakSelf finishEditingGamepadLayoutWithSavedLayout:savedLayout];
+    };
+    editor.onCancel = ^{
+        [weakSelf finishEditingGamepadLayoutWithSavedLayout:nil];
+    };
+    _layoutEditorView = editor;
+    [self.view addSubview:editor];
+    [self.view bringSubviewToFront:editor];
+    [self.view setNeedsLayout];
+}
+
+- (void)cancelEditingGamepadLayout {
+    [self finishEditingGamepadLayoutWithSavedLayout:nil];
+}
+
+- (void)finishEditingGamepadLayoutWithSavedLayout:(VirtualGamepadLayout *)savedLayout {
+    if (!_isEditingGamepadLayout) return;
+    _isEditingGamepadLayout = NO;
+    [_layoutEditorView removeFromSuperview];
+    _layoutEditorView = nil;
+    _controlsSurface.hidden = NO;
+
+    if (savedLayout != nil) {
+        [[VirtualGamepadLayoutStore sharedStore] saveLayout:savedLayout];
+        [_streamView applyVirtualGamepadLayout:savedLayout];
+        if (_wasOscOffBeforeLayoutEdit && _streamView.touchMode == TouchModeRelative) {
+            [[[DataManager alloc] init] saveLiveControls:@(OnScreenControlsLevelFull) statistics:nil];
+            [_streamView applyOnScreenControlsLevel:OnScreenControlsLevelFull];
+            [_streamView showOnScreenControls];
+        }
+    }
+    _wasOscOffBeforeLayoutEdit = NO;
+    [self updateScrollViewGestureState];
     [self.view setNeedsLayout];
 }
 
@@ -642,6 +714,12 @@ static BOOL StreamHasTextResponder(UIView *view) {
 - (void)keyboardStateDidChange:(NSNotification *)notification { [self refreshKeyboardState]; [self.view setNeedsLayout]; }
 - (void)updateScrollViewGestureState {
     if (_scrollView == nil) return;
+    if (_isEditingGamepadLayout) {
+        _scrollView.scrollEnabled = NO;
+        _scrollView.panGestureRecognizer.enabled = NO;
+        _scrollView.pinchGestureRecognizer.enabled = NO;
+        return;
+    }
     BOOL absoluteMode = (_streamView.touchMode == TouchModeAbsolute);
     BOOL oscVisible = ([_streamView getCurrentOscState] != OnScreenControlsLevelOff);
     BOOL allowKeyboardPan = _keyboardPanActive && !oscVisible && (_streamView.touchMode != TouchModeNative);
@@ -741,6 +819,9 @@ static BOOL StreamHasTextResponder(UIView *view) {
 }
 
 - (BOOL)shouldAllowGestureRecognizer:(UIGestureRecognizer *)gestureRecognizer forTouch:(UITouch *)touch {
+    if (_isEditingGamepadLayout) {
+        return NO;
+    }
     if ([_streamView shouldOnScreenControlsClaimTouch:touch] || [_streamView hasActiveOnScreenControlTouches]) {
         return NO;
     }
@@ -752,6 +833,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
 }
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceiveTouch:(UITouch *)touch {
+    if (_isEditingGamepadLayout) return NO;
     // A drag starting on the docked button or an interactive virtual gamepad control must not trigger exit.
     if (gestureRecognizer == _exitSwipeRecognizer) {
         if ([touch respondsToSelector:@selector(view)] && [touch.view isDescendantOfView:_settingsFloatButton]) return NO;
@@ -762,6 +844,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
 }
 
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gestureRecognizer {
+    if (_isEditingGamepadLayout) return NO;
     if (gestureRecognizer == _exitSwipeRecognizer) {
         if ([_streamView hasActiveInteractiveOnScreenControlTouches]) return NO;
     }
@@ -849,6 +932,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
             _lockedOrientationMask = 0;
         }
         [_manualVideoController cancel];
+        [self cancelEditingGamepadLayout];
         [_settingsSidebar closeImmediately];
         [_streamView cancelTouchInput];
 #endif
@@ -1016,6 +1100,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
 - (void) returnToMainFrame {
 #if !TARGET_OS_TV
     [self restoreOrientationOnExit];
+    [self cancelEditingGamepadLayout];
     [_streamView cancelTouchInput];
     [_manualVideoController cancel];
     [_settingsSidebar close];
