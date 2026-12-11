@@ -12,12 +12,12 @@ on:
         default: false
 
 env:
-  MACOSX_DEPLOYMENT_TARGET: '14.0'
+  MACOSX_DEPLOYMENT_TARGET: '15.0'  # Match upstream Sunshine / LizardByte build-deps prebuilt FFmpeg minimum OS.
 
 jobs:
   build_macos_installer:
-    name: macOS arm64 Installer (14.0+)
-    runs-on: macos-14
+    name: macOS arm64 Installer (15.0+)
+    runs-on: macos-15
     permissions:
       contents: read
     steps:
@@ -70,10 +70,10 @@ jobs:
             MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET}" \
             go build -mod=readonly -trimpath -ldflags='-s -w' -o bin/side-lantern-tsnet .
 
-      - name: Build Sunshine Engine (arm64, macOS 14.0+)
+      - name: Build Sunshine Engine (arm64, macOS 15.0+)
         run: |
           set -euo pipefail
-          icu4c_formula="$(brew deps boost | grep -m1 '^icu4c' || echo 'icu4c')"
+          icu4c_formula="$(brew deps boost | awk '!found && /^icu4c/ { f = $0; found = 1 } END { print (found ? f : "icu4c") }')"
           icu4c_root="$(brew --prefix "${icu4c_formula}")"
           openssl_root="$(brew --prefix openssl@3)"
           opus_root="$(brew --prefix opus)"
@@ -104,7 +104,7 @@ jobs:
 
           cmake --build cmake-build-sidelantern --target sunshine -j "$(sysctl -n hw.ncpu)"
 
-      - name: Build and Test Native Player (arm64, macOS 14.0+)
+      - name: Build and Test Native Player (arm64, macOS 15.0+)
         run: |
           set -euo pipefail
           cmake \
@@ -170,13 +170,22 @@ jobs:
             kc="${kc#"${kc%%[![:space:]]*}"}"
             [[ -n "${kc}" ]] && existing_keychains+=("${kc}")
           done < <(security list-keychains -d user)
-          security list-keychains -d user -s "${KEYCHAIN_PATH}" "${existing_keychains[@]}"
+          if [[ ${#existing_keychains[@]} -gt 0 ]]; then
+            security list-keychains -d user -s "${KEYCHAIN_PATH}" "${existing_keychains[@]}"
+          else
+            security list-keychains -d user -s "${KEYCHAIN_PATH}"
+          fi
 
           sign_identity="${MACOS_CODESIGN_IDENTITY}"
           if [[ -z "${sign_identity}" ]]; then
             sign_identity="$(security find-identity -v -p codesigning "${KEYCHAIN_PATH}" \
-              | sed -n 's/^[[:space:]]*[0-9][0-9]*)[[:space:]]*[0-9A-Fa-f]*[[:space:]]*"\([^"]*\)".*/\1/p' \
-              | grep -m1 '^Developer ID Application:' || true)"
+              | awk '
+                  !found && match($0, /"Developer ID Application:[^"]+"/) {
+                    id = substr($0, RSTART + 1, RLENGTH - 2)
+                    found = 1
+                  }
+                  END { if (found) print id }
+                ')"
           fi
           if [[ -z "${sign_identity}" ]]; then
             echo "Error: Could not find a Developer ID Application signing identity in the imported certificate." >&2
@@ -216,6 +225,7 @@ jobs:
           PLAYER_DIR="${APP_BUNDLE}/Contents/Resources/player"
 
           required_bins=(
+            "${APP_BUNDLE}/Contents/MacOS/SideLantern"
             "${ENGINE_DIR}/MacOS/Sunshine"
             "${ENGINE_DIR}/MacOS/side-lantern-tsnet"
             "${PLAYER_DIR}/sidelantern-player"
@@ -227,52 +237,98 @@ jobs:
             fi
           done
 
-          target_major="${MACOSX_DEPLOYMENT_TARGET%%.*}"
-          runner_os_version="$(sw_vers -productVersion)"
-          runner_major="${runner_os_version%%.*}"
-          max_major="${target_major}"
-          if (( runner_major < max_major )); then
-            max_major="${runner_major}"
+          ls_min_os="$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "${APP_BUNDLE}/Contents/Info.plist")"
+          if [[ "${ls_min_os}" != "${MACOSX_DEPLOYMENT_TARGET}" ]]; then
+            echo "Error: Info.plist LSMinimumSystemVersion (${ls_min_os}) does not match MACOSX_DEPLOYMENT_TARGET (${MACOSX_DEPLOYMENT_TARGET})." >&2
+            exit 1
           fi
-          echo "Runner macOS: ${runner_os_version} | Deployment target: ${MACOSX_DEPLOYMENT_TARGET} | Max allowed minOS major: ${max_major}"
+
+          version_gt() {
+            local lhs="$1"
+            local rhs="$2"
+            local l_maj l_min l_pat _l_rest r_maj r_min r_pat _r_rest
+            IFS='.' read -r l_maj l_min l_pat _l_rest <<< "${lhs}.0.0"
+            IFS='.' read -r r_maj r_min r_pat _r_rest <<< "${rhs}.0.0"
+            l_maj="${l_maj:-0}"; l_min="${l_min:-0}"; l_pat="${l_pat:-0}"
+            r_maj="${r_maj:-0}"; r_min="${r_min:-0}"; r_pat="${r_pat:-0}"
+            (( 10#${l_maj} > 10#${r_maj} )) && return 0
+            (( 10#${l_maj} < 10#${r_maj} )) && return 1
+            (( 10#${l_min} > 10#${r_min} )) && return 0
+            (( 10#${l_min} < 10#${r_min} )) && return 1
+            (( 10#${l_pat} > 10#${r_pat} )) && return 0
+            return 1
+          }
+
+          runner_os_version="$(sw_vers -productVersion)"
+          max_minos="${MACOSX_DEPLOYMENT_TARGET}"
+          if version_gt "${max_minos}" "${runner_os_version}"; then
+            max_minos="${runner_os_version}"
+          fi
+          echo "Runner macOS: ${runner_os_version} | Deployment target / LSMinimumSystemVersion: ${MACOSX_DEPLOYMENT_TARGET} | Max allowed minOS: ${max_minos}"
+
+          check_targets=("${required_bins[@]}")
+          for helper_name in \
+            "SideLantern Helper" \
+            "SideLantern Helper (GPU)" \
+            "SideLantern Helper (Plugin)" \
+            "SideLantern Helper (Renderer)"; do
+            helper_bin="${APP_BUNDLE}/Contents/Frameworks/${helper_name}.app/Contents/MacOS/${helper_name}"
+            if [[ -f "${helper_bin}" ]]; then
+              check_targets+=("${helper_bin}")
+            fi
+          done
+          if [[ -f "${APP_BUNDLE}/Contents/Frameworks/Electron Framework.framework/Versions/A/Electron Framework" ]]; then
+            check_targets+=("${APP_BUNDLE}/Contents/Frameworks/Electron Framework.framework/Versions/A/Electron Framework")
+          fi
 
           shopt -s nullglob
-          check_targets=(
-            "${required_bins[@]}"
+          check_targets+=(
             "${ENGINE_DIR}/Frameworks/"*.dylib
             "${PLAYER_DIR}/Frameworks/"*.dylib
           )
           shopt -u nullglob
 
-          extract_minos() {
-            otool -l "$1" | awk '
+          extract_minos_slices() {
+            otool -arch all -l "$1" | awk '
+              /^[^[:space:]]/ && $0 ~ /:$/ {
+                slice = $0
+                sub(/:$/, "", slice)
+                next
+              }
               $1 == "cmd" && $2 == "LC_BUILD_VERSION" { mode = "build"; next }
               $1 == "cmd" && $2 == "LC_VERSION_MIN_MACOSX" { mode = "legacy"; next }
               $1 == "cmd" { mode = ""; next }
-              mode == "build" && $1 == "minos" { print $2; exit }
-              mode == "legacy" && $1 == "version" { print $2; exit }
+              mode == "build" && $1 == "minos" { print slice "\t" $2; mode = ""; next }
+              mode == "legacy" && $1 == "version" { print slice "\t" $2; mode = ""; next }
             '
           }
 
           failures=0
           for target in "${check_targets[@]}"; do
-            minos="$(extract_minos "${target}")"
-            if [[ -z "${minos}" ]]; then
-              echo "FAIL: ${target} has no LC_BUILD_VERSION minos or LC_VERSION_MIN_MACOSX version" >&2
+            slice_count=0
+            while IFS=$'\t' read -r slice_label minos; do
+              [[ -z "${slice_label}" && -z "${minos}" ]] && continue
+              slice_count=$((slice_count + 1))
+              display_name="${slice_label#${APP_BUNDLE}/}"
+              if [[ ! "${minos}" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]; then
+                echo "FAIL: ${display_name} has unparseable minOS '${minos}'" >&2
+                failures=$((failures + 1))
+              elif version_gt "${minos}" "${max_minos}"; then
+                echo "FAIL: ${display_name} requires macOS ${minos} (exceeds max allowed ${max_minos})" >&2
+                failures=$((failures + 1))
+              else
+                printf 'OK:   %-85s minos=%s\n' "${display_name}" "${minos}"
+              fi
+            done < <(extract_minos_slices "${target}")
+
+            if (( slice_count == 0 )); then
+              echo "FAIL: ${target#${APP_BUNDLE}/} has no LC_BUILD_VERSION minos or LC_VERSION_MIN_MACOSX version" >&2
               failures=$((failures + 1))
-              continue
-            fi
-            minos_major="${minos%%.*}"
-            if [[ ! "${minos_major}" =~ ^[0-9]+$ ]] || (( minos_major > max_major )); then
-              echo "FAIL: ${target} requires macOS ${minos} (exceeds max allowed ${max_major}.x)" >&2
-              failures=$((failures + 1))
-            else
-              printf 'OK:   %-75s minos=%s\n' "${target#${APP_BUNDLE}/}" "${minos}"
             fi
           done
 
           if (( failures > 0 )); then
-            echo "Error: ${failures} bundled binary/dylib failed macOS ${max_major}.x minOS compatibility verification." >&2
+            echo "Error: ${failures} bundled Mach-O slice(s) failed macOS ${max_minos} minOS compatibility verification." >&2
             exit 1
           fi
 
@@ -314,29 +370,45 @@ jobs:
             has_apple_id_all=1
           fi
 
+          notary_auth_args=()
           if (( has_asc_all == 1 )); then
             KEY_FILE="${RUNNER_TEMP}/AuthKey.p8"
             trap 'rm -f "${KEY_FILE}"' EXIT
             printf '%s' "${APPLE_API_KEY_P8_BASE64}" | base64 --decode > "${KEY_FILE}"
             chmod 600 "${KEY_FILE}"
+            notary_auth_args=(
+              --key "${KEY_FILE}"
+              --key-id "${APPLE_API_KEY_ID}"
+              --issuer "${APPLE_API_ISSUER_ID}"
+            )
             echo "Submitting ${DMG_PATH} for notarization using App Store Connect API key..."
-            xcrun notarytool submit "${DMG_PATH}" \
-              --key "${KEY_FILE}" \
-              --key-id "${APPLE_API_KEY_ID}" \
-              --issuer "${APPLE_API_ISSUER_ID}" \
-              --wait
           elif (( has_apple_id_all == 1 )); then
+            notary_auth_args=(
+              --apple-id "${APPLE_ID}"
+              --team-id "${APPLE_TEAM_ID}"
+              --password "${APPLE_APP_PASSWORD}"
+            )
             echo "Submitting ${DMG_PATH} for notarization using Apple ID credentials..."
-            xcrun notarytool submit "${DMG_PATH}" \
-              --apple-id "${APPLE_ID}" \
-              --team-id "${APPLE_TEAM_ID}" \
-              --password "${APPLE_APP_PASSWORD}" \
-              --wait
           elif (( has_asc_any == 0 && has_apple_id_any == 0 )); then
             echo "No Apple notarization secrets configured; skipping notarization."
             exit 0
           else
             echo "Error: Incomplete Apple notarization secrets. Configure all of (APPLE_API_KEY_P8_BASE64, APPLE_API_KEY_ID, APPLE_API_ISSUER_ID) or all of (APPLE_ID, APPLE_APP_PASSWORD, APPLE_TEAM_ID)." >&2
+            exit 1
+          fi
+
+          submit_json="$(xcrun notarytool submit "${DMG_PATH}" "${notary_auth_args[@]}" --wait --output-format json)"
+          submission_id="$(printf '%s' "${submit_json}" | jq -r '.id // empty')"
+          submission_status="$(printf '%s' "${submit_json}" | jq -r '.status // empty')"
+          echo "Notarization submission ID: ${submission_id:-<unknown>}, status: ${submission_status:-<unknown>}"
+
+          if [[ "${submission_status}" != "Accepted" ]]; then
+            echo "Error: Apple notarization failed with status '${submission_status:-<empty>}'." >&2
+            echo "Submission response: ${submit_json}" >&2
+            if [[ -n "${submission_id}" ]]; then
+              echo "Apple notarization log for ${submission_id}:" >&2
+              xcrun notarytool log "${submission_id}" "${notary_auth_args[@]}" >&2 || true
+            fi
             exit 1
           fi
 

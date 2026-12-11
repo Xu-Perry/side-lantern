@@ -9,10 +9,10 @@ if (keystorePropertiesFile.isFile()) {
 }
 
 def resolveSigningValue = { String envName, String propName, boolean trimValue ->
-    def raw = System.getenv(envName)
-    if (raw == null || raw.isEmpty()) {
-        raw = keystoreProperties.getProperty(propName)
-    }
+    def envRaw = System.getenv(envName)
+    def raw = (envRaw != null && !envRaw.trim().isEmpty())
+            ? envRaw
+            : keystoreProperties.getProperty(propName)
     if (raw == null) {
         return null
     }
@@ -32,13 +32,13 @@ def missingReleaseSigningFields = []
 if (releaseSigningStoreFilePath == null || releaseSigningStoreFilePath.isEmpty()) {
     missingReleaseSigningFields << 'SIDELANTERN_RELEASE_STORE_FILE / storeFile'
 }
-if (releaseSigningStorePassword == null || releaseSigningStorePassword.isEmpty()) {
+if (releaseSigningStorePassword == null || releaseSigningStorePassword.trim().isEmpty()) {
     missingReleaseSigningFields << 'SIDELANTERN_RELEASE_STORE_PASSWORD / storePassword'
 }
 if (releaseSigningKeyAlias == null || releaseSigningKeyAlias.isEmpty()) {
     missingReleaseSigningFields << 'SIDELANTERN_RELEASE_KEY_ALIAS / keyAlias'
 }
-if (releaseSigningKeyPassword == null || releaseSigningKeyPassword.isEmpty()) {
+if (releaseSigningKeyPassword == null || releaseSigningKeyPassword.trim().isEmpty()) {
     missingReleaseSigningFields << 'SIDELANTERN_RELEASE_KEY_PASSWORD / keyPassword'
 }
 
@@ -46,6 +46,21 @@ def hasAnyReleaseSigningInput = missingReleaseSigningFields.size() < 4
 def releaseSigningStoreExists = releaseSigningStoreFile != null && releaseSigningStoreFile.isFile()
 def hasReleaseSigning = missingReleaseSigningFields.isEmpty() && releaseSigningStoreExists
 def requireReleaseSigning = (System.getenv('SIDELANTERN_REQUIRE_RELEASE_SIGNING') ?: '').trim() == '1'
+
+def releaseSigningErrorMessage = null
+if (!hasReleaseSigning) {
+    def reasons = []
+    if (!missingReleaseSigningFields.isEmpty()) {
+        reasons << "missing properties: ${missingReleaseSigningFields.join(', ')}"
+    }
+    if (releaseSigningStoreFile != null && !releaseSigningStoreExists) {
+        reasons << "keystore file not found at ${releaseSigningStoreFile.absolutePath}"
+    }
+    releaseSigningErrorMessage = "Android release signing is not properly configured (${reasons.join('; ')}). " +
+            "Set SIDELANTERN_RELEASE_STORE_FILE, SIDELANTERN_RELEASE_STORE_PASSWORD, " +
+            "SIDELANTERN_RELEASE_KEY_ALIAS, and SIDELANTERN_RELEASE_KEY_PASSWORD or create " +
+            "a gitignored clients/android/keystore.properties file."
+}
 
 base {
     archivesName = "SideLantern"
@@ -143,23 +158,8 @@ android {
         }
     }
 
-    if (!hasReleaseSigning && (requireReleaseSigning || hasAnyReleaseSigningInput)) {
-        def reasons = []
-        if (!missingReleaseSigningFields.isEmpty()) {
-            reasons << "missing properties: ${missingReleaseSigningFields.join(', ')}"
-        }
-        if (releaseSigningStoreFile != null && !releaseSigningStoreExists) {
-            reasons << "keystore file not found at ${releaseSigningStoreFile.absolutePath}"
-        }
-        def message = "Android release signing is not properly configured (${reasons.join('; ')}). " +
-                "Set SIDELANTERN_RELEASE_STORE_FILE, SIDELANTERN_RELEASE_STORE_PASSWORD, " +
-                "SIDELANTERN_RELEASE_KEY_ALIAS, and SIDELANTERN_RELEASE_KEY_PASSWORD or create " +
-                "a gitignored clients/android/keystore.properties file."
-        if (requireReleaseSigning) {
-            throw new GradleException("SIDELANTERN_REQUIRE_RELEASE_SIGNING=1: ${message}")
-        } else {
-            logger.warn("WARNING: ${message} Proceeding with unsigned release build.")
-        }
+    if (!hasReleaseSigning && !requireReleaseSigning && hasAnyReleaseSigningInput) {
+        logger.warn("WARNING: ${releaseSigningErrorMessage} Proceeding with unsigned release build.")
     }
 
     buildTypes {
@@ -279,6 +279,23 @@ def fetchTsnetMobileAar = tasks.register('fetchTsnetMobileAar') {
 
 tasks.named('preBuild') {
     dependsOn(fetchTsnetMobileAar)
+}
+
+def validateReleaseSigning = tasks.register('validateReleaseSigning') {
+    group = 'verification'
+    description = 'Validates release signing credentials when SIDELANTERN_REQUIRE_RELEASE_SIGNING=1 is set.'
+    doLast {
+        if (requireReleaseSigning && !hasReleaseSigning) {
+            throw new GradleException("SIDELANTERN_REQUIRE_RELEASE_SIGNING=1: ${releaseSigningErrorMessage}")
+        }
+    }
+}
+
+tasks.configureEach { task ->
+    if (task.name ==~ /^(pre|assemble|bundle|package).*Release(Build)?$/ ||
+            task.name ==~ /^validateSigning.*Release$/) {
+        task.dependsOn(validateReleaseSigning)
+    }
 }
 
 dependencies {

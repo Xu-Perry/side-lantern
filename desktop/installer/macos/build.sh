@@ -15,7 +15,7 @@ SIGN_IDENTITY="${SIGN_IDENTITY:-}"
 SKIP_CODESIGN=0
 NOTARIZE_PROFILE=""
 CREATE_DMG=1
-MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-14.0}"
+MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-15.0}"
 export MACOSX_DEPLOYMENT_TARGET
 
 usage() {
@@ -340,27 +340,66 @@ for binary in "${verify_relocated_list[@]}"; do
   ')
 done
 
-extract_macho_minos() {
+version_gt() {
+  local lhs="$1"
+  local rhs="$2"
+  local l_maj l_min l_pat _l_rest r_maj r_min r_pat _r_rest
+  IFS='.' read -r l_maj l_min l_pat _l_rest <<< "${lhs}.0.0"
+  IFS='.' read -r r_maj r_min r_pat _r_rest <<< "${rhs}.0.0"
+  l_maj="${l_maj:-0}"; l_min="${l_min:-0}"; l_pat="${l_pat:-0}"
+  r_maj="${r_maj:-0}"; r_min="${r_min:-0}"; r_pat="${r_pat:-0}"
+  (( 10#$l_maj > 10#$r_maj )) && return 0
+  (( 10#$l_maj < 10#$r_maj )) && return 1
+  (( 10#$l_min > 10#$r_min )) && return 0
+  (( 10#$l_min < 10#$r_min )) && return 1
+  (( 10#$l_pat > 10#$r_pat )) && return 0
+  return 1
+}
+
+extract_macho_minos_slices() {
   local target="$1"
-  otool -l "$target" 2>/dev/null | awk '
+  otool -arch all -l "$target" 2>/dev/null | awk '
+    /^[^[:space:]]/ && $0 ~ /:$/ {
+      slice = $0
+      sub(/:$/, "", slice)
+      next
+    }
     $1 == "cmd" && $2 == "LC_BUILD_VERSION" { mode = "build"; next }
     $1 == "cmd" && $2 == "LC_VERSION_MIN_MACOSX" { mode = "legacy"; next }
     $1 == "cmd" { mode = ""; next }
-    mode == "build" && $1 == "minos" { print $2; exit }
-    mode == "legacy" && $1 == "version" { print $2; exit }
+    mode == "build" && $1 == "minos" { print slice "\t" $2; mode = ""; next }
+    mode == "legacy" && $1 == "version" { print slice "\t" $2; mode = ""; next }
   '
 }
 
-TARGET_MINOS_MAJOR="${MACOSX_DEPLOYMENT_TARGET%%.*}"
-for binary in "${verify_relocated_list[@]}"; do
-  [[ -e "$binary" ]] || continue
-  binary_minos="$(extract_macho_minos "$binary")"
-  if [[ -n "$binary_minos" ]]; then
-    binary_minos_major="${binary_minos%%.*}"
-    if [[ "$binary_minos_major" =~ ^[0-9]+$ && "$TARGET_MINOS_MAJOR" =~ ^[0-9]+$ && "$binary_minos_major" -gt "$TARGET_MINOS_MAJOR" ]]; then
-      echo "Warning: $binary targets macOS $binary_minos (exceeds MACOSX_DEPLOYMENT_TARGET=$MACOSX_DEPLOYMENT_TARGET)" >&2
-    fi
+minos_check_list=(
+  "$APP_BUNDLE/Contents/MacOS/SideLantern"
+  "${verify_relocated_list[@]}"
+)
+for helper_name in \
+  "SideLantern Helper" \
+  "SideLantern Helper (GPU)" \
+  "SideLantern Helper (Plugin)" \
+  "SideLantern Helper (Renderer)"; do
+  helper_bin="$APP_BUNDLE/Contents/Frameworks/${helper_name}.app/Contents/MacOS/${helper_name}"
+  if [[ -f "$helper_bin" ]]; then
+    minos_check_list+=("$helper_bin")
   fi
+done
+if [[ -f "$APP_BUNDLE/Contents/Frameworks/Electron Framework.framework/Versions/A/Electron Framework" ]]; then
+  minos_check_list+=("$APP_BUNDLE/Contents/Frameworks/Electron Framework.framework/Versions/A/Electron Framework")
+fi
+
+for binary in "${minos_check_list[@]}"; do
+  [[ -e "$binary" ]] || continue
+  while IFS=$'\t' read -r slice_label binary_minos; do
+    [[ -z "$slice_label" && -z "$binary_minos" ]] && continue
+    if [[ "$binary_minos" =~ ^[0-9]+(\.[0-9]+){0,2}$ && "$MACOSX_DEPLOYMENT_TARGET" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]; then
+      if version_gt "$binary_minos" "$MACOSX_DEPLOYMENT_TARGET"; then
+        echo "Warning: $slice_label targets macOS $binary_minos (exceeds MACOSX_DEPLOYMENT_TARGET=$MACOSX_DEPLOYMENT_TARGET)" >&2
+      fi
+    fi
+  done < <(extract_macho_minos_slices "$binary")
 done
 
 echo "Updating Info.plist metadata..."
@@ -420,13 +459,42 @@ detect_sign_identity() {
   fi
 }
 
+resolve_identity_label() {
+  local id="$1"
+  if [[ "$id" =~ ^[0-9A-Fa-f]{40}$ ]]; then
+    local upper_id
+    upper_id="$(printf '%s' "$id" | tr '[:lower:]' '[:upper:]')"
+    security find-identity -v -p codesigning 2>/dev/null | awk -v hash="$upper_id" '
+      !found && toupper($2) == hash {
+        if (match($0, /"[^"]+"/)) {
+          label = substr($0, RSTART + 1, RLENGTH - 2)
+          found = 1
+        }
+      }
+      END { if (found) print label }
+    ' || true
+  else
+    printf '%s\n' "$id"
+  fi
+}
+
+is_developer_id_identity() {
+  local id="$1"
+  [[ "$id" == "Developer ID Application:"* ]] && return 0
+  local label
+  label="$(resolve_identity_label "$id")"
+  [[ "$label" == "Developer ID Application:"* ]]
+}
+
+IS_DEVELOPER_ID=0
+
 codesign_item() {
   local path="$1"
   local entitlements="${2:-}"
   local args=(--force --sign "${SIGN_IDENTITY:--}")
   if [[ "$SIGN_IDENTITY" != "-" ]]; then
     args+=(--options runtime)
-    if [[ "$SIGN_IDENTITY" == "Developer ID Application:"* ]]; then
+    if [[ "$IS_DEVELOPER_ID" -eq 1 ]]; then
       args+=(--timestamp)
     else
       args+=(--timestamp=none)
@@ -449,6 +517,9 @@ else
     SIGN_IDENTITY="-"
     echo "No valid codesigning identity found; signing SideLantern.app with ad-hoc signature..."
   else
+    if is_developer_id_identity "$SIGN_IDENTITY"; then
+      IS_DEVELOPER_ID=1
+    fi
     echo "Signing SideLantern.app with identity: $SIGN_IDENTITY..."
   fi
 fi
@@ -498,7 +569,7 @@ if [[ "$CREATE_DMG" -eq 1 ]]; then
     hdiutil create -volname "SideLantern" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_PATH" >/dev/null
   fi
   if [[ "$SIGN_IDENTITY" != "-" ]]; then
-    if [[ "$SIGN_IDENTITY" == "Developer ID Application:"* ]]; then
+    if [[ "$IS_DEVELOPER_ID" -eq 1 ]]; then
       codesign --force --timestamp --sign "$SIGN_IDENTITY" "$DMG_PATH"
     else
       codesign --force --timestamp=none --sign "$SIGN_IDENTITY" "$DMG_PATH"

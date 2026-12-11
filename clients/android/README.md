@@ -41,7 +41,7 @@ This client lives inside the unified [Xu-Perry/side-lantern](https://github.com/
 
 By default, `./gradlew assembleNonRootRelease` builds an unsigned APK when no release signing credentials are configured so local and CI verification builds work out of the box.
 
-To produce a signed release APK with a dedicated release keystore (keep your keystore and passwords private; `keystore.properties`, `*.jks`, and `*.keystore` are gitignored):
+To produce a signed release APK with a dedicated release keystore (keep your keystore and passwords private; `keystore.properties`, `*.jks`, `*.keystore`, `*.p12`, and `*.pfx` are gitignored):
 
 1. Generate a release keystore once and back it up securely:
    ```bash

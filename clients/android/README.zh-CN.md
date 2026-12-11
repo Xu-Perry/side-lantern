@@ -41,7 +41,7 @@
 
 未配置 Release 签名凭据时，`./gradlew assembleNonRootRelease` 默认会构建未签名 APK，以保证本地和 CI 验证构建开箱即用。
 
-如需使用独立的 Release Keystore 进行正式签名（请妥善保管密钥库与密码；`keystore.properties`、`*.jks`、`*.keystore` 均已加入 `.gitignore`，切勿提交至仓库）：
+如需使用独立的 Release Keystore 进行正式签名（请妥善保管密钥库与密码；`keystore.properties`、`*.jks`、`*.keystore`、`*.p12`、`*.pfx` 均已加入 `.gitignore`，切勿提交至仓库）：
 
 1. 生成一次专用 Release 密钥库并安全备份：
    ```bash
