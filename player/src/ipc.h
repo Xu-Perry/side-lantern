@@ -32,7 +32,8 @@ namespace sidelantern::player {
     bool hdr = false;  ///< Whether to request 10-bit HDR10 streaming and HDR renderer output.
     std::array<uint8_t, 16> ri_key {};  ///< Decoded 16-byte AES remote input key.
     uint32_t ri_key_id = 0;  ///< Remote input AES IV identifier.
-    int packet_size = 1024;  ///< Maximum RTP video packet payload size in bytes.
+    std::string route = "auto";  ///< Stream transport route (`"auto"`, `"lan"`, `"local"`, `"tailscale"`, `"remote"`, or `"manual"`).
+    int packet_size = 0;  ///< Optional explicit RTP video packet payload size in bytes (`0` derives default from route).
     bool capture_system_keys = false;  ///< Whether to grab OS system shortcuts on the SDL window.
     bool show_stats_overlay = false;  ///< Whether to display the on-screen performance HUD overlay.
     std::string mouse_mode = "relative";  ///< Mouse capture mode (`"relative"` or `"absolute"`).

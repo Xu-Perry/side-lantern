@@ -423,6 +423,15 @@ code { font-size: .94em; overflow-wrap: anywhere; }
   color: var(--error);
   overflow-wrap: anywhere;
 }
+.notice.notice-info {
+  background: var(--caution-surface);
+  color: var(--caution);
+}
+.player-relay-note {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--caution);
+}
 .host-error { margin: 10px 0 0; }
 fieldset { border: 0; min-width: 0; padding: 0; margin: 0; }
 .setting-row { min-width: 0; flex-wrap: wrap; padding: 12px 0; border-bottom: 1px solid var(--stroke); }

@@ -16,6 +16,7 @@ contextBridge.exposeInMainWorld('sideLantern', {
   loginRemoteAccess: () => invoke('loginRemoteAccess'),
   logoutRemoteAccess: () => invoke('logoutRemoteAccess'),
   probeTailscaleHost: value => invoke('probeTailscaleHost', value),
+  warmupRemoteDevices: () => invoke('warmupRemoteDevices'),
   refreshRemoteDevices: () => invoke('refreshRemoteDevices'),
   addRemoteHost: value => invoke('addRemoteHost', value),
   removeRemoteHost: id => invoke('removeRemoteHost', id),
