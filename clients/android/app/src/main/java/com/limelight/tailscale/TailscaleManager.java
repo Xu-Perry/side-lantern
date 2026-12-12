@@ -85,7 +85,8 @@ public final class TailscaleManager {
 
     private static volatile TailscaleManager instance;
 
-    private static final AtomicBoolean reflectionResolved = new AtomicBoolean(false);
+    private static final Object reflectionLock = new Object();
+    private static volatile boolean reflectionResolved = false;
     private static volatile Method resumeMethod;
     private static volatile Method probeHostMethod;
     private static volatile Method markStaleMethod;
@@ -610,6 +611,11 @@ public final class TailscaleManager {
 
         TailscaleState current = state;
         String currentMode = TailscaleFastP2pHelper.resolvePeerConnectionMode(current, safeIp);
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            LimeLog.warning("Tailscale waitForDirect(" + safeIp
+                    + ") called on main thread; returning current mode immediately");
+            return currentMode;
+        }
         if (TailscaleState.MODE_DIRECT.equals(currentMode)) {
             return TailscaleState.MODE_DIRECT;
         }
@@ -672,21 +678,7 @@ public final class TailscaleManager {
 
     private void beginDirectOptimizationGraceForIps(Collection<String> ips) {
         long now = SystemClock.elapsedRealtime();
-        long nextDeadline = now + TailscaleFastP2pHelper.DIRECT_OPTIMIZATION_GRACE_MS;
-        directGraceUntilElapsedMs = TailscaleFastP2pHelper.computeGraceDeadlineMs(directGraceUntilElapsedMs, now);
-        if (ips != null) {
-            for (String raw : ips) {
-                if (raw == null) {
-                    continue;
-                }
-                String trimmed = raw.trim();
-                if (!trimmed.isEmpty()) {
-                    Long existing = peerGraceUntilElapsedMs.get(trimmed);
-                    long updated = existing != null ? Math.max(existing, nextDeadline) : nextDeadline;
-                    peerGraceUntilElapsedMs.put(trimmed, updated);
-                }
-            }
-        }
+        TailscaleFastP2pHelper.recordPeerGraceDeadlines(peerGraceUntilElapsedMs, ips, now);
     }
 
     private void clearDirectOptimizationGrace() {
@@ -695,14 +687,10 @@ public final class TailscaleManager {
     }
 
     private long getEffectiveGraceDeadlineMs(String peerIp) {
-        long deadline = directGraceUntilElapsedMs;
-        if (peerIp != null && !peerIp.trim().isEmpty()) {
-            Long peerDeadline = peerGraceUntilElapsedMs.get(peerIp.trim());
-            if (peerDeadline != null && peerDeadline > deadline) {
-                deadline = peerDeadline;
-            }
-        }
-        return deadline;
+        Long peerDeadline = (peerIp != null && !peerIp.trim().isEmpty())
+                ? peerGraceUntilElapsedMs.get(peerIp.trim())
+                : null;
+        return TailscaleFastP2pHelper.resolveEffectiveGraceDeadlineMs(directGraceUntilElapsedMs, peerDeadline);
     }
 
     public boolean isInDirectOptimizationGrace(String peerIp, long nowElapsedMs) {
@@ -710,11 +698,18 @@ public final class TailscaleManager {
     }
 
     public long getDirectGraceRemainingMs(String peerIp) {
-        return TailscaleFastP2pHelper.remainingGraceMs(
-                getEffectiveGraceDeadlineMs(peerIp), SystemClock.elapsedRealtime());
+        return getDirectGraceRemainingMs(peerIp, SystemClock.elapsedRealtime());
+    }
+
+    public long getDirectGraceRemainingMs(String peerIp, long nowElapsedMs) {
+        return TailscaleFastP2pHelper.remainingGraceMs(getEffectiveGraceDeadlineMs(peerIp), nowElapsedMs);
     }
 
     public boolean isOptimizingDirect(ComputerDetails computer) {
+        return isOptimizingDirect(computer, SystemClock.elapsedRealtime());
+    }
+
+    public boolean isOptimizingDirect(ComputerDetails computer, long nowElapsedMs) {
         if (computer == null || computer.state != ComputerDetails.State.ONLINE) {
             return false;
         }
@@ -722,7 +717,7 @@ public final class TailscaleManager {
             return false;
         }
         String peerIp = resolvePeerIpForComputer(computer);
-        return isInDirectOptimizationGrace(peerIp, SystemClock.elapsedRealtime());
+        return isInDirectOptimizationGrace(peerIp, nowElapsedMs);
     }
 
     public String getPeerConnectionMode(String peerIp) {
@@ -754,26 +749,13 @@ public final class TailscaleManager {
     }
 
     public String resolveTailscaleIpForHost(String uuid, String hostAddress) {
-        if (TailscaleState.isTailscaleIp(hostAddress)) {
-            return hostAddress.trim();
-        }
-        if (TailscaleState.isLoopbackAddress(hostAddress)) {
-            if (isLoopbackTargetForUuid(uuid) && activeTargetIp != null && !activeTargetIp.isEmpty()) {
-                return activeTargetIp;
-            }
-            String persisted = getPersistedTailscaleIp(uuid);
-            if (!persisted.isEmpty()) {
-                return persisted;
-            }
-            if (activeTargetIp != null && !activeTargetIp.isEmpty()) {
-                return activeTargetIp;
-            }
-            return "";
-        }
-        if (uuid != null && !uuid.isEmpty() && getHostRoute(uuid).isTailscale()) {
-            return getPersistedTailscaleIp(uuid);
-        }
-        return "";
+        boolean hostRouteIsTailscale = uuid != null && !uuid.isEmpty() && getHostRoute(uuid).isTailscale();
+        return TailscaleFastP2pHelper.resolveTailscaleTargetIp(
+                hostAddress,
+                hostRouteIsTailscale,
+                isLoopbackTargetForUuid(uuid),
+                activeTargetIp,
+                getPersistedTailscaleIp(uuid));
     }
 
     /**
@@ -1397,40 +1379,48 @@ public final class TailscaleManager {
     }
 
     private static void ensureReflectionResolved() {
-        if (!reflectionResolved.compareAndSet(false, true)) {
+        if (reflectionResolved) {
             return;
         }
-        try {
-            resumeMethod = Client.class.getMethod("resume");
-        } catch (NoSuchMethodException ignored) {
-            resumeMethod = null;
-        }
-        try {
-            probeHostMethod = Client.class.getMethod("probeHost", String.class, long.class, long.class);
-        } catch (NoSuchMethodException ignored) {
-            probeHostMethod = null;
-        }
-        try {
-            markStaleMethod = Client.class.getMethod("markStale");
-        } catch (NoSuchMethodException ignored) {
-            markStaleMethod = null;
-        }
-        try {
-            warmupPeersMethod = Client.class.getMethod("warmupPeers", String.class);
-        } catch (NoSuchMethodException ignored) {
-            warmupPeersMethod = null;
-        }
-        try {
-            waitForDirectMethod = Client.class.getMethod("waitForDirect", String.class, long.class);
-            waitForDirectTakesInt = false;
-        } catch (NoSuchMethodException ignored) {
-            try {
-                waitForDirectMethod = Client.class.getMethod("waitForDirect", String.class, int.class);
-                waitForDirectTakesInt = true;
-            } catch (NoSuchMethodException ignored2) {
-                waitForDirectMethod = null;
-                waitForDirectTakesInt = false;
+        synchronized (reflectionLock) {
+            if (reflectionResolved) {
+                return;
             }
+            try {
+                resumeMethod = Client.class.getMethod("resume");
+            } catch (NoSuchMethodException ignored) {
+                resumeMethod = null;
+            }
+            try {
+                probeHostMethod = Client.class.getMethod("probeHost", String.class, long.class, long.class);
+            } catch (NoSuchMethodException ignored) {
+                probeHostMethod = null;
+            }
+            try {
+                markStaleMethod = Client.class.getMethod("markStale");
+            } catch (NoSuchMethodException ignored) {
+                markStaleMethod = null;
+            }
+            try {
+                warmupPeersMethod = Client.class.getMethod("warmupPeers", String.class);
+            } catch (NoSuchMethodException ignored) {
+                warmupPeersMethod = null;
+            }
+            try {
+                Method waitLong = Client.class.getMethod("waitForDirect", String.class, long.class);
+                waitForDirectTakesInt = false;
+                waitForDirectMethod = waitLong;
+            } catch (NoSuchMethodException ignored) {
+                try {
+                    Method waitInt = Client.class.getMethod("waitForDirect", String.class, int.class);
+                    waitForDirectTakesInt = true;
+                    waitForDirectMethod = waitInt;
+                } catch (NoSuchMethodException ignored2) {
+                    waitForDirectTakesInt = false;
+                    waitForDirectMethod = null;
+                }
+            }
+            reflectionResolved = true;
         }
     }
 

@@ -3,6 +3,7 @@ package com.limelight.tailscale;
 import java.util.Collection;
 import java.util.LinkedHashSet;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -18,6 +19,7 @@ public final class TailscaleFastP2pHelper {
     public static final int MAX_WAIT_DIRECT_TIMEOUT_MS = 3000;
     public static final int RELAY_SAFE_BITRATE_KBPS = 6000;
     public static final long DIRECT_UPGRADE_DEBOUNCE_MS = 1000L;
+    public static final int MAX_AUTO_RESTORE_ATTEMPTS = 2;
 
     private TailscaleFastP2pHelper() {
     }
@@ -137,6 +139,146 @@ public final class TailscaleFastP2pHelper {
     }
 
     /**
+     * Records per-peer grace deadlines for the specified Tailscale IPs without touching
+     * unrelated peers or any global resume deadline.
+     */
+    public static void recordPeerGraceDeadlines(Map<String, Long> peerGraceDeadlines,
+                                                Collection<String> ips,
+                                                long nowMs) {
+        if (peerGraceDeadlines == null || ips == null || ips.isEmpty()) {
+            return;
+        }
+        long nextDeadline = nowMs + DIRECT_OPTIMIZATION_GRACE_MS;
+        for (String raw : ips) {
+            if (raw == null) {
+                continue;
+            }
+            String trimmed = raw.trim();
+            if (!trimmed.isEmpty()) {
+                Long existing = peerGraceDeadlines.get(trimmed);
+                long updated = existing != null ? Math.max(existing, nextDeadline) : nextDeadline;
+                peerGraceDeadlines.put(trimmed, updated);
+            }
+        }
+    }
+
+    /**
+     * Computes the effective grace deadline for a peer from the global resume/start deadline
+     * and that peer's own warmup grace deadline.
+     */
+    public static long resolveEffectiveGraceDeadlineMs(long globalGraceUntilMs, Long peerGraceUntilMs) {
+        long deadline = Math.max(0L, globalGraceUntilMs);
+        if (peerGraceUntilMs != null && peerGraceUntilMs > deadline) {
+            deadline = peerGraceUntilMs;
+        }
+        return deadline;
+    }
+
+    /**
+     * Resolves the Tailscale peer IP for a stream target address while preventing stale
+     * Tailscale {@code hostRoutes} from misclassifying direct LAN or WAN IP launches.
+     */
+    public static String resolveTailscaleTargetIp(String hostAddress,
+                                                  boolean hostRouteIsTailscale,
+                                                  boolean isLoopbackTargetForUuid,
+                                                  String activeTargetIp,
+                                                  String persistedTailscaleIp) {
+        String safeActive = activeTargetIp != null ? activeTargetIp.trim() : "";
+        String safePersisted = persistedTailscaleIp != null ? persistedTailscaleIp.trim() : "";
+
+        if (TailscaleState.isTailscaleIp(hostAddress)) {
+            return hostAddress.trim();
+        }
+        if (TailscaleState.isLoopbackAddress(hostAddress)) {
+            if (isLoopbackTargetForUuid && !safeActive.isEmpty()) {
+                return safeActive;
+            }
+            if (!safePersisted.isEmpty()) {
+                return safePersisted;
+            }
+            return safeActive;
+        }
+        if (TailscaleState.isLanAddress(hostAddress) || isNumericIpLiteral(hostAddress)) {
+            return "";
+        }
+        if (hostRouteIsTailscale && !safePersisted.isEmpty()) {
+            return safePersisted;
+        }
+        return "";
+    }
+
+    /**
+     * Returns true when {@code hostAddress} is a numeric IPv4 or IPv6 literal (with optional brackets).
+     */
+    public static boolean isNumericIpLiteral(String hostAddress) {
+        if (hostAddress == null) {
+            return false;
+        }
+        String trimmed = hostAddress.trim();
+        if (trimmed.startsWith("[") && trimmed.endsWith("]") && trimmed.length() >= 2) {
+            trimmed = trimmed.substring(1, trimmed.length() - 1);
+        }
+        if (trimmed.isEmpty()) {
+            return false;
+        }
+        if (trimmed.indexOf(':') >= 0) {
+            // IPv6 literal (hex digits, colons, optional dots/zone)
+            for (int i = 0; i < trimmed.length(); i++) {
+                char c = trimmed.charAt(i);
+                if (c == '%') {
+                    break;
+                }
+                boolean hex = (c >= '0' && c <= '9')
+                        || (c >= 'a' && c <= 'f')
+                        || (c >= 'A' && c <= 'F');
+                if (!hex && c != ':' && c != '.') {
+                    return false;
+                }
+            }
+            return true;
+        }
+        String[] parts = trimmed.split("\\.", -1);
+        if (parts.length != 4) {
+            return false;
+        }
+        for (int i = 0; i < 4; i++) {
+            if (parts[i].isEmpty() || parts[i].length() > 3) {
+                return false;
+            }
+            int val = 0;
+            for (int j = 0; j < parts[i].length(); j++) {
+                char c = parts[i].charAt(j);
+                if (c < '0' || c > '9') {
+                    return false;
+                }
+                val = val * 10 + (c - '0');
+            }
+            if (val < 0 || val > 255) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Returns true when a manual-video failure should immediately terminate automatic
+     * bitrate restore attempts for this session instead of retrying.
+     */
+    public static boolean isNonRetryableManualVideoFailure(String errorReason, boolean permanentUnavailable) {
+        if (permanentUnavailable) {
+            return true;
+        }
+        if (errorReason == null) {
+            return false;
+        }
+        return "encoder_rejected".equals(errorReason)
+                || "invalid_video_settings".equals(errorReason)
+                || "host_video_limit".equals(errorReason)
+                || "stale_session".equals(errorReason)
+                || "unavailable".equals(errorReason);
+    }
+
+    /**
      * Returns true while {@code nowMs} is strictly before the active grace deadline.
      */
     public static boolean isInDirectOptimizationGrace(long graceUntilMs, long nowMs) {
@@ -228,6 +370,7 @@ public final class TailscaleFastP2pHelper {
         private boolean directUpgradePendingDebounce = false;
         private boolean restoreWaitingForManualVideo = false;
         private boolean restoreInFlight = false;
+        private int restoreAttempts = 0;
 
         public synchronized void initSessionBitrate(int initialBitrateKbps) {
             this.activeSessionBitrateKbps = initialBitrateKbps;
@@ -244,6 +387,7 @@ public final class TailscaleFastP2pHelper {
             this.directUpgradePendingDebounce = false;
             this.restoreWaitingForManualVideo = false;
             this.restoreInFlight = false;
+            this.restoreAttempts = 0;
             this.savedTargetRemoteBitrateKbps = userRemoteBitrateKbps;
 
             String normalizedMode = normalizeMode(connectionMode);
@@ -262,7 +406,10 @@ public final class TailscaleFastP2pHelper {
         }
 
         public synchronized boolean shouldObserveDirectUpgrade() {
-            return relayBitrateCapped && !userManuallyAdjustedBitrate && !restoreInFlight;
+            return relayBitrateCapped
+                    && !userManuallyAdjustedBitrate
+                    && !restoreInFlight
+                    && restoreAttempts < MAX_AUTO_RESTORE_ATTEMPTS;
         }
 
         /**
@@ -299,7 +446,10 @@ public final class TailscaleFastP2pHelper {
         public synchronized int onDirectDebounceElapsed(String currentConnectionMode,
                                                         boolean manualVideoAvailable) {
             directUpgradePendingDebounce = false;
-            if (!relayBitrateCapped || userManuallyAdjustedBitrate || restoreInFlight) {
+            if (!relayBitrateCapped
+                    || userManuallyAdjustedBitrate
+                    || restoreInFlight
+                    || restoreAttempts >= MAX_AUTO_RESTORE_ATTEMPTS) {
                 return 0;
             }
             if (!TailscaleState.MODE_DIRECT.equals(normalizeMode(currentConnectionMode))) {
@@ -311,6 +461,7 @@ public final class TailscaleFastP2pHelper {
             }
             restoreWaitingForManualVideo = false;
             restoreInFlight = true;
+            restoreAttempts++;
             return savedTargetRemoteBitrateKbps;
         }
 
@@ -324,13 +475,17 @@ public final class TailscaleFastP2pHelper {
                 return 0;
             }
             restoreWaitingForManualVideo = false;
-            if (!relayBitrateCapped || userManuallyAdjustedBitrate || restoreInFlight) {
+            if (!relayBitrateCapped
+                    || userManuallyAdjustedBitrate
+                    || restoreInFlight
+                    || restoreAttempts >= MAX_AUTO_RESTORE_ATTEMPTS) {
                 return 0;
             }
             if (!TailscaleState.MODE_DIRECT.equals(normalizeMode(currentConnectionMode))) {
                 return 0;
             }
             restoreInFlight = true;
+            restoreAttempts++;
             return savedTargetRemoteBitrateKbps;
         }
 
@@ -350,12 +505,36 @@ public final class TailscaleFastP2pHelper {
         }
 
         /**
+         * Handles the case where {@code ManualVideoController.requestSettings()} did not schedule
+         * a host update (for example, host encoder bitrate already matched the mapped target budget
+         * or the controller rejected the request synchronously). Ensures {@code restoreInFlight}
+         * never remains stuck true.
+         */
+        public synchronized void onManualVideoRestoreNotScheduled(boolean alreadyAtTarget) {
+            restoreInFlight = false;
+            restoreWaitingForManualVideo = false;
+            relayBitrateCapped = false;
+            if (alreadyAtTarget && !userManuallyAdjustedBitrate && savedTargetRemoteBitrateKbps > 0) {
+                activeSessionBitrateKbps = savedTargetRemoteBitrateKbps;
+            }
+        }
+
+        /**
          * Clears in-flight state if the automatic manual-video restore failed or is unsupported.
          */
         public synchronized void onManualVideoRestoreFailed(boolean permanentUnavailable) {
+            onManualVideoRestoreFailed(permanentUnavailable, null);
+        }
+
+        /**
+         * Clears in-flight state and terminates retries when the failure is non-retryable or
+         * the maximum retry count has been exhausted.
+         */
+        public synchronized void onManualVideoRestoreFailed(boolean permanentUnavailable, String errorReason) {
             restoreInFlight = false;
             restoreWaitingForManualVideo = false;
-            if (permanentUnavailable) {
+            if (isNonRetryableManualVideoFailure(errorReason, permanentUnavailable)
+                    || restoreAttempts >= MAX_AUTO_RESTORE_ATTEMPTS) {
                 relayBitrateCapped = false;
             }
         }
@@ -397,6 +576,11 @@ public final class TailscaleFastP2pHelper {
             directUpgradePendingDebounce = false;
             restoreWaitingForManualVideo = false;
             restoreInFlight = false;
+            restoreAttempts = 0;
+        }
+
+        public synchronized int getRestoreAttempts() {
+            return restoreAttempts;
         }
 
         public synchronized boolean isRelayBitrateCapped() {

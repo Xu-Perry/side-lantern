@@ -64,6 +64,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.preference.PreferenceManager;
 import android.text.TextUtils;
 import android.view.Gravity;
@@ -409,12 +410,13 @@ public class PcView extends Activity {
         sig.append(onlineOnly).append('-').append(columns)
                 .append('-').append(tailscaleState.phase)
                 .append('-').append(ts.isNeedsRecovery());
+        final long renderNowMs = SystemClock.elapsedRealtime();
         long minGraceRemainingMs = Long.MAX_VALUE;
         for (ComputerDetails c : sorted) {
             TailscaleState.RouteInfo routeInfo = ts.getHostRouteInfo(c.uuid);
-            boolean optimizingDirect = ts.isOptimizingDirect(c);
+            boolean optimizingDirect = ts.isOptimizingDirect(c, renderNowMs);
             if (optimizingDirect) {
-                long remaining = ts.getDirectGraceRemainingMs(ts.resolvePeerIpForComputer(c));
+                long remaining = ts.getDirectGraceRemainingMs(ts.resolvePeerIpForComputer(c), renderNowMs);
                 if (remaining > 0L && remaining < minGraceRemainingMs) {
                     minGraceRemainingMs = remaining;
                 }
@@ -577,7 +579,7 @@ public class PcView extends Activity {
                             0, dp(columns == 2 ? 124 : 108), 1f);
                     if (col > 0) cellLp.leftMargin = dp(14);
                     if (i + col < groupHosts.size()) {
-                        row.addView(createDeviceCard(groupHosts.get(i + col)), cellLp);
+                        row.addView(createDeviceCard(groupHosts.get(i + col), renderNowMs), cellLp);
                     } else {
                         row.addView(new View(this), cellLp);
                     }
@@ -613,7 +615,7 @@ public class PcView extends Activity {
         }
     }
 
-    private View createDeviceCard(final ComputerDetails computer) {
+    private View createDeviceCard(final ComputerDetails computer, long renderNowMs) {
         int surface = SideLanternTheme.surface(this);
         int primary = SideLanternTheme.textPrimary(this);
         int secondary = SideLanternTheme.textSecondary(this);
@@ -645,7 +647,7 @@ public class PcView extends Activity {
         }
 
         // Top-left status badge
-        LinearLayout statusPill = createStatusPill(computer);
+        LinearLayout statusPill = createStatusPill(computer, renderNowMs);
         FrameLayout.LayoutParams pillLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP | Gravity.START);
@@ -710,7 +712,7 @@ public class PcView extends Activity {
         return card;
     }
 
-    private LinearLayout createStatusPill(ComputerDetails computer) {
+    private LinearLayout createStatusPill(ComputerDetails computer, long renderNowMs) {
         TailscaleManager ts = TailscaleManager.getInstance(this);
         TailscaleState.RouteInfo routeInfo = ts.getHostRouteInfo(computer.uuid);
 
@@ -729,7 +731,7 @@ public class PcView extends Activity {
         pill.addView(dot, dotLp);
 
         TextView tv = new TextView(this);
-        tv.setText(formatStatusLabel(computer, routeInfo, ts));
+        tv.setText(formatStatusLabel(computer, routeInfo, ts, renderNowMs));
         tv.setTextColor(Color.WHITE);
         tv.setTextSize(11);
         tv.setSingleLine(true);
@@ -740,13 +742,14 @@ public class PcView extends Activity {
 
     private String formatStatusLabel(ComputerDetails computer,
                                      TailscaleState.RouteInfo routeInfo,
-                                     TailscaleManager ts) {
+                                     TailscaleManager ts,
+                                     long renderNowMs) {
         TailscaleFastP2pHelper.CardBadgeKind badge = TailscaleFastP2pHelper.resolveCardBadge(
                 computer.state == ComputerDetails.State.ONLINE,
                 computer.state == ComputerDetails.State.OFFLINE,
                 isHostReconnectingViaTailscale(computer, ts),
                 routeInfo != null ? routeInfo.route : TailscaleState.HostRoute.NONE,
-                ts.isOptimizingDirect(computer));
+                ts.isOptimizingDirect(computer, renderNowMs));
         switch (badge) {
             case ONLINE_LAN:
                 return getString(R.string.sl_status_online_lan);
