@@ -259,6 +259,7 @@ func (f *LoopbackUDPForwarder) getOrCreateSession(clientAddr *net.UDPAddr) (*udp
 	if err != nil {
 		return nil, err
 	}
+	tuneUDPConnBuffers(remoteConn, udpSocketBufferSize)
 
 	f.mu.Lock()
 	if existing, ok := f.sessions[key]; ok {
@@ -399,6 +400,31 @@ func (p *LoopbackProxy) IsAlive() bool {
 		return false
 	}
 	return p.allAliveLocked(len(spec.TCP), len(spec.UDP))
+}
+
+func (p *LoopbackProxy) needsRebuild(dialer Dialer, targetIP string, basePort int) bool {
+	cleanIP := strings.TrimSpace(targetIP)
+	if cleanIP == "" {
+		return false
+	}
+	parsed, err := netip.ParseAddr(cleanIP)
+	if err != nil || !parsed.IsValid() || !parsed.Is4() {
+		return true
+	}
+	if basePort == 0 {
+		basePort = DefaultBasePort
+	}
+	spec, err := AllowedPorts(basePort)
+	if err != nil {
+		return true
+	}
+	canonicalIP := parsed.String()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.forceRebuild || p.targetIP != canonicalIP || p.targetBasePort != basePort || !sameDialer(p.dialer, dialer) {
+		return true
+	}
+	return !p.allAliveLocked(len(spec.TCP), len(spec.UDP))
 }
 
 // SetTarget starts or retargets the 127.0.0.1 forwarders for the 6 GameStream ports.

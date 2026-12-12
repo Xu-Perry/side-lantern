@@ -2,7 +2,10 @@ module side-lantern-tsnet-mobile
 
 go 1.27.4
 
-require tailscale.com v1.106.4
+require (
+	gvisor.dev/gvisor v0.0.0-20261117040555-0303b2605d5e
+	tailscale.com v1.106.4
+)
 
 require (
 	filippo.io/edwards25519 v1.2.0 // indirect
@@ -51,5 +54,4 @@ require (
 	golang.org/x/tools v0.53.0 // indirect
 	golang.zx2c4.com/wintun v0.0.0-20230126152724-0fa3db229ce2 // indirect
 	golang.zx2c4.com/wireguard/windows v1.0.1 // indirect
-	gvisor.dev/gvisor v0.0.0-20261117040555-0303b2605d5e // indirect
 )

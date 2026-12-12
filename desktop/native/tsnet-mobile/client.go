@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -16,14 +17,23 @@ import (
 	"tailscale.com/client/local"
 	"tailscale.com/ipn"
 	"tailscale.com/ipn/ipnstate"
+	"tailscale.com/tailcfg"
 	"tailscale.com/tsnet"
 )
 
 const (
 	defaultProbeTimeout        = 3 * time.Second
 	defaultResumeHealthTimeout = 3500 * time.Millisecond
+	defaultResumeQuickProbe    = 800 * time.Millisecond
 	defaultResumeStartTimeout  = 15 * time.Second
 	defaultResumePollInterval  = 150 * time.Millisecond
+	defaultWarmupCooldown      = 2 * time.Second
+	defaultWarmupPingTimeout   = 3 * time.Second
+	defaultFastBurstDuration   = 3 * time.Second
+	defaultFastBurstInterval   = 400 * time.Millisecond
+	defaultWaitDirectInterval  = 150 * time.Millisecond
+	maxWaitDirectTimeoutMs     = 3000
+	maxConcurrentWarmupPings   = 4
 )
 
 type ipnBusWatcher interface {
@@ -36,6 +46,7 @@ type tsnetBackend interface {
 	Close() error
 	Dial(ctx context.Context, network, address string) (net.Conn, error)
 	Status(ctx context.Context) (*ipnstate.Status, error)
+	PingDisco(ctx context.Context, ip netip.Addr) (time.Duration, error)
 	StartLoginInteractive(ctx context.Context) error
 	Logout(ctx context.Context) error
 	WatchIPNBus(ctx context.Context, mask ipn.NotifyWatchOpt) (ipnBusWatcher, error)
@@ -113,6 +124,23 @@ func (b *realTsnetBackend) Status(ctx context.Context) (*ipnstate.Status, error)
 	return b.lc.Status(ctx)
 }
 
+func (b *realTsnetBackend) PingDisco(ctx context.Context, ip netip.Addr) (time.Duration, error) {
+	if b.lc == nil {
+		return 0, errors.New("local client is not ready")
+	}
+	res, err := b.lc.Ping(ctx, ip, tailcfg.PingDisco)
+	if err != nil {
+		return 0, err
+	}
+	if res == nil {
+		return 0, errors.New("disco ping returned nil result")
+	}
+	if res.Err != "" {
+		return 0, errors.New(res.Err)
+	}
+	return time.Duration(res.LatencySeconds * float64(time.Second)), nil
+}
+
 func (b *realTsnetBackend) StartLoginInteractive(ctx context.Context) error {
 	if b.lc == nil {
 		return errors.New("local client is not ready")
@@ -161,22 +189,32 @@ type Client struct {
 	hostname string
 	listener EventListener
 
-	backendFactory      func(stateDir, hostname string) tsnetBackend
-	resumeHealthTimeout time.Duration
-	resumeStartTimeout  time.Duration
-	resumePollInterval  time.Duration
+	backendFactory          func(stateDir, hostname string) tsnetBackend
+	resumeHealthTimeout     time.Duration
+	resumeQuickProbeTimeout time.Duration
+	resumeStartTimeout      time.Duration
+	resumePollInterval      time.Duration
+	warmupCooldown          time.Duration
+	warmupPingTimeout       time.Duration
+	fastBurstDuration       time.Duration
+	fastBurstInterval       time.Duration
+	waitDirectInterval      time.Duration
 
-	mu           sync.Mutex
-	ctx          context.Context
-	cancel       context.CancelFunc
-	backend      tsnetBackend
-	proxy        *LoopbackProxy
-	state        State
-	lastJSON     string
-	lifecycleGen uint64
-	recovering   bool
-	resumeFlight *resumeFlight
-	watchWG      sync.WaitGroup
+	mu             sync.Mutex
+	ctx            context.Context
+	cancel         context.CancelFunc
+	backend        tsnetBackend
+	proxy          *LoopbackProxy
+	state          State
+	lastJSON       string
+	lifecycleGen   uint64
+	recovering     bool
+	resumeFlight   *resumeFlight
+	warmupLastPing map[string]time.Time
+	warmupSem      chan struct{}
+	burstCancel    context.CancelFunc
+	burstGen       uint64
+	watchWG        sync.WaitGroup
 }
 
 // NewClient creates a new embedded Tailscale mobile client storing state under stateDir.
@@ -225,6 +263,9 @@ func (c *Client) Start() error {
 	c.backend = backend
 	c.proxy = proxy
 	c.recovering = false
+	c.warmupLastPing = nil
+	c.burstCancel = nil
+	c.burstGen = 0
 	c.state = State{
 		Phase:          "starting",
 		Hostname:       c.hostname,
@@ -290,14 +331,20 @@ func (c *Client) Stop() error {
 	c.lifecycleGen++
 	c.recovering = false
 	cancel := c.cancel
+	burstCancel := c.burstCancel
 	backend := c.backend
 	proxy := c.proxy
 	c.ctx = nil
 	c.cancel = nil
+	c.burstCancel = nil
+	c.warmupLastPing = nil
 	c.backend = nil
 	c.proxy = &LoopbackProxy{}
 	c.mu.Unlock()
 
+	if burstCancel != nil {
+		burstCancel()
+	}
 	if cancel != nil {
 		cancel()
 	}
@@ -338,8 +385,10 @@ func (c *Client) MarkStale() {
 }
 
 // Resume performs foreground/network-change self-healing:
-// Step A: kicks NetMon/MagicSock and forces a LoopbackProxy rebuild for the active target.
-// Step B: verifies Tailscale is Running and probes the active target over tsnet.
+// Step A: checks backend health and runs a quick disco probe before kicking the network so
+// short background/foreground transitions preserve existing NAT pinholes and stay P2P in 0ms.
+// Step B: if unhealthy or quick probe fails, kicks NetMon/MagicSock, rebuilds LoopbackProxy,
+// verifies target reachability, and fires async disco warmup + fast status refresh burst.
 // Step C: falls back to a full backend restart while preserving TargetIP and TargetBasePort.
 func (c *Client) Resume() error {
 	c.mu.Lock()
@@ -418,9 +467,78 @@ func (c *Client) runResume(
 	if healthTimeout <= 0 {
 		healthTimeout = defaultResumeHealthTimeout
 	}
+	quickTimeout := c.resumeQuickProbeTimeout
+	if quickTimeout <= 0 {
+		quickTimeout = defaultResumeQuickProbe
+	}
+	if quickTimeout > healthTimeout {
+		quickTimeout = healthTimeout
+	}
 
-	// Step A + B: Light recovery (network kick + forced loopback rebuild + health check).
+	// Step A: Smart Resume — check backend health and quick-probe BEFORE calling KickNetwork(),
+	// so short background/foreground switches keep NAT pinholes intact for instant direct P2P.
 	if ctx != nil && backend != nil && proxy != nil {
+		reqCtx, cancel := context.WithTimeout(ctx, healthTimeout)
+		st, stErr := backend.Status(reqCtx)
+		cancel()
+
+		if stErr == nil && st != nil && (st.BackendState == "NeedsLogin" || st.BackendState == "NeedsMachineAuth") {
+			if c.isSuperseded(startGen) {
+				return errors.New("tailscale client stopped during resume")
+			}
+			c.mu.Lock()
+			c.recovering = false
+			c.state.TargetIP = savedTargetIP
+			c.state.TargetBasePort = savedBasePort
+			c.mu.Unlock()
+			c.applyStatus(st, ValidateAuthURL(st.AuthURL))
+			return nil
+		}
+
+		existingHealthy := stErr == nil &&
+			st != nil &&
+			st.BackendState == "Running" &&
+			(st.Self == nil || st.Self.Online)
+
+		if existingHealthy {
+			probeOK := true
+			if savedTargetIP != "" {
+				if !isPeerExplicitlyOffline(st, savedTargetIP) {
+					probeOK = c.quickProbeTarget(ctx, backend, savedTargetIP, savedBasePort, quickTimeout)
+				}
+			} else if peerIP := pickOnlineProbePeer(st); peerIP != "" {
+				probeOK = c.quickProbePeerDisco(ctx, backend, peerIP, quickTimeout)
+			}
+
+			if probeOK && savedTargetIP != "" && proxy.needsRebuild(backend, savedTargetIP, savedBasePort) {
+				if err := proxy.RebuildTarget(ctx, backend, savedTargetIP, savedBasePort); err != nil {
+					probeOK = false
+				}
+			}
+
+			if probeOK {
+				// Always re-query Status AFTER probing so UI never receives a stale pre-probe relay snapshot.
+				freshCtx, freshCancel := context.WithTimeout(ctx, healthTimeout)
+				freshSt, freshErr := backend.Status(freshCtx)
+				freshCancel()
+				if freshErr == nil && freshSt != nil {
+					st = freshSt
+				}
+				if c.isSuperseded(startGen) {
+					return errors.New("tailscale client stopped during resume")
+				}
+				c.mu.Lock()
+				c.recovering = false
+				c.state.TargetIP = savedTargetIP
+				c.state.TargetBasePort = savedBasePort
+				c.mu.Unlock()
+				c.applyStatus(st, ValidateAuthURL(st.AuthURL))
+				c.triggerFastStatusBurst(resumeBurstTargets(st, savedTargetIP), false)
+				return nil
+			}
+		}
+
+		// Step B: Backend unhealthy or quick probe failed -> KickNetwork (Rebind + ReSTUN) + rebuild proxy.
 		backend.KickNetwork()
 
 		var lightErr error
@@ -430,7 +548,7 @@ func (c *Client) runResume(
 			}
 		}
 
-		var st *ipnstate.Status
+		st = nil
 		if lightErr == nil {
 			reqCtx, cancel := context.WithTimeout(ctx, healthTimeout)
 			var err error
@@ -465,6 +583,13 @@ func (c *Client) runResume(
 		}
 
 		if lightErr == nil {
+			// Always re-query Status AFTER probing so UI never receives a stale pre-probe relay snapshot.
+			freshCtx, freshCancel := context.WithTimeout(ctx, healthTimeout)
+			freshSt, freshErr := backend.Status(freshCtx)
+			freshCancel()
+			if freshErr == nil && freshSt != nil {
+				st = freshSt
+			}
 			if c.isSuperseded(startGen) {
 				return errors.New("tailscale client stopped during resume")
 			}
@@ -474,6 +599,9 @@ func (c *Client) runResume(
 			c.state.TargetBasePort = savedBasePort
 			c.mu.Unlock()
 			c.applyStatus(st, ValidateAuthURL(st.AuthURL))
+			targets := resumeBurstTargets(st, savedTargetIP)
+			c.warmupAddrs(parseUniqueIPs(targets), true)
+			c.triggerFastStatusBurst(targets, false)
 			return nil
 		}
 	}
@@ -507,6 +635,8 @@ func (c *Client) runResume(
 	c.cancel = newCancel
 	c.backend = newBackend
 	c.proxy = newProxy
+	c.warmupLastPing = nil
+	c.burstCancel = nil
 	c.mu.Unlock()
 
 	if err := newBackend.Start(); err != nil {
@@ -550,6 +680,12 @@ func (c *Client) runResume(
 		}
 	}
 
+	freshCtx, freshCancel := context.WithTimeout(newCtx, healthTimeout)
+	if freshSt, freshErr := newBackend.Status(freshCtx); freshErr == nil && freshSt != nil {
+		st = freshSt
+	}
+	freshCancel()
+
 	if c.isSuperseded(startGen) {
 		return errors.New("tailscale client stopped during resume")
 	}
@@ -560,7 +696,94 @@ func (c *Client) runResume(
 	c.state.TargetBasePort = savedBasePort
 	c.mu.Unlock()
 	c.applyStatus(st, ValidateAuthURL(st.AuthURL))
+	targets := resumeBurstTargets(st, savedTargetIP)
+	c.warmupAddrs(parseUniqueIPs(targets), true)
+	c.triggerFastStatusBurst(targets, false)
 	return nil
+}
+
+func (c *Client) quickProbeTarget(ctx context.Context, backend tsnetBackend, targetIP string, basePort int, timeout time.Duration) bool {
+	if addr, err := netip.ParseAddr(strings.TrimSpace(targetIP)); err == nil && addr.IsValid() {
+		probeCtx, cancel := context.WithTimeout(ctx, timeout)
+		_, err := backend.PingDisco(probeCtx, addr)
+		cancel()
+		return err == nil
+	}
+	return probeTargetTCP(ctx, backend, targetIP, basePort, timeout) == nil
+}
+
+func (c *Client) quickProbePeerDisco(ctx context.Context, backend tsnetBackend, peerIP string, timeout time.Duration) bool {
+	addr, err := netip.ParseAddr(strings.TrimSpace(peerIP))
+	if err != nil || !addr.IsValid() {
+		return false
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, timeout)
+	_, err = backend.PingDisco(probeCtx, addr)
+	cancel()
+	return err == nil
+}
+
+func pickOnlineProbePeer(st *ipnstate.Status) string {
+	if st == nil {
+		return ""
+	}
+	var slPeers []string
+	var otherPeers []string
+	for _, p := range st.Peer {
+		if p == nil || !p.Online {
+			continue
+		}
+		var peerIP string
+		for _, ip := range p.TailscaleIPs {
+			if ip.Is4() {
+				peerIP = ip.String()
+				break
+			}
+		}
+		if peerIP == "" {
+			continue
+		}
+		if IsSideLanternHostname(p.HostName) {
+			slPeers = append(slPeers, peerIP)
+		} else {
+			otherPeers = append(otherPeers, peerIP)
+		}
+	}
+	if len(slPeers) > 0 {
+		sort.Strings(slPeers)
+		return slPeers[0]
+	}
+	if len(otherPeers) > 0 {
+		sort.Strings(otherPeers)
+		return otherPeers[0]
+	}
+	return ""
+}
+
+func resumeBurstTargets(st *ipnstate.Status, savedTargetIP string) []string {
+	if savedTargetIP != "" {
+		if isPeerExplicitlyOffline(st, savedTargetIP) {
+			return nil
+		}
+		return []string{savedTargetIP}
+	}
+	if st == nil {
+		return nil
+	}
+	var targets []string
+	for _, p := range st.Peer {
+		if p == nil || !p.Online || !IsSideLanternHostname(p.HostName) {
+			continue
+		}
+		for _, ip := range p.TailscaleIPs {
+			if ip.Is4() {
+				targets = append(targets, ip.String())
+				break
+			}
+		}
+	}
+	sort.Strings(targets)
+	return targets
 }
 
 func (c *Client) stopRuntimeForResume(startGen uint64) {
@@ -570,14 +793,20 @@ func (c *Client) stopRuntimeForResume(startGen uint64) {
 		return
 	}
 	cancel := c.cancel
+	burstCancel := c.burstCancel
 	backend := c.backend
 	proxy := c.proxy
 	c.ctx = nil
 	c.cancel = nil
+	c.burstCancel = nil
+	c.warmupLastPing = nil
 	c.backend = nil
 	c.proxy = &LoopbackProxy{}
 	c.mu.Unlock()
 
+	if burstCancel != nil {
+		burstCancel()
+	}
 	if cancel != nil {
 		cancel()
 	}
@@ -854,7 +1083,325 @@ func (c *Client) SetTarget(targetIP string, basePort int) error {
 	applyTargetConnectionMode(&c.state)
 	c.mu.Unlock()
 	c.notifyIfChanged(false)
+	c.triggerFastStatusBurst([]string{canonicalIP}, false)
 	return nil
+}
+
+// WarmupPeers parses comma-separated Tailscale IPs (whitespace trimmed, invalid entries ignored),
+// fires bounded async disco pings (throttled per IP within 2s, 3s timeout), and starts a fast
+// status refresh burst so direct P2P upgrades appear in UI without waiting for the 10s poll loop.
+// Non-blocking.
+func (c *Client) WarmupPeers(ipsCSV string) {
+	addrs := parseUniqueIPs(strings.Split(ipsCSV, ","))
+	if len(addrs) == 0 {
+		return
+	}
+	pinged := c.warmupAddrs(addrs, false)
+	c.triggerFastStatusBurst(addrsToStrings(addrs), pinged == 0)
+}
+
+// WaitForDirect waits up to timeoutMs (clamped to [0, 3000]) for targetIP to reach "direct" P2P mode.
+// Intended for a background stream-launch thread (never the main UI thread).
+// Returns the peer's current connection mode ("direct", "relay", or "idle").
+func (c *Client) WaitForDirect(targetIP string, timeoutMs int) string {
+	parsed, err := netip.ParseAddr(strings.TrimSpace(targetIP))
+	if err != nil || !parsed.IsValid() {
+		return "idle"
+	}
+	canonicalIP := parsed.String()
+
+	if timeoutMs < 0 {
+		timeoutMs = 0
+	} else if timeoutMs > maxWaitDirectTimeoutMs {
+		timeoutMs = maxWaitDirectTimeoutMs
+	}
+
+	c.mu.Lock()
+	ctx := c.ctx
+	backend := c.backend
+	curMode := c.peerModeLocked(canonicalIP)
+	c.mu.Unlock()
+
+	if ctx == nil || backend == nil {
+		return "idle"
+	}
+	if curMode == "direct" {
+		return "direct"
+	}
+	if timeoutMs == 0 {
+		_ = c.RefreshPeers()
+		return c.peerMode(canonicalIP)
+	}
+
+	pollInterval := c.waitDirectInterval
+	if pollInterval <= 0 {
+		pollInterval = defaultWaitDirectInterval
+	}
+
+	waitCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutMs)*time.Millisecond)
+	defer cancel()
+
+	pingDone := make(chan struct{}, 1)
+	c.mu.Lock()
+	if c.ctx != ctx || c.backend != backend {
+		c.mu.Unlock()
+		return "idle"
+	}
+	c.watchWG.Add(1)
+	c.mu.Unlock()
+
+	go func() {
+		defer c.watchWG.Done()
+		_, _ = backend.PingDisco(waitCtx, parsed)
+		select {
+		case pingDone <- struct{}{}:
+		default:
+		}
+	}()
+
+	ticker := time.NewTicker(pollInterval)
+	defer ticker.Stop()
+
+	checkDirect := func() (string, bool) {
+		_ = c.RefreshPeers()
+		mode := c.peerMode(canonicalIP)
+		return mode, mode == "direct"
+	}
+
+	for {
+		select {
+		case <-pingDone:
+			if mode, ok := checkDirect(); ok {
+				return mode
+			}
+		case <-ticker.C:
+			if mode, ok := checkDirect(); ok {
+				return mode
+			}
+		case <-waitCtx.Done():
+			if ctx.Err() == nil {
+				_ = c.RefreshPeers()
+			}
+			return c.peerMode(canonicalIP)
+		}
+	}
+}
+
+func (c *Client) warmupAddrs(addrs []netip.Addr, bypassThrottle bool) int {
+	if len(addrs) == 0 {
+		return 0
+	}
+	cooldown := c.warmupCooldown
+	if cooldown <= 0 {
+		cooldown = defaultWarmupCooldown
+	}
+	pingTimeout := c.warmupPingTimeout
+	if pingTimeout <= 0 {
+		pingTimeout = defaultWarmupPingTimeout
+	}
+
+	now := time.Now()
+	c.mu.Lock()
+	if c.ctx == nil || c.backend == nil {
+		c.mu.Unlock()
+		return 0
+	}
+	if c.warmupLastPing == nil {
+		c.warmupLastPing = make(map[string]time.Time)
+	}
+	var toPing []netip.Addr
+	for _, addr := range addrs {
+		key := addr.String()
+		if !bypassThrottle {
+			if last, ok := c.warmupLastPing[key]; ok && now.Sub(last) < cooldown {
+				continue
+			}
+		}
+		c.warmupLastPing[key] = now
+		toPing = append(toPing, addr)
+	}
+	if len(toPing) == 0 {
+		c.mu.Unlock()
+		return 0
+	}
+	ctx := c.ctx
+	backend := c.backend
+	if c.warmupSem == nil {
+		c.warmupSem = make(chan struct{}, maxConcurrentWarmupPings)
+	}
+	sem := c.warmupSem
+	workers := len(toPing)
+	if workers > maxConcurrentWarmupPings {
+		workers = maxConcurrentWarmupPings
+	}
+	c.watchWG.Add(workers)
+	c.mu.Unlock()
+
+	jobs := make(chan netip.Addr, len(toPing))
+	for _, addr := range toPing {
+		jobs <- addr
+	}
+	close(jobs)
+
+	for i := 0; i < workers; i++ {
+		go func() {
+			defer c.watchWG.Done()
+			for addr := range jobs {
+				select {
+				case <-ctx.Done():
+					return
+				case sem <- struct{}{}:
+				}
+				if ctx.Err() != nil {
+					<-sem
+					return
+				}
+				pingCtx, cancel := context.WithTimeout(ctx, pingTimeout)
+				_, err := backend.PingDisco(pingCtx, addr)
+				cancel()
+				<-sem
+				if err == nil && ctx.Err() == nil {
+					_ = c.RefreshPeers()
+				}
+			}
+		}()
+	}
+	return len(toPing)
+}
+
+func (c *Client) triggerFastStatusBurst(targetIPs []string, onlyIfIdle bool) {
+	duration := c.fastBurstDuration
+	if duration <= 0 {
+		duration = defaultFastBurstDuration
+	}
+	interval := c.fastBurstInterval
+	if interval <= 0 {
+		interval = defaultFastBurstInterval
+	}
+
+	c.mu.Lock()
+	if c.ctx == nil || c.backend == nil {
+		c.mu.Unlock()
+		return
+	}
+	if onlyIfIdle && c.burstCancel != nil {
+		c.mu.Unlock()
+		return
+	}
+	targets := make(map[string]struct{}, len(targetIPs)+1)
+	for _, raw := range targetIPs {
+		if addr, err := netip.ParseAddr(strings.TrimSpace(raw)); err == nil && addr.IsValid() {
+			targets[addr.String()] = struct{}{}
+		}
+	}
+	if c.state.TargetIP != "" {
+		targets[c.state.TargetIP] = struct{}{}
+	}
+	if len(targets) > 0 && c.allTargetsDirectLocked(targets) {
+		c.mu.Unlock()
+		return
+	}
+	if c.burstCancel != nil {
+		c.burstCancel()
+	}
+	burstCtx, burstCancel := context.WithTimeout(c.ctx, duration)
+	c.burstGen++
+	gen := c.burstGen
+	c.burstCancel = burstCancel
+	c.watchWG.Add(1)
+	c.mu.Unlock()
+
+	go func() {
+		defer c.watchWG.Done()
+		defer func() {
+			burstCancel()
+			c.mu.Lock()
+			if c.burstGen == gen {
+				c.burstCancel = nil
+			}
+			c.mu.Unlock()
+		}()
+
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-burstCtx.Done():
+				return
+			case <-ticker.C:
+				_ = c.RefreshPeers()
+				if len(targets) > 0 && c.allTargetsDirect(targets) {
+					return
+				}
+			}
+		}
+	}()
+}
+
+func (c *Client) allTargetsDirect(targets map[string]struct{}) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.allTargetsDirectLocked(targets)
+}
+
+func (c *Client) allTargetsDirectLocked(targets map[string]struct{}) bool {
+	if len(targets) == 0 {
+		return false
+	}
+	found := 0
+	for _, p := range c.state.Peers {
+		if _, ok := targets[p.IP]; ok {
+			if p.ConnectionMode != "direct" {
+				return false
+			}
+			found++
+		}
+	}
+	return found == len(targets)
+}
+
+func (c *Client) peerMode(ip string) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.peerModeLocked(ip)
+}
+
+func (c *Client) peerModeLocked(ip string) string {
+	for _, p := range c.state.Peers {
+		if p.IP == ip {
+			if p.ConnectionMode == "direct" || p.ConnectionMode == "relay" {
+				return p.ConnectionMode
+			}
+			return "idle"
+		}
+	}
+	return "idle"
+}
+
+func parseUniqueIPs(raw []string) []netip.Addr {
+	seen := make(map[string]struct{}, len(raw))
+	out := make([]netip.Addr, 0, len(raw))
+	for _, s := range raw {
+		addr, err := netip.ParseAddr(strings.TrimSpace(s))
+		if err != nil || !addr.IsValid() {
+			continue
+		}
+		key := addr.String()
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, addr)
+	}
+	return out
+}
+
+func addrsToStrings(addrs []netip.Addr) []string {
+	out := make([]string, len(addrs))
+	for i, a := range addrs {
+		out[i] = a.String()
+	}
+	return out
 }
 
 func (c *Client) watchLoop(ctx context.Context, backend tsnetBackend) {

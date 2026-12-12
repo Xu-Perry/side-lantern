@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net/netip"
 	"os"
 	"os/signal"
 	"strings"
@@ -18,7 +19,18 @@ import (
 	"tailscale.com/client/local"
 	"tailscale.com/ipn"
 	"tailscale.com/ipn/ipnstate"
+	"tailscale.com/tailcfg"
 	"tailscale.com/tsnet"
+)
+
+const (
+	defaultWarmupCooldown     = 2 * time.Second
+	defaultWarmupPingTimeout  = 3 * time.Second
+	defaultFastBurstDuration  = 3 * time.Second
+	defaultFastBurstInterval  = 400 * time.Millisecond
+	defaultWaitDirectInterval = 150 * time.Millisecond
+	maxWaitDirectTimeoutMs    = 3000
+	maxConcurrentWarmupPings  = 4
 )
 
 type emitter struct {
@@ -52,6 +64,7 @@ type tsnetNode interface {
 // statusClient abstracts *local.Client for unit testing.
 type statusClient interface {
 	Status(ctx context.Context) (*ipnstate.Status, error)
+	Ping(ctx context.Context, ip netip.Addr, pingtype tailcfg.PingType) (*ipnstate.PingResult, error)
 	StartLoginInteractive(ctx context.Context) error
 	Logout(ctx context.Context) error
 	WatchIPNBus(ctx context.Context, mask ipn.NotifyWatchOpt) (*local.IPNBusWatcher, error)
@@ -59,6 +72,12 @@ type statusClient interface {
 
 type helper struct {
 	out *emitter
+
+	warmupCooldown     time.Duration
+	warmupPingTimeout  time.Duration
+	fastBurstDuration  time.Duration
+	fastBurstInterval  time.Duration
+	waitDirectInterval time.Duration
 
 	proxyMu sync.Mutex // Serializes inbound proxy.Start/Close with hosting state transitions; always lock before mu.
 
@@ -74,7 +93,12 @@ type helper struct {
 	hostname       string
 	hostingEnabled bool
 	lastAuth       string
+	lastStatusJSON string
 	lastPeersJSON  string
+	warmupLastPing map[string]time.Time
+	warmupSem      chan struct{}
+	burstCancel    context.CancelFunc
+	burstGen       uint64
 	watchWG        sync.WaitGroup
 }
 
@@ -147,7 +171,12 @@ func (h *helper) start(cmd Command) {
 	h.hostname = hostname
 	h.hostingEnabled = hostingEnabled
 	h.lastAuth = ""
+	h.lastStatusJSON = ""
 	h.lastPeersJSON = ""
+	h.warmupLastPing = nil
+	h.warmupSem = nil
+	h.burstCancel = nil
+	h.burstGen = 0
 	h.mu.Unlock()
 
 	h.out.emit(Event{
@@ -564,11 +593,403 @@ func (h *helper) refreshStatus() {
 		h.emitAuthURL(st.AuthURL, false)
 	}
 
+	if encoded, err := json.Marshal(ev); err == nil {
+		h.mu.Lock()
+		h.lastStatusJSON = string(encoded)
+		h.mu.Unlock()
+	}
 	h.out.emit(ev)
 
 	if ev.Phase == "running" {
 		h.emitPeersFromStatus(st, false)
 	}
+}
+
+func (h *helper) refreshStatusIfChanged() (*ipnstate.Status, []PeerInfo) {
+	h.mu.Lock()
+	ctx := h.ctx
+	lc := h.lc
+	hostname := h.hostname
+	hostingEnabled := h.hostingEnabled
+	wgPort := h.wgPort
+	h.mu.Unlock()
+
+	if lc == nil || ctx == nil {
+		return nil, nil
+	}
+
+	reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	st, err := lc.Status(reqCtx)
+	if err != nil || st == nil {
+		return nil, nil
+	}
+
+	ev := statusToEvent(st, hostname, hostingEnabled)
+	ev.WGPort = wgPort
+	if encoded, err := json.Marshal(ev); err == nil {
+		serialized := string(encoded)
+		h.mu.Lock()
+		changed := serialized != h.lastStatusJSON
+		if changed {
+			h.lastStatusJSON = serialized
+		}
+		h.mu.Unlock()
+		if changed {
+			h.out.emit(ev)
+		}
+	}
+
+	peers := extractPeers(st)
+	if ev.Phase == "running" {
+		h.emitPeersFromStatus(st, false)
+	}
+	return st, peers
+}
+
+func (h *helper) warmup(cmd Command) {
+	rawIPs := cmd.TargetIPs
+	if len(rawIPs) == 0 && strings.TrimSpace(cmd.TargetIP) != "" {
+		rawIPs = []string{cmd.TargetIP}
+	}
+	addrs := parseUniqueIPs(rawIPs)
+	if len(addrs) == 0 {
+		return
+	}
+
+	cooldown := h.warmupCooldown
+	if cooldown <= 0 {
+		cooldown = defaultWarmupCooldown
+	}
+	pingTimeout := h.warmupPingTimeout
+	if pingTimeout <= 0 {
+		pingTimeout = defaultWarmupPingTimeout
+	}
+
+	now := time.Now()
+	h.mu.Lock()
+	if h.ctx == nil || h.lc == nil {
+		h.mu.Unlock()
+		return
+	}
+	if h.warmupLastPing == nil {
+		h.warmupLastPing = make(map[string]time.Time)
+	}
+	var toPing []netip.Addr
+	for _, addr := range addrs {
+		key := addr.String()
+		if last, ok := h.warmupLastPing[key]; ok && now.Sub(last) < cooldown {
+			continue
+		}
+		h.warmupLastPing[key] = now
+		toPing = append(toPing, addr)
+	}
+	ctx := h.ctx
+	lc := h.lc
+	if h.warmupSem == nil {
+		h.warmupSem = make(chan struct{}, maxConcurrentWarmupPings)
+	}
+	sem := h.warmupSem
+	workers := len(toPing)
+	if workers > maxConcurrentWarmupPings {
+		workers = maxConcurrentWarmupPings
+	}
+	if workers > 0 {
+		h.watchWG.Add(workers)
+	}
+	h.mu.Unlock()
+
+	if workers > 0 {
+		jobs := make(chan netip.Addr, len(toPing))
+		for _, addr := range toPing {
+			jobs <- addr
+		}
+		close(jobs)
+
+		for i := 0; i < workers; i++ {
+			go func() {
+				defer h.watchWG.Done()
+				for addr := range jobs {
+					select {
+					case <-ctx.Done():
+						return
+					case sem <- struct{}{}:
+					}
+					if ctx.Err() != nil {
+						<-sem
+						return
+					}
+					pingCtx, cancel := context.WithTimeout(ctx, pingTimeout)
+					res, err := lc.Ping(pingCtx, addr, tailcfg.PingDisco)
+					cancel()
+					<-sem
+					if err == nil && (res == nil || res.Err == "") && ctx.Err() == nil {
+						h.refreshStatusIfChanged()
+					}
+				}
+			}()
+		}
+	}
+
+	h.triggerFastStatusBurst(addrsToStrings(addrs), len(toPing) == 0)
+}
+
+func (h *helper) triggerFastStatusBurst(targetIPs []string, onlyIfIdle bool) {
+	duration := h.fastBurstDuration
+	if duration <= 0 {
+		duration = defaultFastBurstDuration
+	}
+	interval := h.fastBurstInterval
+	if interval <= 0 {
+		interval = defaultFastBurstInterval
+	}
+
+	targets := make(map[string]struct{}, len(targetIPs))
+	for _, raw := range targetIPs {
+		if addr, err := netip.ParseAddr(strings.TrimSpace(raw)); err == nil && addr.IsValid() {
+			targets[addr.String()] = struct{}{}
+		}
+	}
+
+	h.mu.Lock()
+	if h.ctx == nil || h.lc == nil {
+		h.mu.Unlock()
+		return
+	}
+	if onlyIfIdle && h.burstCancel != nil {
+		h.mu.Unlock()
+		return
+	}
+	if h.burstCancel != nil {
+		h.burstCancel()
+	}
+	burstCtx, burstCancel := context.WithTimeout(h.ctx, duration)
+	h.burstGen++
+	gen := h.burstGen
+	h.burstCancel = burstCancel
+	h.watchWG.Add(1)
+	h.mu.Unlock()
+
+	go func() {
+		defer h.watchWG.Done()
+		defer func() {
+			burstCancel()
+			h.mu.Lock()
+			if h.burstGen == gen {
+				h.burstCancel = nil
+			}
+			h.mu.Unlock()
+		}()
+
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-burstCtx.Done():
+				return
+			case <-ticker.C:
+				st, _ := h.refreshStatusIfChanged()
+				if len(targets) > 0 && allTargetsDirectInStatus(st, targets) {
+					return
+				}
+			}
+		}
+	}()
+}
+
+func (h *helper) waitDirect(cmd Command) {
+	requestID := strings.TrimSpace(cmd.RequestID)
+	rawTargetIP := strings.TrimSpace(cmd.TargetIP)
+
+	parsed, err := netip.ParseAddr(rawTargetIP)
+	if err != nil || !parsed.IsValid() {
+		h.out.emit(Event{
+			Type:           "wait_direct_result",
+			RequestID:      requestID,
+			TargetIP:       rawTargetIP,
+			ConnectionMode: "idle",
+		})
+		return
+	}
+	canonicalIP := parsed.String()
+
+	timeoutMs := cmd.TimeoutMs
+	if timeoutMs < 0 {
+		timeoutMs = 0
+	} else if timeoutMs > maxWaitDirectTimeoutMs {
+		timeoutMs = maxWaitDirectTimeoutMs
+	}
+
+	h.mu.Lock()
+	ctx := h.ctx
+	lc := h.lc
+	if ctx == nil || lc == nil {
+		h.mu.Unlock()
+		h.out.emit(Event{
+			Type:           "wait_direct_result",
+			RequestID:      requestID,
+			TargetIP:       canonicalIP,
+			ConnectionMode: "idle",
+		})
+		return
+	}
+	h.watchWG.Add(1)
+	h.mu.Unlock()
+
+	pollInterval := h.waitDirectInterval
+	if pollInterval <= 0 {
+		pollInterval = defaultWaitDirectInterval
+	}
+
+	go func() {
+		defer h.watchWG.Done()
+
+		st, _ := h.refreshStatusIfChanged()
+		mode, relay, directFamily := peerConnectionDetails(st, canonicalIP)
+		if mode == "direct" || timeoutMs == 0 {
+			h.out.emit(Event{
+				Type:           "wait_direct_result",
+				RequestID:      requestID,
+				TargetIP:       canonicalIP,
+				ConnectionMode: mode,
+				Relay:          relay,
+				DirectIPFamily: directFamily,
+			})
+			return
+		}
+
+		waitCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutMs)*time.Millisecond)
+		defer cancel()
+
+		pingDone := make(chan struct{}, 1)
+		h.mu.Lock()
+		if h.ctx == ctx && h.lc == lc {
+			h.watchWG.Add(1)
+			h.mu.Unlock()
+			go func() {
+				defer h.watchWG.Done()
+				_, _ = lc.Ping(waitCtx, parsed, tailcfg.PingDisco)
+				select {
+				case pingDone <- struct{}{}:
+				default:
+				}
+			}()
+		} else {
+			h.mu.Unlock()
+		}
+
+		ticker := time.NewTicker(pollInterval)
+		defer ticker.Stop()
+
+		emitResult := func(m, r, fam string) {
+			h.out.emit(Event{
+				Type:           "wait_direct_result",
+				RequestID:      requestID,
+				TargetIP:       canonicalIP,
+				ConnectionMode: m,
+				Relay:          r,
+				DirectIPFamily: fam,
+			})
+		}
+
+		for {
+			select {
+			case <-pingDone:
+				st, _ = h.refreshStatusIfChanged()
+				mode, relay, directFamily = peerConnectionDetails(st, canonicalIP)
+				if mode == "direct" {
+					emitResult(mode, relay, directFamily)
+					return
+				}
+			case <-ticker.C:
+				st, _ = h.refreshStatusIfChanged()
+				mode, relay, directFamily = peerConnectionDetails(st, canonicalIP)
+				if mode == "direct" {
+					emitResult(mode, relay, directFamily)
+					return
+				}
+			case <-waitCtx.Done():
+				if ctx.Err() == nil {
+					st, _ = h.refreshStatusIfChanged()
+					mode, relay, directFamily = peerConnectionDetails(st, canonicalIP)
+				}
+				emitResult(mode, relay, directFamily)
+				return
+			}
+		}
+	}()
+}
+
+func peerConnectionDetails(st *ipnstate.Status, canonicalIP string) (mode, relay, directFamily string) {
+	if st == nil || canonicalIP == "" {
+		return "idle", "", ""
+	}
+	for _, peer := range st.Peer {
+		if peer == nil {
+			continue
+		}
+		matched := false
+		for _, ip := range peer.TailscaleIPs {
+			if ip.IsValid() && ip.String() == canonicalIP {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			continue
+		}
+		curAddr := strings.TrimSpace(peer.CurAddr)
+		relayCode := strings.TrimSpace(peer.Relay)
+		if peer.Active {
+			if curAddr != "" {
+				return "direct", "", DirectAddrIPFamily(curAddr)
+			}
+			if relayCode != "" {
+				return "relay", relayCode, ""
+			}
+		}
+		return "idle", "", ""
+	}
+	return "idle", "", ""
+}
+
+func allTargetsDirectInStatus(st *ipnstate.Status, targets map[string]struct{}) bool {
+	if st == nil || len(targets) == 0 {
+		return false
+	}
+	for ip := range targets {
+		mode, _, _ := peerConnectionDetails(st, ip)
+		if mode != "direct" {
+			return false
+		}
+	}
+	return true
+}
+
+func parseUniqueIPs(raw []string) []netip.Addr {
+	seen := make(map[string]struct{}, len(raw))
+	out := make([]netip.Addr, 0, len(raw))
+	for _, s := range raw {
+		addr, err := netip.ParseAddr(strings.TrimSpace(s))
+		if err != nil || !addr.IsValid() {
+			continue
+		}
+		key := addr.String()
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, addr)
+	}
+	return out
+}
+
+func addrsToStrings(addrs []netip.Addr) []string {
+	out := make([]string, len(addrs))
+	for i, a := range addrs {
+		out[i] = a.String()
+	}
+	return out
 }
 
 func extractPeers(st *ipnstate.Status) []PeerInfo {
@@ -746,19 +1167,26 @@ func (h *helper) stop() {
 	h.proxyMu.Lock()
 	h.mu.Lock()
 	cancel := h.cancel
+	burstCancel := h.burstCancel
 	srv := h.server
 	proxy := h.proxy
 	outbound := h.outbound
 	hostingEnabled := h.hostingEnabled
 	h.ctx = nil
 	h.cancel = nil
+	h.burstCancel = nil
+	h.warmupLastPing = nil
 	h.server = nil
 	h.lc = nil
 	h.wgPort = 0
 	h.lastAuth = ""
+	h.lastStatusJSON = ""
 	h.lastPeersJSON = ""
 	h.mu.Unlock()
 
+	if burstCancel != nil {
+		burstCancel()
+	}
 	if cancel != nil {
 		cancel()
 	}
@@ -778,7 +1206,8 @@ func (h *helper) stop() {
 }
 
 func (h *helper) handleCommand(cmd Command) bool {
-	switch cmd.Type {
+	cmdType := cmd.commandType()
+	switch cmdType {
 	case "start":
 		h.start(cmd)
 	case "set_hosting":
@@ -787,6 +1216,10 @@ func (h *helper) handleCommand(cmd Command) bool {
 		h.refreshPeers(true)
 	case "probe_host":
 		h.probeHost(cmd)
+	case "warmup":
+		h.warmup(cmd)
+	case "wait_direct":
+		h.waitDirect(cmd)
 	case "select_target":
 		h.selectTarget(cmd)
 	case "set_target_rtsp_key":
@@ -803,7 +1236,7 @@ func (h *helper) handleCommand(cmd Command) bool {
 		h.stop()
 		return true
 	default:
-		h.emitError(fmt.Errorf("unknown command %q", cmd.Type))
+		h.emitError(fmt.Errorf("unknown command %q", cmdType))
 	}
 	return false
 }
