@@ -79,6 +79,12 @@ const DISPLAY_MODE_LABELS = {
   secondary: 'displayModeSecondary',
   extend: 'displayModeExtend'
 };
+const QUALITY_PRESET_DESCS = {
+  auto: 'encodingQualityPresetAutoDesc',
+  low_latency: 'encodingQualityPresetLowLatencyDesc',
+  balanced: 'encodingQualityPresetBalancedDesc',
+  high_quality: 'encodingQualityPresetHighQualityDesc'
+};
 
 const listData = new WeakMap();
 const pairDialog = byId('pair-dialog');
@@ -123,6 +129,9 @@ let editingApplication;
 let activeClientPair = null;
 let activeLaunchDevice = null;
 let lastShownPlayerError = '';
+let lastShownRelayNoticeKey = '';
+let activeNoticeKey = '';
+let activeNoticeTone = 'error';
 let customResolutionEditing = false;
 let clientSettingsFeedback = { key: '', text: '', isError: false };
 let currentLogSource = 'all';
@@ -149,6 +158,10 @@ function updateLanguage() {
   if (clientSettingsFeedback.key) {
     setStatusMessage('client-settings-feedback', t(clientSettingsFeedback.key));
   }
+  const notice = byId('action-notice');
+  if (activeNoticeKey && notice && !notice.hidden) {
+    showNotice(t(activeNoticeKey), { tone: activeNoticeTone, key: activeNoticeKey });
+  }
 }
 
 function setText(id, text) {
@@ -163,10 +176,20 @@ function setStatusMessage(id, message) {
   target.hidden = !message;
 }
 
-function showError(message) {
+function showNotice(message, { tone = 'error', key = '' } = {}) {
+  activeNoticeKey = message ? key : '';
+  activeNoticeTone = message ? tone : 'error';
   setText('action-message', message);
   const notice = byId('action-notice');
-  if (notice) notice.hidden = !message;
+  if (notice) {
+    notice.className = tone === 'info' ? 'notice notice-info' : 'notice';
+    notice.setAttribute('role', tone === 'info' ? 'status' : 'alert');
+    notice.hidden = !message;
+  }
+}
+
+function showError(message) {
+  showNotice(message, { tone: 'error' });
 }
 
 function errorText(error) {
@@ -183,7 +206,7 @@ function setBreadcrumb() {
 }
 
 function showPage(page) {
-  if (!pageTitles[page]) return;
+  if (!pageTitles[page] || page === currentPage) return;
   currentPage = page;
   for (const other of navButtons) {
     if (other.dataset.page === page) other.setAttribute('aria-current', 'page');
@@ -191,6 +214,7 @@ function showPage(page) {
   }
   for (const panel of panels) panel.hidden = panel.dataset.panel !== page;
   setBreadcrumb();
+  if (currentPage === 'devices') void api?.warmupRemoteDevices?.()?.catch?.(() => {});
   if (currentPage === 'host' && currentHostTab === 'apps') void refreshApplications();
 }
 
@@ -330,8 +354,26 @@ function renderDevicesDashboard(snapshot) {
       setText('player-status-text', t(playerState.phase === 'streaming' ? 'playerStreaming' : 'playerConnecting', { target }));
       const stats = playerState.stats;
       setText('player-stats', stats ? `${stats.width}×${stats.height} · ${Math.round(stats.decodedFps || stats.fps)} FPS · ${stats.rttMs} ms` : '');
+      const relayKey = playerState.relayBitrateCapped
+        ? 'relayBitrateCappedNotice'
+        : (playerState.relayMode ? 'relayActiveNotice' : '');
+      setStatusMessage('player-relay-note', relayKey ? t(relayKey) : '');
+      if (relayKey) {
+        if (relayKey !== lastShownRelayNoticeKey) {
+          lastShownRelayNoticeKey = relayKey;
+          showNotice(t(relayKey), { tone: 'info', key: relayKey });
+        }
+      } else {
+        lastShownRelayNoticeKey = '';
+      }
       const stopBtn = byId('stop-remote-stream');
       if (stopBtn) stopBtn.disabled = busy;
+    } else {
+      setStatusMessage('player-relay-note', '');
+      lastShownRelayNoticeKey = '';
+      if (activeNoticeKey === 'relayBitrateCappedNotice' || activeNoticeKey === 'relayActiveNotice') {
+        showNotice('');
+      }
     }
   }
 
@@ -837,9 +879,17 @@ function renderStream(snapshot) {
     for (const name of ['encoder', 'maxBitrateMbps', 'hevc', 'av1']) {
       fields[name].value = snapshot.settings[name];
     }
+    if (fields.encodingQualityPreset) {
+      fields.encodingQualityPreset.value = snapshot.settings.encodingQualityPreset || 'auto';
+    }
     fields.audio.checked = snapshot.settings.audio;
+    if (fields.adaptiveStreaming) {
+      fields.adaptiveStreaming.checked = snapshot.settings.adaptiveStreaming !== false;
+    }
     source.value = configured ? 'configured' : snapshot.outputId ? 'virtual' : 'primary';
   }
+  const activePreset = fields.encodingQualityPreset?.value || snapshot.settings?.encodingQualityPreset || 'auto';
+  setText('encoding-quality-preset-note', t(QUALITY_PRESET_DESCS[activePreset] ?? 'encodingQualityPresetAutoDesc'));
   setText('stream-feedback', t(!active ? 'startServiceForSettings' : streamDirty ? 'settingsDirty'
     : streamApplied ? 'settingsApplied' : 'settingsApplyOnSave'));
 }
@@ -1582,19 +1632,23 @@ byId('pin-form').addEventListener('submit', async (event) => {
   if (success && pairDialog.open) pairDialog.close();
 });
 
-byId('stream-form').addEventListener('input', () => {
+function markStreamFormDirty() {
   streamDirty = true;
   streamApplied = false;
-  renderStream(state);
-});
+  if (state) renderStream(state);
+}
+byId('stream-form').addEventListener('input', markStreamFormDirty);
+byId('stream-form').addEventListener('change', markStreamFormDirty);
 byId('stream-form').addEventListener('submit', (event) => {
   event.preventDefault();
   const changes = {
     encoder: fields.encoder.value,
+    encodingQualityPreset: fields.encodingQualityPreset?.value || 'auto',
     maxBitrateMbps: Number(fields.maxBitrateMbps.value),
     hevc: fields.hevc.value,
     av1: fields.av1.value,
-    audio: fields.audio.checked
+    audio: fields.audio.checked,
+    adaptiveStreaming: fields.adaptiveStreaming ? fields.adaptiveStreaming.checked : true
   };
   const selected = byId('source');
   if (!selected.disabled && selected.value === 'primary' && state.outputId) changes.source = 'primary';
@@ -1869,7 +1923,11 @@ byId('restart-engine-permissions')?.addEventListener('click', restartPermissionE
 if (api) {
   const unsubscribe = api.onState(receiveState);
   window.addEventListener('pagehide', () => unsubscribe(), { once: true });
-  void run(() => api.getState());
+  void run(() => api.getState()).then((ok) => {
+    if (ok && currentPage === 'devices') {
+      void api?.warmupRemoteDevices?.()?.catch?.(() => {});
+    }
+  });
 } else {
   render();
   setText('host-phase', t('connectionFailed'));

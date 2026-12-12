@@ -757,7 +757,8 @@ namespace {
       // No-op for unit tests.
     }
 
-    bool reconfigure_bitrate(int bitrate_kbps) override {
+    bool reconfigure_bitrate(int bitrate_kbps, bool force_idr = false) override {
+      (void) force_idr;
       ++reconfigure_calls;
       last_bitrate_kbps = bitrate_kbps;
       return allow_in_place;

@@ -104,6 +104,7 @@ namespace {
       "hdr": true,
       "riKeyHex": "0123456789ABCDEF0123456789ABCDEF",
       "riKeyId": 305419896,
+      "route": "LAN",
       "packetSize": 1392,
       "captureSystemKeys": true,
       "mouseMode": "ABSOLUTE",
@@ -128,6 +129,7 @@ namespace {
     CHECK(cmd.start.hdr);
     CHECK(cmd.start.ri_key[0] == 0x01 && cmd.start.ri_key[7] == 0xEF && cmd.start.ri_key[15] == 0xEF);
     CHECK(cmd.start.ri_key_id == 0x12345678U);
+    CHECK(cmd.start.route == "lan");
     CHECK(cmd.start.packet_size == 1392);
     CHECK(cmd.start.capture_system_keys);
     CHECK(cmd.start.mouse_mode == "absolute");
@@ -145,7 +147,8 @@ namespace {
     CHECK(cmd.start.codec == "auto");
     CHECK(!cmd.start.hdr);
     CHECK(cmd.start.mouse_mode == "relative");
-    CHECK(cmd.start.packet_size == 1024);
+    CHECK(cmd.start.route == "auto");
+    CHECK(cmd.start.packet_size == 0);
     CHECK(!cmd.start.capture_system_keys);
     CHECK(!cmd.start.fullscreen);
 
@@ -196,6 +199,11 @@ namespace {
     std::string bad_hdr =
       R"({"type":"start","hostAddress":"127.0.0.1","rtspSessionUrl":"rtsp://127.0.0.1:48010","riKeyHex":"00112233445566778899AABBCCDDEEFF","hdr":"yes"})";
     CHECK(!parse_ipc_command(bad_hdr, cmd, code, msg));
+    CHECK(code == "INVALID_START_PARAMS");
+
+    std::string bad_route =
+      R"({"type":"start","hostAddress":"127.0.0.1","rtspSessionUrl":"rtsp://127.0.0.1:48010","riKeyHex":"00112233445566778899AABBCCDDEEFF","route":"bluetooth"})";
+    CHECK(!parse_ipc_command(bad_route, cmd, code, msg));
     CHECK(code == "INVALID_START_PARAMS");
   }
 
@@ -349,6 +357,73 @@ namespace {
     CHECK((hdr_sc.supportedVideoFormats & VIDEO_FORMAT_AV1_MAIN10) != 0);
     CHECK(hdr_sc.colorSpace == COLORSPACE_REC_2020);
     CHECK(hdr_sc.colorRange == COLOR_RANGE_LIMITED);
+
+    // Tailscale loopback proxy (127.0.0.1) MUST use STREAM_CFG_REMOTE + 1024B packets even if 1392B was requested
+    StartCommand ts_proxy_cmd;
+    ts_proxy_cmd.host_address = "127.0.0.1";
+    ts_proxy_cmd.rtsp_session_url = "rtsp://127.0.0.1:52010";
+    ts_proxy_cmd.route = "tailscale";
+    ts_proxy_cmd.packet_size = 1392;
+    STREAM_CONFIGURATION ts_proxy_sc {};
+    populate_stream_configuration(ts_proxy_cmd, ts_proxy_sc);
+    CHECK(is_remote_stream_route(ts_proxy_cmd));
+    CHECK(ts_proxy_sc.streamingRemotely == STREAM_CFG_REMOTE);
+    CHECK(ts_proxy_sc.packetSize == kRemotePacketSize);
+
+    // Loopback proxy without explicit route must still resolve to STREAM_CFG_REMOTE + 1024B (never misclassified as LAN)
+    StartCommand loopback_auto_cmd;
+    loopback_auto_cmd.host_address = "127.0.0.1";
+    loopback_auto_cmd.route = "auto";
+    STREAM_CONFIGURATION loopback_auto_sc {};
+    populate_stream_configuration(loopback_auto_cmd, loopback_auto_sc);
+    CHECK(is_remote_stream_route(loopback_auto_cmd));
+    CHECK(loopback_auto_sc.streamingRemotely == STREAM_CFG_REMOTE);
+    CHECK(loopback_auto_sc.packetSize == kRemotePacketSize);
+
+    // Direct Tailscale CGNAT IPv4 and Tailscale ULA IPv6 resolve to STREAM_CFG_REMOTE + 1024B
+    StartCommand ts_cgnat_cmd;
+    ts_cgnat_cmd.host_address = "100.100.12.34";
+    ts_cgnat_cmd.route = "manual";
+    STREAM_CONFIGURATION ts_cgnat_sc {};
+    populate_stream_configuration(ts_cgnat_cmd, ts_cgnat_sc);
+    CHECK(ts_cgnat_sc.streamingRemotely == STREAM_CFG_REMOTE);
+    CHECK(ts_cgnat_sc.packetSize == kRemotePacketSize);
+
+    StartCommand ts_ula_cmd;
+    ts_ula_cmd.host_address = "[fd7a:115c:a1e0::42]";
+    ts_ula_cmd.route = "auto";
+    STREAM_CONFIGURATION ts_ula_sc {};
+    populate_stream_configuration(ts_ula_cmd, ts_ula_sc);
+    CHECK(ts_ula_sc.streamingRemotely == STREAM_CFG_REMOTE);
+    CHECK(ts_ula_sc.packetSize == kRemotePacketSize);
+
+    // Public WAN address resolves to STREAM_CFG_REMOTE + 1024B
+    StartCommand wan_cmd;
+    wan_cmd.host_address = "203.0.113.10";
+    wan_cmd.route = "manual";
+    STREAM_CONFIGURATION wan_sc {};
+    populate_stream_configuration(wan_cmd, wan_sc);
+    CHECK(wan_sc.streamingRemotely == STREAM_CFG_REMOTE);
+    CHECK(wan_sc.packetSize == kRemotePacketSize);
+
+    // Direct LAN connection (explicit route or RFC1918 auto) keeps STREAM_CFG_LOCAL + 1392B packets
+    StartCommand lan_cmd;
+    lan_cmd.host_address = "192.168.1.28";
+    lan_cmd.route = "lan";
+    STREAM_CONFIGURATION lan_sc {};
+    populate_stream_configuration(lan_cmd, lan_sc);
+    CHECK(!is_remote_stream_route(lan_cmd));
+    CHECK(lan_sc.streamingRemotely == STREAM_CFG_LOCAL);
+    CHECK(lan_sc.packetSize == kLanPacketSize);
+
+    StartCommand lan_auto_cmd;
+    lan_auto_cmd.host_address = "10.0.0.42";
+    lan_auto_cmd.route = "auto";
+    STREAM_CONFIGURATION lan_auto_sc {};
+    populate_stream_configuration(lan_auto_cmd, lan_auto_sc);
+    CHECK(!is_remote_stream_route(lan_auto_cmd));
+    CHECK(lan_auto_sc.streamingRemotely == STREAM_CFG_LOCAL);
+    CHECK(lan_auto_sc.packetSize == kLanPacketSize);
   }
 
   /**

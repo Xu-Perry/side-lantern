@@ -75,10 +75,12 @@ namespace nvenc {
      * @brief Reconfigure the active encoder target bitrate in place without reopening the session.
      *
      * @param bitrate_kbps Target video bitrate in kilobits per second before host ceiling clamping.
+     * @param force_idr True to request an immediate IDR frame (e.g. manual override); false for smooth ABR steps.
      * @return `true` on success, `false` to fall back to rebuilding the encoder.
      */
-    virtual bool reconfigure_bitrate(int bitrate_kbps) {
+    virtual bool reconfigure_bitrate(int bitrate_kbps, bool force_idr = false) {
       (void) bitrate_kbps;
+      (void) force_idr;
       return false;
     }
   };

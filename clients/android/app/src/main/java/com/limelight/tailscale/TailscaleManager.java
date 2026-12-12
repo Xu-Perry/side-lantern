@@ -21,6 +21,7 @@ import android.widget.Toast;
 import com.limelight.LimeLog;
 import com.limelight.R;
 import com.limelight.nvstream.http.ComputerDetails;
+import com.limelight.nvstream.http.PairingManager;
 import com.sidelantern.tsnet.tsnetmobile.Client;
 import com.sidelantern.tsnet.tsnetmobile.EventListener;
 import com.sidelantern.tsnet.tsnetmobile.Tsnetmobile;
@@ -33,8 +34,13 @@ import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.util.Arrays;
+import java.util.Collection;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -79,10 +85,14 @@ public final class TailscaleManager {
 
     private static volatile TailscaleManager instance;
 
-    private static final AtomicBoolean reflectionResolved = new AtomicBoolean(false);
+    private static final Object reflectionLock = new Object();
+    private static volatile boolean reflectionResolved = false;
     private static volatile Method resumeMethod;
     private static volatile Method probeHostMethod;
     private static volatile Method markStaleMethod;
+    private static volatile Method warmupPeersMethod;
+    private static volatile Method waitForDirectMethod;
+    private static volatile boolean waitForDirectTakesInt = false;
 
     private final Context appContext;
     private final SharedPreferences prefs;
@@ -99,6 +109,8 @@ public final class TailscaleManager {
 
     private final ConcurrentHashMap<String, TailscaleState.PeerBinding> peerBindings = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, TailscaleState.RouteInfo> hostRoutes = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Long> peerGraceUntilElapsedMs = new ConcurrentHashMap<>();
+    private volatile long directGraceUntilElapsedMs = 0L;
 
     private final AtomicBoolean lifecycleRegistered = new AtomicBoolean(false);
     private final AtomicBoolean networkCallbackRegistered = new AtomicBoolean(false);
@@ -358,6 +370,7 @@ public final class TailscaleManager {
         if (!isEnabled()) {
             return;
         }
+        beginDirectOptimizationGrace();
         if (!started || client == null) {
             startIfEnabled();
         } else if (needsRecovery || TailscaleState.PHASE_ERROR.equals(state.phase)) {
@@ -456,6 +469,11 @@ public final class TailscaleManager {
             TailscaleState current = state;
             if (current.isRunning()) {
                 needsRecovery = false;
+                beginDirectOptimizationGrace();
+                Set<String> boundIps = collectPairedTailscaleIps(null);
+                if (!boundIps.isEmpty()) {
+                    warmupPeers(boundIps);
+                }
                 return true;
             }
             if (current.needsLogin()
@@ -529,6 +547,7 @@ public final class TailscaleManager {
         executor.execute(() -> {
             synchronized (clientLock) {
                 needsRecovery = false;
+                clearDirectOptimizationGrace();
                 clearTargetMetadata(true);
                 clearAllTailscaleRoutes();
                 if (client == null) {
@@ -559,6 +578,255 @@ public final class TailscaleManager {
                 }
             }
         });
+    }
+
+    /**
+     * Triggers non-blocking DISCO P2P pre-warming for the given Tailscale peer IPs and
+     * extends the 2-second direct-optimization grace window for smooth UI transitions.
+     * Falls back gracefully when running against an older tsnet-mobile.aar lacking warmupPeers.
+     */
+    public void warmupPeers(Collection<String> ips) {
+        if (!isEnabled() || ips == null || ips.isEmpty()) {
+            return;
+        }
+        final String csv = TailscaleFastP2pHelper.formatWarmupIpsCsv(ips);
+        if (csv.isEmpty()) {
+            return;
+        }
+        beginDirectOptimizationGraceForIps(Arrays.asList(csv.split(",")));
+        executor.execute(() -> invokeWarmupPeersQuietly(csv));
+    }
+
+    /**
+     * Synchronously waits up to {@code timeoutMs} (clamped to [0, 3000] ms) for the given
+     * Tailscale peer to reach direct P2P mode. Must only be called on a background thread.
+     * Falls back gracefully when running against an older tsnet-mobile.aar lacking waitForDirect.
+     */
+    public String waitForDirect(String targetIp, int timeoutMs) {
+        if (targetIp == null || targetIp.trim().isEmpty()) {
+            return TailscaleState.MODE_IDLE;
+        }
+        final String safeIp = targetIp.trim();
+        final int safeTimeout = TailscaleFastP2pHelper.clampWaitDirectTimeoutMs(timeoutMs);
+
+        TailscaleState current = state;
+        String currentMode = TailscaleFastP2pHelper.resolvePeerConnectionMode(current, safeIp);
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            LimeLog.warning("Tailscale waitForDirect(" + safeIp
+                    + ") called on main thread; returning current mode immediately");
+            return currentMode;
+        }
+        if (TailscaleState.MODE_DIRECT.equals(currentMode)) {
+            return TailscaleState.MODE_DIRECT;
+        }
+        if (!isEnabled() || current == null || !current.isRunning()) {
+            return currentMode;
+        }
+
+        Client localClient;
+        synchronized (clientLock) {
+            localClient = client;
+        }
+        if (localClient == null) {
+            return currentMode;
+        }
+
+        ensureReflectionResolved();
+        Method waitMethod = waitForDirectMethod;
+        if (waitMethod != null) {
+            try {
+                Object result = waitForDirectTakesInt
+                        ? waitMethod.invoke(localClient, safeIp, safeTimeout)
+                        : waitMethod.invoke(localClient, safeIp, (long) safeTimeout);
+                try {
+                    String latestJson = localClient.getStateJSON();
+                    if (latestJson != null && !latestJson.isEmpty()) {
+                        publishState(TailscaleState.parse(latestJson));
+                    }
+                } catch (Exception ignored) {
+                }
+                if (result instanceof String) {
+                    String mode = TailscaleFastP2pHelper.normalizeMode((String) result);
+                    if (!mode.isEmpty()) {
+                        return mode;
+                    }
+                }
+                return TailscaleFastP2pHelper.resolvePeerConnectionMode(state, safeIp);
+            } catch (InvocationTargetException e) {
+                Throwable cause = e.getCause();
+                LimeLog.warning("Tailscale waitForDirect(" + safeIp + ") failed: "
+                        + (cause != null ? cause.getMessage() : e.getMessage()));
+            } catch (Exception e) {
+                LimeLog.warning("Tailscale waitForDirect reflection error: " + e.getMessage());
+            }
+        }
+
+        // Fallback for older tsnet-mobile.aar lacking waitForDirect(): refresh peers once.
+        try {
+            localClient.refreshPeers();
+            publishState(TailscaleState.parse(localClient.getStateJSON()));
+        } catch (Exception e) {
+            LimeLog.warning("Tailscale waitForDirect fallback refreshPeers failed: " + e.getMessage());
+        }
+        return TailscaleFastP2pHelper.resolvePeerConnectionMode(state, safeIp);
+    }
+
+    public void beginDirectOptimizationGrace() {
+        long now = SystemClock.elapsedRealtime();
+        directGraceUntilElapsedMs = TailscaleFastP2pHelper.computeGraceDeadlineMs(directGraceUntilElapsedMs, now);
+    }
+
+    private void beginDirectOptimizationGraceForIps(Collection<String> ips) {
+        long now = SystemClock.elapsedRealtime();
+        TailscaleFastP2pHelper.recordPeerGraceDeadlines(peerGraceUntilElapsedMs, ips, now);
+    }
+
+    private void clearDirectOptimizationGrace() {
+        directGraceUntilElapsedMs = 0L;
+        peerGraceUntilElapsedMs.clear();
+    }
+
+    private long getEffectiveGraceDeadlineMs(String peerIp) {
+        Long peerDeadline = (peerIp != null && !peerIp.trim().isEmpty())
+                ? peerGraceUntilElapsedMs.get(peerIp.trim())
+                : null;
+        return TailscaleFastP2pHelper.resolveEffectiveGraceDeadlineMs(directGraceUntilElapsedMs, peerDeadline);
+    }
+
+    public boolean isInDirectOptimizationGrace(String peerIp, long nowElapsedMs) {
+        return TailscaleFastP2pHelper.isInDirectOptimizationGrace(getEffectiveGraceDeadlineMs(peerIp), nowElapsedMs);
+    }
+
+    public long getDirectGraceRemainingMs(String peerIp) {
+        return getDirectGraceRemainingMs(peerIp, SystemClock.elapsedRealtime());
+    }
+
+    public long getDirectGraceRemainingMs(String peerIp, long nowElapsedMs) {
+        return TailscaleFastP2pHelper.remainingGraceMs(getEffectiveGraceDeadlineMs(peerIp), nowElapsedMs);
+    }
+
+    public boolean isOptimizingDirect(ComputerDetails computer) {
+        return isOptimizingDirect(computer, SystemClock.elapsedRealtime());
+    }
+
+    public boolean isOptimizingDirect(ComputerDetails computer, long nowElapsedMs) {
+        if (computer == null || computer.state != ComputerDetails.State.ONLINE) {
+            return false;
+        }
+        if (getHostRoute(computer.uuid) != TailscaleState.HostRoute.TAILSCALE_RELAY) {
+            return false;
+        }
+        String peerIp = resolvePeerIpForComputer(computer);
+        return isInDirectOptimizationGrace(peerIp, nowElapsedMs);
+    }
+
+    public String getPeerConnectionMode(String peerIp) {
+        return TailscaleFastP2pHelper.resolvePeerConnectionMode(state, peerIp);
+    }
+
+    public String resolvePeerIpForComputer(ComputerDetails computer) {
+        if (computer == null) {
+            return "";
+        }
+        if (computer.activeAddress != null && TailscaleState.isTailscaleIp(computer.activeAddress.address)) {
+            return computer.activeAddress.address.trim();
+        }
+        TailscaleState.Peer matched = findMatchingOnlinePeerForHost(computer);
+        if (matched != null && !matched.ip.isEmpty()) {
+            return matched.ip;
+        }
+        String persisted = getPersistedTailscaleIp(computer.uuid);
+        if (!persisted.isEmpty()) {
+            return persisted;
+        }
+        if (isLoopbackTargetForUuid(computer.uuid) && activeTargetIp != null && !activeTargetIp.isEmpty()) {
+            return activeTargetIp;
+        }
+        if (computer.manualAddress != null && TailscaleState.isTailscaleIp(computer.manualAddress.address)) {
+            return computer.manualAddress.address.trim();
+        }
+        return "";
+    }
+
+    public String resolveTailscaleIpForHost(String uuid, String hostAddress) {
+        boolean hostRouteIsTailscale = uuid != null && !uuid.isEmpty() && getHostRoute(uuid).isTailscale();
+        return TailscaleFastP2pHelper.resolveTailscaleTargetIp(
+                hostAddress,
+                hostRouteIsTailscale,
+                isLoopbackTargetForUuid(uuid),
+                activeTargetIp,
+                getPersistedTailscaleIp(uuid));
+    }
+
+    /**
+     * Collects known Tailscale IPs for paired hosts (plus persisted peer bindings not explicitly
+     * marked unpaired) so foreground/device-list triggers can pre-warm DISCO paths.
+     */
+    public Set<String> collectPairedTailscaleIps(Collection<ComputerDetails> computers) {
+        Set<String> ips = new LinkedHashSet<>();
+        Set<String> unpairedUuids = new LinkedHashSet<>();
+        if (computers != null) {
+            for (ComputerDetails c : computers) {
+                if (c == null) {
+                    continue;
+                }
+                if (c.pairState != PairingManager.PairState.PAIRED) {
+                    if (c.uuid != null && !c.uuid.isEmpty()) {
+                        unpairedUuids.add(c.uuid);
+                    }
+                    continue;
+                }
+                String ip = resolvePeerIpForComputer(c);
+                if (!ip.isEmpty()) {
+                    ips.add(ip);
+                }
+            }
+        }
+        for (Map.Entry<String, TailscaleState.PeerBinding> entry : peerBindings.entrySet()) {
+            if (unpairedUuids.contains(entry.getKey())) {
+                continue;
+            }
+            TailscaleState.PeerBinding binding = entry.getValue();
+            if (binding != null && !binding.ip.isEmpty()) {
+                ips.add(binding.ip);
+            }
+        }
+        if (activeTargetIp != null && !activeTargetIp.isEmpty()
+                && (activeTargetUuid == null || !unpairedUuids.contains(activeTargetUuid))) {
+            ips.add(activeTargetIp);
+        }
+        return ips;
+    }
+
+    private void invokeWarmupPeersQuietly(String csv) {
+        Client localClient;
+        synchronized (clientLock) {
+            localClient = client;
+        }
+        if (localClient == null || !state.isRunning()) {
+            return;
+        }
+        ensureReflectionResolved();
+        Method warmup = warmupPeersMethod;
+        if (warmup != null) {
+            try {
+                warmup.invoke(localClient, csv);
+                return;
+            } catch (InvocationTargetException e) {
+                Throwable cause = e.getCause();
+                LimeLog.warning("Tailscale warmupPeers failed: "
+                        + (cause != null ? cause.getMessage() : e.getMessage()));
+            } catch (Exception e) {
+                LimeLog.warning("Tailscale warmupPeers reflection error: " + e.getMessage());
+            }
+        }
+        // Fallback for older tsnet-mobile.aar lacking warmupPeers(): refresh peers once.
+        try {
+            localClient.refreshPeers();
+            publishState(TailscaleState.parse(localClient.getStateJSON()));
+        } catch (Exception e) {
+            LimeLog.warning("Tailscale warmup fallback refreshPeers failed: " + e.getMessage());
+        }
     }
 
     /**
@@ -1063,6 +1331,7 @@ public final class TailscaleManager {
     private void stopLocked() {
         synchronized (clientLock) {
             started = false;
+            clearDirectOptimizationGrace();
             clearTargetMetadata(true);
             if (client != null) {
                 try {
@@ -1110,23 +1379,48 @@ public final class TailscaleManager {
     }
 
     private static void ensureReflectionResolved() {
-        if (!reflectionResolved.compareAndSet(false, true)) {
+        if (reflectionResolved) {
             return;
         }
-        try {
-            resumeMethod = Client.class.getMethod("resume");
-        } catch (NoSuchMethodException ignored) {
-            resumeMethod = null;
-        }
-        try {
-            probeHostMethod = Client.class.getMethod("probeHost", String.class, long.class, long.class);
-        } catch (NoSuchMethodException ignored) {
-            probeHostMethod = null;
-        }
-        try {
-            markStaleMethod = Client.class.getMethod("markStale");
-        } catch (NoSuchMethodException ignored) {
-            markStaleMethod = null;
+        synchronized (reflectionLock) {
+            if (reflectionResolved) {
+                return;
+            }
+            try {
+                resumeMethod = Client.class.getMethod("resume");
+            } catch (NoSuchMethodException ignored) {
+                resumeMethod = null;
+            }
+            try {
+                probeHostMethod = Client.class.getMethod("probeHost", String.class, long.class, long.class);
+            } catch (NoSuchMethodException ignored) {
+                probeHostMethod = null;
+            }
+            try {
+                markStaleMethod = Client.class.getMethod("markStale");
+            } catch (NoSuchMethodException ignored) {
+                markStaleMethod = null;
+            }
+            try {
+                warmupPeersMethod = Client.class.getMethod("warmupPeers", String.class);
+            } catch (NoSuchMethodException ignored) {
+                warmupPeersMethod = null;
+            }
+            try {
+                Method waitLong = Client.class.getMethod("waitForDirect", String.class, long.class);
+                waitForDirectTakesInt = false;
+                waitForDirectMethod = waitLong;
+            } catch (NoSuchMethodException ignored) {
+                try {
+                    Method waitInt = Client.class.getMethod("waitForDirect", String.class, int.class);
+                    waitForDirectTakesInt = true;
+                    waitForDirectMethod = waitInt;
+                } catch (NoSuchMethodException ignored2) {
+                    waitForDirectTakesInt = false;
+                    waitForDirectMethod = null;
+                }
+            }
+            reflectionResolved = true;
         }
     }
 
@@ -1146,11 +1440,53 @@ public final class TailscaleManager {
         }
     }
 
+    private void syncTailscaleHostRoutes(TailscaleState current) {
+        if (current == null || !current.isRunning() || current.peers.isEmpty()) {
+            return;
+        }
+        for (Map.Entry<String, TailscaleState.RouteInfo> entry : hostRoutes.entrySet()) {
+            String uuid = entry.getKey();
+            TailscaleState.RouteInfo existing = entry.getValue();
+            if (existing == null || !existing.route.isTailscale()) {
+                continue;
+            }
+            TailscaleState.Peer matched = findOnlinePeerByUuidOrTarget(uuid, current);
+            if (matched != null) {
+                TailscaleState.RouteInfo updated = TailscaleState.routeInfoForPeer(matched, current);
+                if (!updated.equals(existing)) {
+                    hostRoutes.put(uuid, updated);
+                }
+            }
+        }
+    }
+
+    private TailscaleState.Peer findOnlinePeerByUuidOrTarget(String uuid, TailscaleState current) {
+        TailscaleState.PeerBinding binding = getPeerBinding(uuid);
+        TailscaleState.Peer matched = TailscaleState.findMatchingOnlinePeer("", binding, current.peers);
+        if (matched != null) {
+            return matched;
+        }
+        if (uuid != null && uuid.equals(activeTargetUuid) && activeTargetIp != null && !activeTargetIp.isEmpty()) {
+            for (TailscaleState.Peer peer : current.peers) {
+                if (peer != null && peer.online && activeTargetIp.equals(peer.ip)) {
+                    return peer;
+                }
+            }
+        }
+        return null;
+    }
+
     private void publishState(TailscaleState next) {
-        this.state = next != null ? next : TailscaleState.stopped();
+        TailscaleState previous = this.state;
+        TailscaleState resolved = next != null ? next : TailscaleState.stopped();
+        this.state = resolved;
+        if (resolved.isRunning() && (previous == null || !previous.isRunning())) {
+            beginDirectOptimizationGrace();
+        }
+        syncTailscaleHostRoutes(resolved);
         mainHandler.post(() -> {
             for (Listener l : listeners) {
-                l.onTailscaleStateChanged(this.state);
+                l.onTailscaleStateChanged(resolved);
             }
         });
     }

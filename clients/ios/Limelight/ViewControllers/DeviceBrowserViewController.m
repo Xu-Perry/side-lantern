@@ -58,42 +58,57 @@ static UIButtonConfiguration *DBActionConfiguration(void) {
     return configuration;
 }
 
-static NSString *DBStatusTextForHost(TemporaryHost *host) {
+static TailscaleStatusBadgeKind DBStatusBadgeKindForHost(TemporaryHost *host, BOOL detailed) {
     TailscaleManager *tsManager = TailscaleManager.sharedManager;
-    if (host.state == StateOnline) {
-        TailscaleHostRoute route = [tsManager hostRouteForUUID:host.uuid];
-        NSString *relay = [tsManager hostRelayForUUID:host.uuid];
-        switch (route) {
-            case TailscaleHostRouteLAN:
-                return DBText(@"status.online_lan");
-            case TailscaleHostRouteTailscaleDirect:
-                return DBText(@"status.online_p2p");
-            case TailscaleHostRouteTailscaleRelay:
-                if (relay.length > 0) {
-                    return [NSString stringWithFormat:DBText(@"status.online_derp_region"), relay];
-                }
-                return DBText(@"status.online_derp");
-            case TailscaleHostRouteWAN:
-                return DBText(@"status.online_wan");
-            case TailscaleHostRouteNone:
-                return DBText(@"online");
+    TailscaleHostRoute route = [tsManager hostRouteForUUID:host.uuid];
+    BOOL inGrace = [tsManager isInDirectGraceWindow];
+    BOOL reconnecting = tsManager.enabled &&
+                        (tsManager.isRecovering ||
+                         tsManager.needsRecovery ||
+                         tsManager.state.phase == TailscalePhaseRecovering ||
+                         tsManager.state.phase == TailscalePhaseStarting);
+    return TailscaleResolveStatusBadgeKind(host.state == StateOnline,
+                                           host.state == StateOffline,
+                                           route,
+                                           inGrace,
+                                           detailed,
+                                           reconnecting);
+}
+
+static NSString *DBStatusTextForHost(TemporaryHost *host, BOOL detailed) {
+    TailscaleManager *tsManager = TailscaleManager.sharedManager;
+    TailscaleStatusBadgeKind kind = DBStatusBadgeKindForHost(host, detailed);
+    switch (kind) {
+        case TailscaleStatusBadgeOnlineLAN:
+            return DBText(@"status.online_lan");
+        case TailscaleStatusBadgeOnlineDirect:
+            return DBText(@"status.online_p2p");
+        case TailscaleStatusBadgeOptimizingDirect:
+            return DBText(@"status.online_optimizing_direct");
+        case TailscaleStatusBadgeOnlineRelayLimited:
+            return DBText(@"status.online_relay_limited");
+        case TailscaleStatusBadgeOnlineRelayDetailed: {
+            NSString *relay = [tsManager hostRelayForUUID:host.uuid];
+            if (relay.length > 0) {
+                return [NSString stringWithFormat:DBText(@"status.online_derp_region"), relay];
+            }
+            return DBText(@"status.online_derp");
         }
+        case TailscaleStatusBadgeOnlineWAN:
+            return DBText(@"status.online_wan");
+        case TailscaleStatusBadgeOnline:
+            return DBText(@"online");
+        case TailscaleStatusBadgeOffline:
+            return DBText(@"offline");
+        case TailscaleStatusBadgeReconnecting:
+            return DBText(@"reconnecting");
+        case TailscaleStatusBadgeConnecting:
+            return DBText(@"connecting");
     }
-    if (host.state == StateOffline) {
-        return DBText(@"offline");
-    }
-    if (tsManager.enabled &&
-        (tsManager.isRecovering ||
-         tsManager.needsRecovery ||
-         tsManager.state.phase == TailscalePhaseRecovering ||
-         tsManager.state.phase == TailscalePhaseStarting)) {
-        return DBText(@"reconnecting");
-    }
-    return DBText(@"connecting");
 }
 
 @interface DBStatusView : UIView
-- (void)update:(TemporaryHost *)host;
+- (void)update:(TemporaryHost *)host detailed:(BOOL)detailed;
 @end
 @implementation DBStatusView {
     UILabel *_label; UIView *_dot;
@@ -106,9 +121,20 @@ static NSString *DBStatusTextForHost(TemporaryHost *host) {
         _dot = [[UIView alloc] init]; _dot.layer.cornerRadius = 4; [self addSubview:_dot]; [self addSubview:_label];
     } return self;
 }
-- (void)update:(TemporaryHost *)host {
-    _label.text = DBStatusTextForHost(host);
-    _dot.backgroundColor = host.state == StateOnline ? UIColor.systemGreenColor : host.state == StateOffline ? UIColor.systemGrayColor : UIColor.systemOrangeColor;
+- (void)update:(TemporaryHost *)host detailed:(BOOL)detailed {
+    TailscaleStatusBadgeKind kind = DBStatusBadgeKindForHost(host, detailed);
+    _label.text = DBStatusTextForHost(host, detailed);
+    if (kind == TailscaleStatusBadgeOffline) {
+        _dot.backgroundColor = UIColor.systemGrayColor;
+    } else if (kind == TailscaleStatusBadgeOptimizingDirect ||
+               kind == TailscaleStatusBadgeOnlineRelayLimited ||
+               kind == TailscaleStatusBadgeOnlineRelayDetailed ||
+               kind == TailscaleStatusBadgeReconnecting ||
+               kind == TailscaleStatusBadgeConnecting) {
+        _dot.backgroundColor = UIColor.systemOrangeColor;
+    } else {
+        _dot.backgroundColor = UIColor.systemGreenColor;
+    }
     [self invalidateIntrinsicContentSize]; [self setNeedsLayout];
 }
 - (CGSize)intrinsicContentSize { return CGSizeMake([_label sizeThatFits:CGSizeMake(CGFLOAT_MAX, 24)].width + 28, 25); }
@@ -150,7 +176,7 @@ static NSString *DBStatusTextForHost(TemporaryHost *host) {
         _cover = [[DBCoverView alloc] init]; [_cover showImage:DBArtwork(host, cache)];
         _cover.alpha = host.state == StateOnline ? 1.0 : 0.65;
         [self addSubview:_cover];
-        _status = [[DBStatusView alloc] init]; [_status update:host]; [self addSubview:_status];
+        _status = [[DBStatusView alloc] init]; [_status update:host detailed:NO]; [self addSubview:_status];
         _name = [[UILabel alloc] init]; _name.text = host.name; _name.font = [UIFont preferredFontForTextStyle:UIFontTextStyleTitle3]; _name.textColor = UIColor.labelColor;
         _name.lineBreakMode = NSLineBreakByTruncatingTail; _name.userInteractionEnabled = NO; [self addSubview:_name];
         _pair = [[UILabel alloc] init]; _pair.font = [UIFont preferredFontForTextStyle:UIFontTextStyleCaption1]; _pair.textColor = UIColor.secondaryLabelColor;
@@ -160,7 +186,7 @@ static NSString *DBStatusTextForHost(TemporaryHost *host) {
         [self addSubview:_system]; [self addSubview:_arrow];
         [self addTarget:self action:@selector(activate) forControlEvents:UIControlEventPrimaryActionTriggered];
         [self addInteraction:[[UIContextMenuInteraction alloc] initWithDelegate:self]];
-        self.accessibilityLabel = [NSString stringWithFormat:@"%@, %@", host.name, DBStatusTextForHost(host)];
+        self.accessibilityLabel = [NSString stringWithFormat:@"%@, %@", host.name, DBStatusTextForHost(host, NO)];
         self.accessibilityIdentifier = [@"device-card-" stringByAppendingString:host.uuid]; self.pointerInteractionEnabled = YES;
     } return self;
 }
@@ -212,7 +238,6 @@ static NSString *DBStatusTextForHost(TemporaryHost *host) {
     [NSNotificationCenter.defaultCenter removeObserver:self];
 }
 - (void)handleTailscaleUpdate {
-    _signature = nil;
     [self refresh];
 }
 - (void)refresh {
@@ -222,11 +247,10 @@ static NSString *DBStatusTextForHost(TemporaryHost *host) {
     BOOL tsRecovering = tsManager.isRecovering || tsManager.needsRecovery;
     BOOL tailscaleRunning = tsPhase == TailscalePhaseRunning;
     BOOL tailscalePending = tsPhase == TailscalePhaseRecovering || tsPhase == TailscalePhaseStarting || (tsManager.enabled && tsRecovering);
-    NSMutableString *signature = [NSMutableString stringWithFormat:@"%d-%ld-%d-%g", _onlineOnly, (long)tsPhase, tsRecovering, _width];
+    NSMutableString *signature = [NSMutableString stringWithFormat:@"%d-%d-%d-%g", _onlineOnly, tailscaleRunning, tailscalePending, _width];
     for (TemporaryHost *host in self.hosts) {
-        TailscaleHostRoute route = [tsManager hostRouteForUUID:host.uuid];
-        NSString *relay = [tsManager hostRelayForUUID:host.uuid] ?: @"";
-        [signature appendFormat:@"|%@:%@:%d:%d:%ld:%@:%p", host.uuid, host.name, host.state, host.pairState, (long)route, relay, DBArtwork(host, self.cache)];
+        TailscaleStatusBadgeKind badgeKind = DBStatusBadgeKindForHost(host, NO);
+        [signature appendFormat:@"|%@:%@:%d:%d:%ld:%p", host.uuid, host.name, host.state, host.pairState, (long)badgeKind, DBArtwork(host, self.cache)];
     }
     if ([_signature isEqualToString:signature]) return; _signature = signature.copy;
     CGPoint offset = _scroll.contentOffset; for (UIView *view in _stack.arrangedSubviews.copy) [view removeFromSuperview];
@@ -466,7 +490,7 @@ static NSString *DBStatusTextForHost(TemporaryHost *host) {
     } return self;
 }
 - (void)configure:(TemporaryHost *)host cache:(NSCache *)cache allApps:(BOOL)allApps {
-    _host = host; _name.text = host.name; [_status update:host]; [_cover showImage:DBArtwork(host, cache)];
+    _host = host; _name.text = host.name; [_status update:host detailed:YES]; [_cover showImage:DBArtwork(host, cache)];
     TemporaryApp *desktop = [DeviceBrowserViewController desktopApplicationForHost:host];
     [_desktop setTitle:DBText(desktop ? @"desktop.enter" : host.appList.count ? @"desktop.choose" : @"desktop.unavailable") forState:UIControlStateNormal];
     _desktop.enabled = host.state == StateOnline && host.pairState == PairStatePaired && host.appList.count > 0;
@@ -522,12 +546,11 @@ static NSString *DBStatusTextForHost(TemporaryHost *host) {
     if (!self.isViewLoaded) return;
     NSArray *selected = DBSelectedApps(self.host); NSMutableArray *apps = [NSMutableArray array];
     TailscaleManager *tsManager = TailscaleManager.sharedManager;
-    TailscaleHostRoute route = [tsManager hostRouteForUUID:self.host.uuid];
-    NSString *relay = [tsManager hostRelayForUUID:self.host.uuid] ?: @"";
-    NSMutableString *signature = [NSMutableString stringWithFormat:@"%d:%d:%d:%ld:%d:%ld:%@",
+    TailscaleStatusBadgeKind badgeKind = DBStatusBadgeKindForHost(self.host, YES);
+    NSString *relay = (badgeKind == TailscaleStatusBadgeOnlineRelayDetailed) ? ([tsManager hostRelayForUUID:self.host.uuid] ?: @"") : @"";
+    NSMutableString *signature = [NSMutableString stringWithFormat:@"%d:%d:%d:%ld:%@",
                                   self.allApps, self.host.state, self.host.pairState,
-                                  (long)tsManager.state.phase, (tsManager.isRecovering || tsManager.needsRecovery),
-                                  (long)route, relay];
+                                  (long)badgeKind, relay];
     for (TemporaryApp *app in DBApps(self.host)) if (self.allApps || (!app.hidden && [selected containsObject:app.id])) {
         [apps addObject:app]; [signature appendFormat:@"|%@:%@:%d:%p:%@", app.id, app.name, app.hidden, [self.cache objectForKey:app], self.host.currentGame];
     }
@@ -592,6 +615,25 @@ static NSString *DBStatusTextForHost(TemporaryHost *host) {
 }
 - (void)showHost:(TemporaryHost *)host allApps:(BOOL)allApps {
     [self loadViewIfNeeded]; if (_detail && ![_detail.host.uuid isEqualToString:host.uuid]) [self showHosts];
+    TailscaleManager *tsManager = TailscaleManager.sharedManager;
+    if (host != nil &&
+        tsManager.enabled &&
+        tsManager.state.phase == TailscalePhaseRunning &&
+        [tsManager hostRouteForUUID:host.uuid] != TailscaleHostRouteLAN) {
+        NSArray<NSString *> *ips = [tsManager tailscaleIPsForHosts:@[host]];
+        if (ips.count > 0) {
+            BOOL alreadyDirect = NO;
+            for (NSString *ip in ips) {
+                if ([[tsManager connectionModeForIP:ip] isEqualToString:@"direct"]) {
+                    alreadyDirect = YES;
+                    break;
+                }
+            }
+            if (!alreadyDirect) {
+                [tsManager warmupPeers:ips];
+            }
+        }
+    }
     if (!_detail) {
         _detail = [[DBDeviceDetailController alloc] init]; _detail.owner = self; _detail.cache = _cache; _detail.host = host; _detail.allApps = allApps;
         [self addChildViewController:_detail]; _detail.view.translatesAutoresizingMaskIntoConstraints = NO; [self.view addSubview:_detail.view];

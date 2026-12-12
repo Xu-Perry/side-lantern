@@ -1,4 +1,4 @@
-const { app, BrowserWindow, clipboard, dialog, Menu, nativeImage, nativeTheme, safeStorage, shell, systemPreferences, Tray, ipcMain } = require('electron');
+const { app, BrowserWindow, clipboard, dialog, Menu, nativeImage, nativeTheme, powerMonitor, safeStorage, shell, systemPreferences, Tray, ipcMain } = require('electron');
 const { execFile } = require('node:child_process');
 const { once } = require('node:events');
 const { existsSync, mkdirSync } = require('node:fs');
@@ -22,7 +22,7 @@ const { openPermissionSettings } = require('./lib/mac-permission-settings.cjs');
 const { loadOrCreateClientIdentity } = require('./lib/client-identity.cjs');
 const { createClientStore, parseResolution, resolveStreamBitrateKbps } = require('./lib/client-store.cjs');
 const { createLanDiscovery } = require('./lib/lan-discovery.cjs');
-const { createPlayerController } = require('./lib/player-controller.cjs');
+const { createPlayerController, resolveLaunchNetworkPlan } = require('./lib/player-controller.cjs');
 const { createDiagnosticsLog } = require('./lib/diagnostics-log.cjs');
 const { mergeRemoteDevices } = require('./lib/remote-devices.cjs');
 const gamestream = require('./lib/gamestream-client.cjs');
@@ -49,9 +49,14 @@ let quitAllowed = false;
 let timer;
 let display = {available: false, detected: false, enabled: false};
 let nextDisplayRefresh = 0;
+const WARMUP_COOLDOWN_MS = 2500;
 let clientIdentity = null;
 let activePairAbort = null;
 let activeRemoteSession = null;
+let previousTailscalePhase = 'stopped';
+let pendingInitialPeerWarmup = false;
+const lastWarmupByIp = new Map();
+let powerResumeRegistered = false;
 
 app.setName('SideLantern');
 app.setAppUserModelId('com.sidelantern.desktop');
@@ -130,7 +135,21 @@ const tailscale = (isMac || isWin) && existsSync(tsnetBinary)
         else void diagnosticsLog.append('tsnet', data);
       },
       onChange: () => {
+        const ts = tailscale.getState();
+        const becameRunning = previousTailscalePhase !== 'running' && ts.phase === 'running';
+        previousTailscalePhase = ts.phase;
         void syncRemoteAccessToEngine();
+        if (becameRunning) {
+          const hasPeers = Array.isArray(ts.peers) && ts.peers.length > 0;
+          pendingInitialPeerWarmup = !hasPeers;
+          warmupKnownTailscaleHosts('tailscale-running');
+        } else if (ts.phase !== 'running') {
+          pendingInitialPeerWarmup = false;
+          lastWarmupByIp.clear();
+        } else if (pendingInitialPeerWarmup && Array.isArray(ts.peers) && ts.peers.length > 0) {
+          pendingInitialPeerWarmup = false;
+          warmupKnownTailscaleHosts('tailscale-peers-ready');
+        }
         publish();
       }
     })
@@ -144,6 +163,8 @@ const tailscale = (isMac || isWin) && existsSync(tsnetBinary)
       setHosting: async () => {},
       refreshPeers: async () => [],
       probeHost: async () => ({ok: false, error: '当前环境不支持内置 Tailscale。'}),
+      warmupPeers: () => false,
+      waitForDirect: async (targetIp = '') => ({targetIp, connectionMode: '', relay: '', directIpFamily: ''}),
       selectTarget: async () => { throw new Error('当前环境不支持内置 Tailscale。'); },
       setTargetRtspKey: async () => { throw new Error('当前环境不支持内置 Tailscale。'); },
       clearTarget: async () => {},
@@ -151,6 +172,87 @@ const tailscale = (isMac || isWin) && existsSync(tsnetBinary)
       logout: async () => { throw new Error('当前环境不支持内置 Tailscale 远程访问。'); },
       teardown: async () => {}
     };
+
+function isTailscaleUlaIpv6(address) {
+  const trimmed = String(address || '').trim().toLowerCase();
+  const unwrapped = trimmed.startsWith('[') && trimmed.endsWith(']') ? trimmed.slice(1, -1) : trimmed;
+  return unwrapped.startsWith('fd7a:115c:a1e0:');
+}
+
+function isTailscaleIp(address) {
+  return isTailscaleCgnatIpv4(address) || isTailscaleUlaIpv6(address);
+}
+
+function getKnownTailscaleHostIps() {
+  const ts = tailscale.getState();
+  const selfIp = String(ts.ip || '').trim().toLowerCase();
+  const peerOnlineByIp = new Map();
+  for (const peer of Array.isArray(ts.peers) ? ts.peers : []) {
+    if (peer?.ip) {
+      peerOnlineByIp.set(String(peer.ip).trim().toLowerCase(), Boolean(peer.online));
+    }
+  }
+  const ips = new Set();
+  for (const device of getMergedRemoteDevices()) {
+    if (device.route === 'tailscale' && device.online !== false && device.address) {
+      const ip = String(device.address).trim();
+      if (ip && ip.toLowerCase() !== selfIp) ips.add(ip);
+    }
+  }
+  for (const saved of clientStore.getState().hosts) {
+    if ((saved.route === 'tailscale' || isTailscaleIp(saved.address)) && saved.address) {
+      const ip = String(saved.address).trim();
+      const ipLower = ip.toLowerCase();
+      if (!ip || ipLower === selfIp) continue;
+      if (peerOnlineByIp.get(ipLower) === false) continue;
+      ips.add(ip);
+    }
+  }
+  return [...ips];
+}
+
+function warmupKnownTailscaleHosts(reason, { force = false } = {}) {
+  if (tailscale.getState().phase !== 'running') return false;
+  const ips = getKnownTailscaleHostIps();
+  if (!ips.length) return false;
+  const now = Date.now();
+  const eligible = force
+    ? ips
+    : ips.filter((ip) => now - (lastWarmupByIp.get(ip.toLowerCase()) || 0) >= WARMUP_COOLDOWN_MS);
+  if (!eligible.length) return false;
+  const sent = Boolean(tailscale.warmupPeers?.(eligible));
+  if (sent) {
+    for (const ip of eligible) {
+      lastWarmupByIp.set(ip.toLowerCase(), now);
+    }
+    logDesktop(`warming up ${eligible.length} Tailscale peer(s) (${reason})`);
+  }
+  return sent;
+}
+
+function onPowerResume() {
+  if (quitAllowed || quitJob) return;
+  logDesktop('system resumed from sleep; refreshing and warming up Tailscale peers');
+  if (tailscale.getState().phase === 'running') {
+    void tailscale.refreshPeers().catch(() => {}).finally(() => {
+      if (!quitAllowed && !quitJob && tailscale.getState().phase === 'running') {
+        warmupKnownTailscaleHosts('power-resume', { force: true });
+      }
+    });
+  }
+}
+
+function registerPowerMonitor() {
+  if (powerResumeRegistered) return;
+  powerMonitor.on('resume', onPowerResume);
+  powerResumeRegistered = true;
+}
+
+function unregisterPowerMonitor() {
+  if (!powerResumeRegistered) return;
+  powerResumeRegistered = false;
+  powerMonitor.removeListener('resume', onPowerResume);
+}
 
 async function syncRemoteAccessToEngine() {
   if (host.getState().phase !== 'running') return;
@@ -560,6 +662,7 @@ function requestQuit() {
   if (!quitJob) quitJob = (async () => {
     try {
       logDesktop('quit requested');
+      unregisterPowerMonitor();
       activePairAbort?.abort();
       lanDiscovery.stop();
       await player.teardown();
@@ -631,11 +734,16 @@ function registerIpc() {
     loginRemoteAccess: async () => {await tailscale.login(); await syncRemoteAccessToEngine(); return state();},
     logoutRemoteAccess: async () => {await tailscale.logout(); await syncRemoteAccessToEngine(); return state();},
     probeTailscaleHost: async value => tailscale.probeHost(value || {}),
+    warmupRemoteDevices: async () => {
+      warmupKnownTailscaleHosts('open-devices-view');
+      return true;
+    },
     refreshRemoteDevices: async () => {
       logDesktop('refreshing remote devices (LAN + Tailscale)');
       lanDiscovery.refresh();
       if (tailscale.getState().phase === 'running') {
         await tailscale.refreshPeers().catch(() => {});
+        warmupKnownTailscaleHosts('refresh-devices', { force: true });
       }
       return state();
     },
@@ -776,15 +884,32 @@ function registerIpc() {
       const identity = await ensureClientIdentity();
       const clientSettings = clientStore.getState().streamSettings;
       const {width, height} = parseResolution(clientSettings.resolution);
-      const endpoint = await resolveEndpointForDevice(device);
-      const effectiveBitrateKbps = resolveStreamBitrateKbps(
+      const isTailscaleRoute = device.route === 'tailscale';
+      const configuredBitrateKbps = resolveStreamBitrateKbps(
         clientSettings,
-        endpoint.isTailscale ? 'tailscale' : device.route
+        isTailscaleRoute ? 'tailscale' : device.route
       );
+      const launchPlan = await resolveLaunchNetworkPlan({
+        route: isTailscaleRoute ? 'tailscale' : device.route,
+        targetIp: device.address,
+        initialConnectionMode: device.connectionMode,
+        configuredBitrateKbps,
+        waitForDirect: (targetIp, timeoutMs) => tailscale.waitForDirect(targetIp, timeoutMs)
+      });
+      const effectiveBitrateKbps = launchPlan.effectiveBitrateKbps;
+      if (launchPlan.relayBitrateCapped) {
+        logDesktop(
+          `tailscale peer ${device.address} stayed on relay after direct wait; ` +
+          `capping session bitrate to ${effectiveBitrateKbps}kbps (configured=${configuredBitrateKbps}kbps)`
+        );
+      } else if (launchPlan.relayMode) {
+        logDesktop(`tailscale peer ${device.address} stayed on relay after direct wait (bitrate=${effectiveBitrateKbps}kbps)`);
+      }
+      const endpoint = await resolveEndpointForDevice(device);
       logDesktop(
         `starting remote stream host=${device.name} (${device.address}:${device.port}) route=${endpoint.isTailscale ? 'tailscale' : device.route} ` +
-        `${width}x${height}@${clientSettings.fps}fps bitrate=${effectiveBitrateKbps}kbps (${endpoint.isTailscale ? 'remote' : 'lan'}) ` +
-        `codec=${clientSettings.codec} hdr=${Boolean(clientSettings.hdr)}`
+        `${width}x${height}@${clientSettings.fps}fps bitrate=${effectiveBitrateKbps}kbps packetSize=${launchPlan.packetSize} ` +
+        `(${launchPlan.packetSize <= 1024 ? 'remote' : 'lan'}) codec=${clientSettings.codec} hdr=${Boolean(clientSettings.hdr)}`
       );
 
       try {
@@ -865,6 +990,10 @@ function registerIpc() {
           height,
           fps: clientSettings.fps,
           bitrateKbps: effectiveBitrateKbps,
+          route: endpoint.isTailscale ? 'tailscale' : launchPlan.route,
+          packetSize: launchPlan.packetSize,
+          relayMode: launchPlan.relayMode,
+          relayBitrateCapped: launchPlan.relayBitrateCapped,
           codec: clientSettings.codec,
           hdr: clientSettings.hdr,
           riKeyHex: session.riKeyHex,
@@ -1106,6 +1235,7 @@ async function boot() {
     await tailscale.setHosting(clientState.allowRemoteControl, port).catch(() => {});
     await tailscale.load();
     lanDiscovery.start();
+    registerPowerMonitor();
   }
   updateApplicationMenu();
   registerIpc();
@@ -1207,6 +1337,7 @@ if (!app.requestSingleInstanceLock()) {
     console.error(error.stack);
     if (error.cause) console.error(error.cause.message);
     logDesktop(`fatal startup error: ${error.stack || error.message}`);
+    unregisterPowerMonitor();
     await diagnosticsLog.flush().catch(() => {});
     lanDiscovery.stop();
     await player.teardown().catch(console.error);

@@ -4,6 +4,106 @@ const { existsSync: defaultExistsSync } = require('node:fs');
 
 const STOP_GRACE_MS = 3000;
 const KILL_GRACE_MS = 2000;
+const RELAY_SAFE_BITRATE_KBPS = 6000;
+const DIRECT_WAIT_TIMEOUT_MS = 1500;
+const LAN_PACKET_SIZE = 1392;
+const REMOTE_PACKET_SIZE = 1024;
+
+function parseIpv4Octets(address) {
+  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(String(address || '').trim());
+  if (!match) return null;
+  const octets = match.slice(1).map(Number);
+  return octets.every((octet) => octet >= 0 && octet <= 255) ? octets : null;
+}
+
+function isLoopbackAddress(address) {
+  const normalized = String(address || '').trim().toLowerCase();
+  if (!normalized) return false;
+  if (normalized === 'localhost' || normalized === '::1' || normalized === '[::1]') return true;
+  const octets = parseIpv4Octets(normalized);
+  return Boolean(octets && octets[0] === 127);
+}
+
+function isTailscaleAddress(address) {
+  const normalized = String(address || '').trim().toLowerCase();
+  if (!normalized) return false;
+  if (normalized.startsWith('fd7a:115c:a1e0:') || normalized.startsWith('[fd7a:115c:a1e0:')) return true;
+  const octets = parseIpv4Octets(normalized);
+  return Boolean(octets && octets[0] === 100 && octets[1] >= 64 && octets[1] <= 127);
+}
+
+function isRfc1918LanAddress(address) {
+  const octets = parseIpv4Octets(address);
+  if (!octets) return false;
+  if (octets[0] === 10) return true;
+  if (octets[0] === 172 && octets[1] >= 16 && octets[1] <= 31) return true;
+  if (octets[0] === 192 && octets[1] === 168) return true;
+  if (octets[0] === 169 && octets[1] === 254) return true;
+  return false;
+}
+
+function resolvePacketSize({ route = '', hostAddress = '', packetSize = 0 } = {}) {
+  const normalizedRoute = String(route || '').trim().toLowerCase();
+  let isRemote;
+  if (normalizedRoute === 'tailscale' || normalizedRoute === 'remote') {
+    isRemote = true;
+  } else if (normalizedRoute === 'lan' || normalizedRoute === 'local') {
+    isRemote = false;
+  } else {
+    isRemote = isLoopbackAddress(hostAddress) || isTailscaleAddress(hostAddress) || !isRfc1918LanAddress(hostAddress);
+  }
+  const explicit = Number(packetSize || 0);
+  if (isRemote) {
+    return Number.isFinite(explicit) && explicit > 0 && explicit <= REMOTE_PACKET_SIZE
+      ? Math.round(explicit)
+      : REMOTE_PACKET_SIZE;
+  }
+  return Number.isFinite(explicit) && explicit > 0
+    ? Math.round(explicit)
+    : LAN_PACKET_SIZE;
+}
+
+async function resolveLaunchNetworkPlan({
+  route = '',
+  targetIp = '',
+  initialConnectionMode = '',
+  configuredBitrateKbps = 20000,
+  waitForDirect,
+  directWaitTimeoutMs = DIRECT_WAIT_TIMEOUT_MS
+} = {}) {
+  const normalizedRoute = typeof route === 'string' ? route.trim().toLowerCase() : '';
+  const isTailscale = normalizedRoute === 'tailscale';
+  let connectionMode = typeof initialConnectionMode === 'string' ? initialConnectionMode.trim().toLowerCase() : '';
+
+  if (isTailscale && connectionMode !== 'direct' && typeof waitForDirect === 'function' && targetIp) {
+    try {
+      const result = await waitForDirect(targetIp, directWaitTimeoutMs);
+      if (typeof result === 'string' && result.trim()) {
+        connectionMode = result.trim().toLowerCase();
+      } else if (result && typeof result.connectionMode === 'string' && result.connectionMode.trim()) {
+        connectionMode = result.connectionMode.trim().toLowerCase();
+      }
+    } catch {
+      // Never block stream launch if direct wait fails.
+    }
+  }
+
+  const relayMode = isTailscale && connectionMode === 'relay';
+  const effectiveBitrateKbps = relayMode
+    ? Math.min(configuredBitrateKbps, RELAY_SAFE_BITRATE_KBPS)
+    : configuredBitrateKbps;
+  const relayBitrateCapped = relayMode && effectiveBitrateKbps < configuredBitrateKbps;
+  const resolvedRoute = isTailscale ? 'tailscale' : (normalizedRoute || 'auto');
+
+  return {
+    route: resolvedRoute,
+    connectionMode,
+    effectiveBitrateKbps,
+    relayMode,
+    relayBitrateCapped,
+    packetSize: resolvePacketSize({ route: resolvedRoute, hostAddress: targetIp })
+  };
+}
 
 function createPlayerController({
   binaryPath = '',
@@ -33,7 +133,9 @@ function createPlayerController({
     stats: null,
     hdr: false,
     captureSystemKeys: false,
-    showStatsOverlay: false
+    showStatsOverlay: false,
+    relayMode: false,
+    relayBitrateCapped: false
   };
 
   let child = null;
@@ -70,7 +172,7 @@ function createPlayerController({
         phase: phase === 'stopped' ? 'idle' : phase,
         message: msg,
         ...(phase === 'streaming' ? { error: null } : {}),
-        ...(phase === 'stopped' ? { hostId: null, hostName: '', appTitle: '', stats: null } : {})
+        ...(phase === 'stopped' ? { hostId: null, hostName: '', appTitle: '', stats: null, relayMode: false, relayBitrateCapped: false } : {})
       });
       return;
     }
@@ -117,7 +219,7 @@ function createPlayerController({
   async function stopChild() {
     const proc = child;
     if (!proc) {
-      update({ phase: 'idle', hostId: null, hostName: '', appTitle: '', message: '', stats: null });
+      update({ phase: 'idle', hostId: null, hostName: '', appTitle: '', message: '', stats: null, relayMode: false, relayBitrateCapped: false });
       return;
     }
 
@@ -141,7 +243,7 @@ function createPlayerController({
 
     if (child === proc) child = null;
     stopping = false;
-    update({ phase: 'idle', hostId: null, hostName: '', appTitle: '', message: '', stats: null });
+    update({ phase: 'idle', hostId: null, hostName: '', appTitle: '', message: '', stats: null, relayMode: false, relayBitrateCapped: false });
   }
 
   function schedule(fn) {
@@ -171,9 +273,19 @@ function createPlayerController({
       stopping = false;
       stdoutBuffer = '';
 
+      const route = typeof options.route === 'string' && options.route.trim()
+        ? options.route.trim().toLowerCase()
+        : 'auto';
+      const packetSize = resolvePacketSize({
+        route,
+        hostAddress: options.hostAddress,
+        packetSize: options.packetSize
+      });
+
       // Security contract: NEVER pass riKeyHex or session secrets via argv!
       emitLog(
         `[lifecycle] start host=${options.hostAddress}:${Number(options.httpPort || 47989)} ` +
+        `route=${route} packetSize=${packetSize} ` +
         `${Number(options.width || 1920)}x${Number(options.height || 1080)}@${Number(options.fps || 60)}fps ` +
         `bitrate=${Number(options.bitrateKbps || 20000)}kbps codec=${options.codec || 'auto'} ` +
         `hdr=${Boolean(options.hdr)} ` +
@@ -199,6 +311,8 @@ function createPlayerController({
             hostName: '',
             appTitle: '',
             stats: null,
+            relayMode: false,
+            relayBitrateCapped: false,
             error: error.message
           });
         }
@@ -214,7 +328,9 @@ function createPlayerController({
               hostName: '',
               appTitle: '',
               message: '',
-              stats: null
+              stats: null,
+              relayMode: false,
+              relayBitrateCapped: false
             });
           } else {
             update({
@@ -223,6 +339,8 @@ function createPlayerController({
               hostName: '',
               appTitle: '',
               stats: null,
+              relayMode: false,
+              relayBitrateCapped: false,
               error: `播放器异常退出（${signal ?? code ?? 'unknown'}）。`
             });
           }
@@ -232,6 +350,8 @@ function createPlayerController({
       const hdr = Boolean(options.hdr);
       const captureSystemKeys = Boolean(options.captureSystemKeys);
       const showStatsOverlay = Boolean(options.showStatsOverlay);
+      const relayMode = Boolean(options.relayMode);
+      const relayBitrateCapped = Boolean(options.relayBitrateCapped);
       update({
         phase: 'connecting',
         hostId: options.hostId ?? null,
@@ -242,7 +362,9 @@ function createPlayerController({
         stats: null,
         hdr,
         captureSystemKeys,
-        showStatsOverlay
+        showStatsOverlay,
+        relayMode,
+        relayBitrateCapped
       });
 
       const startCommand = {
@@ -262,7 +384,8 @@ function createPlayerController({
         hdr,
         riKeyHex: options.riKeyHex,
         riKeyId: Number(options.riKeyId || 0),
-        packetSize: Number(options.packetSize || 1024),
+        route,
+        packetSize,
         captureSystemKeys,
         showStatsOverlay,
         mouseMode: options.mouseMode === 'absolute' ? 'absolute' : 'relative',
@@ -296,4 +419,12 @@ function createPlayerController({
   };
 }
 
-module.exports = { createPlayerController };
+module.exports = {
+  DIRECT_WAIT_TIMEOUT_MS,
+  LAN_PACKET_SIZE,
+  RELAY_SAFE_BITRATE_KBPS,
+  REMOTE_PACKET_SIZE,
+  createPlayerController,
+  resolveLaunchNetworkPlan,
+  resolvePacketSize
+};

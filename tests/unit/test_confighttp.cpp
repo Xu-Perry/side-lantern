@@ -351,6 +351,8 @@ protected:
     server->resource["^/api/displays$"]["GET"] = confighttp::getDisplays;
     server->resource["^/api/virtual-display$"]["GET"] = confighttp::getVirtualDisplay;
     server->resource["^/api/virtual-display$"]["POST"] = confighttp::setVirtualDisplay;
+    server->resource["^/api/config$"]["GET"] = confighttp::getConfig;
+    server->resource["^/api/config$"]["POST"] = confighttp::saveConfig;
     server->resource["^/api/remote-access$"]["GET"] = confighttp::getRemoteAccess;
     server->resource["^/api/remote-access$"]["POST"] = confighttp::setRemoteAccess;
     server->default_resource["GET"] = confighttp::getFallbackPage;
@@ -2366,4 +2368,44 @@ TEST_F(ConfigHttpTest, RemoteAccessEndpointsValidateAndUpdateState) {
   const auto cleared_json = nlohmann::json::parse(cleared->content.string());
   EXPECT_EQ(cleared_json.at("tailscaleIp"), "");
   EXPECT_EQ(cleared_json.at("magicDns"), "");
+}
+
+/**
+ * @brief Verify `/api/config` persists and returns `encoding_quality_preset` and `adaptive_streaming`.
+ */
+TEST_F(ConfigHttpTest, ConfigEndpointRoundTripsEncodingQualityPresetAndAdaptiveStreaming) {
+  const auto original_config_file = config::sunshine.config_file;
+  const auto temp_config_file = std::filesystem::temp_directory_path() / "sunshine_test_perf_config.conf";
+  auto cleanup = util::fail_guard([&] {
+    config::sunshine.config_file = original_config_file;
+    std::error_code ec;
+    std::filesystem::remove(temp_config_file, ec);
+  });
+
+  {
+    std::ofstream out(temp_config_file);
+    ASSERT_TRUE(out.good());
+  }
+  config::sunshine.config_file = temp_config_file.string();
+
+  const auto headers = authenticated_json_headers();
+  const auto save_resp = client->request(
+    "POST",
+    "/api/config",
+    nlohmann::json {
+      {"encoding_quality_preset", "high_quality"},
+      {"adaptive_streaming", "disabled"},
+    }
+      .dump(),
+    headers
+  );
+  ASSERT_EQ(save_resp->status_code, "200 OK");
+  EXPECT_EQ(nlohmann::json::parse(save_resp->content.string()).at("status"), true);
+
+  const auto get_resp = client->request("GET", "/api/config", "", headers);
+  ASSERT_EQ(get_resp->status_code, "200 OK");
+  const auto cfg_json = nlohmann::json::parse(get_resp->content.string());
+  EXPECT_EQ(cfg_json.at("status"), true);
+  EXPECT_EQ(cfg_json.at("encoding_quality_preset"), "high_quality");
+  EXPECT_EQ(cfg_json.at("adaptive_streaming"), "disabled");
 }

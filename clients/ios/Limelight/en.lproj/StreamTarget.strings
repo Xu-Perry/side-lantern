@@ -78,6 +78,8 @@
 "sidebar.rotate_screen" = "Rotate Screen";
 "sidebar.exit_stream_hint" = "Disconnect and return to the home screen. The app on the host keeps running.";
 "stream.exit_tip" = "Open settings and choose Exit Stream to disconnect.";
+"stream.relay_bitrate_capped" = "Using relay — bitrate reduced for smoothness";
+"stream.direct_quality_restored" = "Direct P2P active — full quality restored";
 "manual.loading" = "Checking live video controls…";
 "manual.applying" = "Applying video settings on the host…";
 "manual.ready" = "Bitrate, frame rate and resolution can be adjusted during this stream.";

@@ -78,6 +78,8 @@
 "sidebar.rotate_screen" = "旋转屏幕";
 "sidebar.exit_stream_hint" = "断开连接并返回首页，主机上的应用继续运行。";
 "stream.exit_tip" = "打开设置，点击“退出串流”即可断开连接。";
+"stream.relay_bitrate_capped" = "当前网络走中继，已自动降低码率保障流畅";
+"stream.direct_quality_restored" = "已切换为直连，已恢复清晰画质";
 "manual.loading" = "正在查询实时画质调整能力…";
 "manual.applying" = "正在等待主机应用画质设置…";
 "manual.ready" = "当前串流支持实时调整码率、帧率和分辨率。";

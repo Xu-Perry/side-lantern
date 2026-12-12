@@ -6,6 +6,8 @@ const path = require('node:path');
 
 const AUTH_TIMEOUT_MS = 10000;
 const RPC_TIMEOUT_MS = 10000;
+const WAIT_DIRECT_DEFAULT_MS = 1500;
+const WAIT_DIRECT_FALLBACK_GRACE_MS = 300;
 const STOP_GRACE_MS = 3000;
 const KILL_GRACE_MS = 2000;
 
@@ -85,6 +87,8 @@ function createTailscaleController({
 
   let child = null;
   let stoppingChild = false;
+  let supportsWarmup = true;
+  let supportsWaitDirect = true;
   let stdoutBuffer = '';
   let lastOpenedAuthUrl = '';
   let authWaiters = [];
@@ -93,7 +97,19 @@ function createTailscaleController({
   let targetKeyWaiters = [];
   let targetClearedWaiters = [];
   const probeWaiters = new Map();
+  const waitDirectWaiters = new Map();
   let queue = Promise.resolve();
+
+  function currentPeerResult(targetIp) {
+    const peer = state.peers.find((item) => item.ip === targetIp);
+    const connectionMode = typeof peer?.connectionMode === 'string' ? peer.connectionMode : '';
+    return {
+      targetIp,
+      connectionMode,
+      relay: typeof peer?.relay === 'string' ? peer.relay : '',
+      directIpFamily: connectionMode === 'direct' ? normalizeDirectIpFamily(peer?.directIpFamily) : ''
+    };
+  }
 
   function update(changes) {
     const next = { ...state, ...changes };
@@ -120,6 +136,10 @@ function createTailscaleController({
     for (const [id, waiter] of probeWaiters.entries()) {
       probeWaiters.delete(id);
       waiter({ ok: false, error: reason });
+    }
+    for (const [id, waiter] of waitDirectWaiters.entries()) {
+      waitDirectWaiters.delete(id);
+      waiter.resolve(currentPeerResult(waiter.targetIp));
     }
   }
 
@@ -151,7 +171,10 @@ function createTailscaleController({
 
   function handleEvent(event) {
     if (!event || typeof event !== 'object') return;
-    if (event.type === 'auth_url') {
+    const eventType = typeof event.type === 'string' && event.type
+      ? event.type
+      : (typeof event.event === 'string' ? event.event : '');
+    if (eventType === 'auth_url') {
       const url = typeof event.url === 'string' ? event.url : '';
       if (!isAllowedAuthUrl(url)) {
         update({ error: '收到了不受信任的 Tailscale 登录链接。' });
@@ -168,8 +191,22 @@ function createTailscaleController({
       }
       return;
     }
-    if (event.type === 'error') {
+    if (eventType === 'error') {
       const message = typeof event.message === 'string' ? event.message : 'Tailscale 发生未知错误。';
+      if (/^unknown command\s+"?(?:warmup|wait_direct)"?/i.test(message)) {
+        emitLog(`[lifecycle] helper does not support optional command: ${message}`);
+        if (/warmup/i.test(message)) {
+          supportsWarmup = false;
+        }
+        if (/wait_direct/i.test(message)) {
+          supportsWaitDirect = false;
+          for (const [id, waiter] of waitDirectWaiters.entries()) {
+            waitDirectWaiters.delete(id);
+            waiter.resolve(currentPeerResult(waiter.targetIp));
+          }
+        }
+        return;
+      }
       emitLog(`[lifecycle] error: ${message}`);
       update({ error: message });
       resolveWaiters(authWaiters, '');
@@ -181,13 +218,13 @@ function createTailscaleController({
       }
       return;
     }
-    if (event.type === 'peers') {
+    if (eventType === 'peers') {
       const peers = Array.isArray(event.peers) ? event.peers.map(normalizePeer) : [];
       update({ peers });
       resolveWaiters(peerWaiters, peers);
       return;
     }
-    if (event.type === 'probe_result') {
+    if (eventType === 'probe_result') {
       const reqId = typeof event.requestId === 'string' ? event.requestId : '';
       const waiter = probeWaiters.get(reqId);
       if (waiter) {
@@ -199,7 +236,28 @@ function createTailscaleController({
       }
       return;
     }
-    if (event.type === 'target_ready') {
+    if (eventType === 'wait_direct_result') {
+      const reqId = typeof event.requestId === 'string' ? event.requestId : '';
+      const waiter = waitDirectWaiters.get(reqId);
+      const targetIp = typeof event.targetIp === 'string' ? event.targetIp : (waiter?.targetIp || '');
+      const connectionMode = typeof event.connectionMode === 'string' ? event.connectionMode : '';
+      const relay = typeof event.relay === 'string' ? event.relay : '';
+      const directIpFamily = connectionMode === 'direct' ? normalizeDirectIpFamily(event.directIpFamily) : '';
+      if (targetIp && connectionMode && state.peers.some((peer) => peer.ip === targetIp)) {
+        const nextPeers = state.peers.map((peer) => (
+          peer.ip === targetIp
+            ? { ...peer, connectionMode, relay, directIpFamily }
+            : peer
+        ));
+        update({ peers: nextPeers });
+      }
+      if (waiter) {
+        waitDirectWaiters.delete(reqId);
+        waiter.resolve({ targetIp, connectionMode, relay, directIpFamily });
+      }
+      return;
+    }
+    if (eventType === 'target_ready') {
       const activeTarget = {
         targetIp: typeof event.targetIp === 'string' ? event.targetIp : '',
         basePort: Number(event.basePort || 47989),
@@ -212,20 +270,20 @@ function createTailscaleController({
       }
       return;
     }
-    if (event.type === 'target_key_ready') {
+    if (eventType === 'target_key_ready') {
       emitLog('[lifecycle] target_key_ready');
       for (const waiter of targetKeyWaiters.splice(0, targetKeyWaiters.length)) {
         waiter.resolve(true);
       }
       return;
     }
-    if (event.type === 'target_cleared') {
+    if (eventType === 'target_cleared') {
       emitLog('[lifecycle] target_cleared');
       update({ activeTarget: null });
       resolveWaiters(targetClearedWaiters, true);
       return;
     }
-    if (event.type === 'status') {
+    if (eventType === 'status') {
       const phase = typeof event.phase === 'string' && event.phase ? event.phase : 'stopped';
       const clearAuth = phase === 'running' || phase === 'stopped';
       if (clearAuth) lastOpenedAuthUrl = '';
@@ -297,6 +355,8 @@ function createTailscaleController({
 
     await fs.mkdir(stateDirectory, { recursive: true });
     stoppingChild = false;
+    supportsWarmup = true;
+    supportsWaitDirect = true;
     stdoutBuffer = '';
     lastOpenedAuthUrl = '';
 
@@ -494,6 +554,57 @@ function createTailscaleController({
       if (!sendCommand({ type: 'probe_host', requestId, targetIp, basePort, timeoutMs })) {
         probeWaiters.delete(requestId);
         return { ok: false, error: 'Tailscale 服务不可用。' };
+      }
+      return resultPromise;
+    },
+
+    warmupPeers: (targetIps) => {
+      if (!child || stoppingChild || !supportsWarmup || state.phase !== 'running' || !Array.isArray(targetIps)) {
+        return false;
+      }
+      const normalized = [...new Set(
+        targetIps
+          .map((ip) => (typeof ip === 'string' ? ip.trim() : ''))
+          .filter(Boolean)
+      )];
+      if (!normalized.length) return false;
+      emitLog(`[lifecycle] warmup peers=${normalized.length}`);
+      return sendCommand({ type: 'warmup', cmd: 'warmup', targetIps: normalized });
+    },
+
+    waitForDirect: async (targetIp, timeoutMs = WAIT_DIRECT_DEFAULT_MS) => {
+      const ip = typeof targetIp === 'string' ? targetIp.trim() : '';
+      if (!ip || !child || stoppingChild || !supportsWaitDirect || state.phase !== 'running') {
+        return currentPeerResult(ip);
+      }
+      const existing = currentPeerResult(ip);
+      if (existing.connectionMode === 'direct') {
+        return existing;
+      }
+      const rawTimeout = Number(timeoutMs);
+      const boundedTimeout = Number.isFinite(rawTimeout)
+        ? Math.max(0, Math.min(5000, Math.round(rawTimeout)))
+        : WAIT_DIRECT_DEFAULT_MS;
+      const requestId = crypto.randomBytes(6).toString('hex');
+      const resultPromise = new Promise((resolve) => {
+        const timer = setTimeout(() => {
+          waitDirectWaiters.delete(requestId);
+          resolve(currentPeerResult(ip));
+        }, boundedTimeout + WAIT_DIRECT_FALLBACK_GRACE_MS);
+        waitDirectWaiters.set(requestId, {
+          targetIp: ip,
+          resolve: (result) => {
+            clearTimeout(timer);
+            resolve(result);
+          }
+        });
+      });
+      if (!sendCommand({ type: 'wait_direct', cmd: 'wait_direct', requestId, targetIp: ip, timeoutMs: boundedTimeout })) {
+        const waiter = waitDirectWaiters.get(requestId);
+        if (waiter) {
+          waitDirectWaiters.delete(requestId);
+          waiter.resolve(currentPeerResult(ip));
+        }
       }
       return resultPromise;
     },

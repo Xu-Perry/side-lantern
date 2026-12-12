@@ -367,8 +367,10 @@ TEST_F(ConfigConsistencyTest, AllConfigOptionsExistInAllFiles) {
   const auto mdOptions = extractConfigMdOptions();
   const auto jsonOptions = extractEnJsonConfigOptions();
 
-  // Options that are internal/special and shouldn't be in UI/docs
+  // Options that are internal/special or SideLantern desktop-managed and shouldn't be in upstream Web UI/docs
   const std::set<std::string, std::less<>> internalOptions = {
+    "adaptive_streaming",  // SideLantern desktop-managed adaptive FEC/ABR toggle
+    "encoding_quality_preset",  // SideLantern desktop-managed host encoding quality preset
     "flags"  // Internal config flags, not user-configurable
   };
 

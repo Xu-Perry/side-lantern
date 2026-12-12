@@ -139,25 +139,25 @@ public class ManualVideoController {
         refresh();
     }
 
-    public synchronized void requestSettings(ManualVideoSettings settings, int fields, int bitrateBudgetKbps) {
+    public synchronized boolean requestSettings(ManualVideoSettings settings, int fields, int bitrateBudgetKbps) {
         if (!isAvailable() || fields == 0 || settings == null) {
-            return;
+            return false;
         }
         ManualVideoSettings effective = settings;
         if ((fields & ManualVideoSettings.FIELD_BITRATE) != 0) {
             int encoded = bitrateBudget != null ? bitrateBudget.encoderBitrateForBudget(bitrateBudgetKbps) : 0;
             if (encoded < 500 || encoded > 250000) {
                 fail("invalid_video_settings", false);
-                return;
+                return false;
             }
             effective = new ManualVideoSettings(settings.width, settings.height, settings.frameRate, encoded);
         }
-        requestSettings(effective, fields);
+        return requestSettings(effective, fields);
     }
 
-    public synchronized void requestSettings(ManualVideoSettings settings, int fields) {
+    public synchronized boolean requestSettings(ManualVideoSettings settings, int fields) {
         if (!isAvailable() || fields == 0 || settings == null) {
-            return;
+            return false;
         }
         ManualVideoSettings base = response.settings;
         if (sent != null) {
@@ -173,7 +173,7 @@ public class ManualVideoController {
                 state = State.READY;
                 notifyChanged();
             }
-            return;
+            return false;
         }
         queued = desired;
         queuedFields |= fields;
@@ -186,6 +186,7 @@ public class ManualVideoController {
             notifyChanged();
             query(generation);
         }
+        return true;
     }
 
     public synchronized void cancel() {

@@ -30,15 +30,22 @@ namespace video {
     };
 
     /** @brief Initialize with the negotiated settings. @param initial Initial settings. */
-    explicit manual_video_settings_t(video_settings_t initial): current {initial} {}
+    explicit manual_video_settings_t(video_settings_t initial):
+        current {initial} {}
 
-    /** @brief Queue a single request. @param settings Requested settings. @return False if a request is pending. */
-    bool request(video_settings_t settings) {
+    /**
+     * @brief Queue a single request.
+     *
+     * @param settings Requested settings.
+     * @param force_reapply When true, queue the update even if `settings == current` (e.g. restoring full bitrate after ABR backoff).
+     * @return False if a request is already pending.
+     */
+    bool request(video_settings_t settings, bool force_reapply = false) {
       std::lock_guard lock {mutex};
       if (queued) {
         return false;
       }
-      if (current == settings) {
+      if (!force_reapply && current == settings) {
         status = "applied";
         return true;
       }

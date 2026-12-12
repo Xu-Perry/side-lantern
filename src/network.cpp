@@ -193,8 +193,34 @@ namespace net {
     return ec ? config::sunshine.bind_address : addr_to_url_escaped_string(bind_address);
   }
 
+  bool is_tailscale_address(boost::asio::ip::address address) {
+    const auto normalized = normalize_address(address);
+    if (normalized.is_v4()) {
+      const auto bytes = normalized.to_v4().to_bytes();
+      // RFC 6598 CGNAT: 100.64.0.0/10 (100.64.0.0 - 100.127.255.255)
+      return bytes[0] == 100U && (bytes[1] & 0xC0U) == 0x40U;
+    }
+
+    const auto bytes = normalized.to_v6().to_bytes();
+    // Tailscale ULA IPv6: fd7a:115c:a1e0::/48
+    return bytes[0] == 0xFDU && bytes[1] == 0x7AU &&
+           bytes[2] == 0x11U && bytes[3] == 0x5CU &&
+           bytes[4] == 0xA1U && bytes[5] == 0xE0U;
+  }
+
   int encryption_mode_for_address(boost::asio::ip::address address) {
-    auto nettype = net::from_address(address.to_string());
+    const auto normalized = normalize_address(address);
+    if (is_tailscale_address(normalized)) {
+      // Tailscale already encrypts traffic with WireGuard. Avoid redundant double AES-GCM
+      // video encryption when WAN encryption is opportunistic, while strictly honoring
+      // mandatory encryption when the host administrator requires app-layer encryption.
+      if (config::stream.wan_encryption_mode == config::ENCRYPTION_MODE_OPPORTUNISTIC) {
+        return config::stream.lan_encryption_mode;
+      }
+      return config::stream.wan_encryption_mode;
+    }
+
+    auto nettype = net::from_address(normalized.to_string());
     if (nettype == net::net_e::PC || nettype == net::net_e::LAN) {
       return config::stream.lan_encryption_mode;
     } else {

@@ -231,6 +231,7 @@ namespace config {
 
     int max_bitrate;  ///< Maximum bitrate ceiling in kbps for bitrate requested from the client.
     double minimum_fps_target;  ///< Lowest framerate that will be used when streaming. Range 0-1000, 0 = half of client's requested framerate.
+    std::string encoding_quality_preset;  ///< High-level host encoding quality preset (`auto`, `low_latency`, `balanced`, `high_quality`).
   };
 
   /**
@@ -275,6 +276,7 @@ namespace config {
     int packetsize;  ///< Maximum payload size for network packets.
 
     bool dscp_tagging;  ///< Allow DSCP tagging of audio and video traffic when requested by the client.
+    bool adaptive_streaming;  ///< Enable adaptive FEC and lightweight congestion control (ABR).
   };
 
   /**

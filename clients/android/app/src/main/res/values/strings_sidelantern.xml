@@ -18,8 +18,9 @@
     <string name="sl_connecting">Connecting</string>
     <string name="sl_status_reconnecting">Reconnecting…</string>
     <string name="sl_status_online_lan">Online · LAN</string>
-    <string name="sl_status_online_direct">Online · P2P Direct</string>
-    <string name="sl_status_online_relay">Online · DERP Relay</string>
+    <string name="sl_status_online_direct">Online · Direct</string>
+    <string name="sl_status_optimizing_direct">Optimizing direct link...</string>
+    <string name="sl_status_online_relay">Online · Relay (Limited)</string>
     <string name="sl_status_online_relay_region">Online · DERP (%1$s)</string>
     <string name="sl_status_online_wan">Online · WAN</string>
     <string name="sl_paired">Paired</string>
@@ -230,6 +231,8 @@
     <string name="sl_ts_mode_direct">P2P Direct</string>
     <string name="sl_ts_mode_relay">DERP Relay</string>
     <string name="sl_ts_mode_relay_region">DERP Relay (%1$s)</string>
+    <string name="sl_ts_relay_bitrate_capped">Using relay — bitrate reduced for smoothness</string>
+    <string name="sl_ts_direct_quality_restored">Direct P2P active — full quality restored</string>
 
     <!-- UX Redesign: Offline sheet, host management, display modes, 4-section settings -->
     <string name="sl_offline_message">This device is currently offline or unreachable on the local network.</string>

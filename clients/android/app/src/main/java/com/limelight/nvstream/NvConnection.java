@@ -52,6 +52,7 @@ public class NvConnection {
     private static Semaphore connectionAllowed = new Semaphore(1);
     private final boolean isMonkey;
     private final Context appContext;
+    private volatile int sessionBitrateOverrideKbps = 0;
 
     public NvConnection(Context appContext, ComputerDetails.AddressTuple host, int httpsPort, String uniqueId, StreamConfiguration config, LimelightCryptoProvider cryptoProvider, X509Certificate serverCert)
     {
@@ -78,6 +79,14 @@ public class NvConnection {
 
     public int getHttpsPort() {
         return context.httpsPort;
+    }
+
+    /**
+     * Overrides the bitrate (kbps) used solely for this launched stream session without
+     * mutating the caller's persisted preferences or base StreamConfiguration.
+     */
+    public void setSessionBitrateKbps(int bitrateKbps) {
+        this.sessionBitrateOverrideKbps = bitrateKbps > 0 ? bitrateKbps : 0;
     }
     
     private static SecretKey generateRiAesKey() {
@@ -485,13 +494,16 @@ public class NvConnection {
 
                 // Moonlight-core is not thread-safe with respect to connection start and stop, so
                 // we must not invoke that functionality in parallel.
+                int effectiveBitrate = sessionBitrateOverrideKbps > 0
+                        ? sessionBitrateOverrideKbps
+                        : context.streamConfig.getBitrate();
                 synchronized (MoonBridge.class) {
                     MoonBridge.setupBridge(videoDecoderRenderer, audioRenderer, connectionListener);
                     int ret = MoonBridge.startConnection(context.serverAddress.address,
                             context.serverAppVersion, context.serverGfeVersion, context.rtspSessionUrl,
                             context.serverCodecModeSupport,
                             context.negotiatedWidth, context.negotiatedHeight,
-                            context.streamConfig.getRefreshRate(), context.streamConfig.getBitrate(),
+                            context.streamConfig.getRefreshRate(), effectiveBitrate,
                             context.negotiatedPacketSize, context.negotiatedRemoteStreaming,
                             context.streamConfig.getAudioConfiguration().toInt(),
                             context.streamConfig.getSupportedVideoFormats(),

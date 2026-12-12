@@ -72,12 +72,12 @@ namespace config {
     }
 
     /**
-     * @brief Parse the `nvenc_twopass` configuration value.
+     * @brief Parse a recognized `nvenc_twopass` configuration token without falling back.
      *
      * @param preset Encoder preset value supplied by the configuration.
-     * @return Parsed enum value, or the setting-specific default when the text is unknown.
+     * @return Parsed enum value when recognized, otherwise `std::nullopt`.
      */
-    nvenc::nvenc_two_pass twopass_from_view(const std::string_view &preset) {
+    std::optional<nvenc::nvenc_two_pass> try_twopass_from_view(const std::string_view &preset) {
       using enum nvenc::nvenc_two_pass;
       if (preset == "disabled") {
         return disabled;
@@ -88,8 +88,21 @@ namespace config {
       if (preset == "full_res") {
         return full_resolution;
       }
+      return std::nullopt;
+    }
+
+    /**
+     * @brief Parse the `nvenc_twopass` configuration value.
+     *
+     * @param preset Encoder preset value supplied by the configuration.
+     * @return Parsed enum value, or the setting-specific default when the text is unknown.
+     */
+    nvenc::nvenc_two_pass twopass_from_view(const std::string_view &preset) {
+      if (const auto parsed = try_twopass_from_view(preset)) {
+        return *parsed;
+      }
       BOOST_LOG(warning) << "config: unknown nvenc_twopass value: " << preset;
-      return quarter_resolution;
+      return nvenc::nvenc_two_pass::quarter_resolution;
     }
 
     /**
@@ -111,6 +124,51 @@ namespace config {
       }
       BOOST_LOG(warning) << "config: unknown nvenc_split_encode value: " << preset;
       return driver_decides;
+    }
+
+    /**
+     * @brief Parse the `encoding_quality_preset` configuration value.
+     *
+     * @param preset High-level encoding quality preset supplied by configuration.
+     * @return Parsed quality profile, falling back to `auto_` on unknown values.
+     */
+    nvenc::nvenc_quality_profile encoding_quality_preset_from_view(const std::string_view &preset) {
+      using enum nvenc::nvenc_quality_profile;
+      if (preset == "auto"sv) {
+        return auto_;
+      }
+      if (preset == "low_latency"sv) {
+        return low_latency;
+      }
+      if (preset == "balanced"sv) {
+        return balanced;
+      }
+      if (preset == "high_quality"sv) {
+        return high_quality;
+      }
+      BOOST_LOG(warning) << "config: unknown encoding_quality_preset value: " << preset;
+      return auto_;
+    }
+
+    /**
+     * @brief Convert an encoding quality profile enum to its canonical configuration text.
+     *
+     * @param profile Quality profile enum to convert.
+     * @return Canonical configuration string (`auto`, `low_latency`, `balanced`, or `high_quality`).
+     */
+    std::string_view encoding_quality_preset_to_view(nvenc::nvenc_quality_profile profile) {
+      using enum nvenc::nvenc_quality_profile;
+      switch (profile) {
+        case low_latency:
+          return "low_latency"sv;
+        case balanced:
+          return "balanced"sv;
+        case high_quality:
+          return "high_quality"sv;
+        case auto_:
+        default:
+          return "auto"sv;
+      }
     }
 
   }  // namespace nv
@@ -792,7 +850,8 @@ namespace config {
     },  // display_device
 
     0,  // max_bitrate
-    0  // minimum_fps_target (0 = framerate)
+    0,  // minimum_fps_target (0 = framerate)
+    "auto"s  // encoding_quality_preset
   };
 
   /**
@@ -820,6 +879,7 @@ namespace config {
     ENCRYPTION_MODE_OPPORTUNISTIC,  // wan_encryption_mode
     0,  // packetsize
     true,  // dscp_tagging
+    true,  // adaptive_streaming
   };
 
   /**
@@ -1303,6 +1363,27 @@ namespace config {
   }
 
   /**
+   * @brief Parse a recognized boolean configuration token without accepting arbitrary strings.
+   *
+   * @param value Raw configuration string to validate.
+   * @return Parsed boolean when `value` matches a recognized true/false token, otherwise `std::nullopt`.
+   */
+  std::optional<bool> try_parse_bool(std::string_view value) {
+    std::string lower {value};
+    std::transform(std::begin(lower), std::end(lower), std::begin(lower), [](unsigned char ch) {
+      return (char) std::tolower(ch);
+    });
+
+    if (lower == "true"sv || lower == "yes"sv || lower == "enable"sv || lower == "enabled"sv || lower == "on"sv || lower == "1"sv) {
+      return true;
+    }
+    if (lower == "false"sv || lower == "no"sv || lower == "disable"sv || lower == "disabled"sv || lower == "off"sv || lower == "0"sv) {
+      return false;
+    }
+    return std::nullopt;
+  }
+
+  /**
    * @brief Convert common textual boolean forms to a boolean value.
    *
    * @param boolean Configuration string to classify as enabled or disabled.
@@ -1675,10 +1756,43 @@ namespace config {
     }
     string_f(vars, "sw_tune", video.sw.sw_tune);
 
-    int_between_f(vars, "nvenc_preset", video.nv.quality_preset, {1, 7});
-    int_between_f(vars, "nvenc_vbv_increase", video.nv.vbv_percentage_increase, {0, 400});
-    bool_f(vars, "nvenc_spatial_aq", video.nv.adaptive_quantization);
-    generic_f(vars, "nvenc_twopass", video.nv.two_pass, nv::twopass_from_view);
+    std::string encoding_quality_preset;
+    string_f(vars, "encoding_quality_preset", encoding_quality_preset);
+    if (!encoding_quality_preset.empty()) {
+      video.nv.encoding_quality_preset = nv::encoding_quality_preset_from_view(encoding_quality_preset);
+      video.encoding_quality_preset = std::string {nv::encoding_quality_preset_to_view(video.nv.encoding_quality_preset)};
+    }
+
+    if (vars.contains("nvenc_preset"sv)) {
+      int parsed_preset = -1;
+      int_between_f(vars, "nvenc_preset", parsed_preset, {1, 7});
+      if (parsed_preset >= 1 && parsed_preset <= 7) {
+        video.nv.quality_preset = parsed_preset;
+        video.nv.quality_preset_explicit = true;
+      }
+    }
+    if (vars.contains("nvenc_vbv_increase"sv)) {
+      int parsed_vbv = -1;
+      int_between_f(vars, "nvenc_vbv_increase", parsed_vbv, {0, 400});
+      if (parsed_vbv >= 0 && parsed_vbv <= 400) {
+        video.nv.vbv_percentage_increase = parsed_vbv;
+        video.nv.vbv_percentage_increase_explicit = true;
+      }
+    }
+    if (const auto it = vars.find("nvenc_spatial_aq"sv); it != vars.end()) {
+      const bool valid = try_parse_bool(it->second).has_value();
+      bool_f(vars, "nvenc_spatial_aq", video.nv.adaptive_quantization);
+      if (valid) {
+        video.nv.adaptive_quantization_explicit = true;
+      }
+    }
+    if (const auto it = vars.find("nvenc_twopass"sv); it != vars.end()) {
+      const bool valid = nv::try_twopass_from_view(it->second).has_value();
+      generic_f(vars, "nvenc_twopass", video.nv.two_pass, nv::twopass_from_view);
+      if (valid) {
+        video.nv.two_pass_explicit = true;
+      }
+    }
     bool_f(vars, "nvenc_h264_cavlc", video.nv.h264_cavlc);
     generic_f(vars, "nvenc_split_encode", video.nv.split_frame_encoding, nv::split_encode_from_view);
     bool_f(vars, "nvenc_realtime_hags", video.nv_realtime_hags);
@@ -1686,13 +1800,14 @@ namespace config {
     bool_f(vars, "nvenc_latency_over_power", video.nv_sunshine_high_power_mode);
 
 #if !defined(__ANDROID__) && !defined(__APPLE__)
-    video.nv_legacy.preset = nv::ffmpeg_preset_from_quality(video.nv.quality_preset);
-    video.nv_legacy.multipass = video.nv.two_pass == nvenc::nvenc_two_pass::quarter_resolution ? NV_ENC_TWO_PASS_QUARTER_RESOLUTION :
-                                video.nv.two_pass == nvenc::nvenc_two_pass::full_resolution    ? NV_ENC_TWO_PASS_FULL_RESOLUTION :
-                                                                                                 NV_ENC_MULTI_PASS_DISABLED;
-    video.nv_legacy.h264_coder = video.nv.h264_cavlc ? NV_ENC_H264_ENTROPY_CODING_MODE_CAVLC : NV_ENC_H264_ENTROPY_CODING_MODE_CABAC;
-    video.nv_legacy.spatial_aq = video.nv.adaptive_quantization;
-    video.nv_legacy.vbv_percentage_increase = video.nv.vbv_percentage_increase;
+    const auto effective_nv = nvenc::resolve_effective_nvenc_config(video.nv, {}, 0);
+    video.nv_legacy.preset = nv::ffmpeg_preset_from_quality(effective_nv.quality_preset);
+    video.nv_legacy.multipass = effective_nv.two_pass == nvenc::nvenc_two_pass::quarter_resolution ? NV_ENC_TWO_PASS_QUARTER_RESOLUTION :
+                                effective_nv.two_pass == nvenc::nvenc_two_pass::full_resolution    ? NV_ENC_TWO_PASS_FULL_RESOLUTION :
+                                                                                                     NV_ENC_MULTI_PASS_DISABLED;
+    video.nv_legacy.h264_coder = effective_nv.h264_cavlc ? NV_ENC_H264_ENTROPY_CODING_MODE_CAVLC : NV_ENC_H264_ENTROPY_CODING_MODE_CABAC;
+    video.nv_legacy.spatial_aq = effective_nv.adaptive_quantization;
+    video.nv_legacy.vbv_percentage_increase = effective_nv.vbv_percentage_increase;
 #endif
 
     int_f(vars, "qsv_preset", video.qsv.qsv_preset, qsv::preset_from_view);
@@ -1849,6 +1964,7 @@ namespace config {
     int_between_f(vars, "wan_encryption_mode", stream.wan_encryption_mode, {0, 2});
     int_between_f(vars, "packetsize", stream.packetsize, {0, PACKETSIZE_MAX});
     bool_f(vars, "dscp_tagging", stream.dscp_tagging);
+    bool_f(vars, "adaptive_streaming", stream.adaptive_streaming);
 
     path_f(vars, "file_apps", stream.file_apps);
 #ifndef __ANDROID__

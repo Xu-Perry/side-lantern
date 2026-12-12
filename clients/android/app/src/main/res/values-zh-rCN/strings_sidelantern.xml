@@ -18,8 +18,9 @@
     <string name="sl_connecting">连接中</string>
     <string name="sl_status_reconnecting">重连中…</string>
     <string name="sl_status_online_lan">在线 · 局域网</string>
-    <string name="sl_status_online_direct">在线 · P2P 直连</string>
-    <string name="sl_status_online_relay">在线 · DERP 中继</string>
+    <string name="sl_status_online_direct">在线 · 远程直连</string>
+    <string name="sl_status_optimizing_direct">正在优化直连…</string>
+    <string name="sl_status_online_relay">在线 · 远程中继（画质受限）</string>
     <string name="sl_status_online_relay_region">在线 · DERP (%1$s)</string>
     <string name="sl_status_online_wan">在线 · 公网</string>
     <string name="sl_paired">已配对</string>
@@ -230,6 +231,8 @@
     <string name="sl_ts_mode_direct">P2P 直连</string>
     <string name="sl_ts_mode_relay">DERP 中继</string>
     <string name="sl_ts_mode_relay_region">DERP 中继 (%1$s)</string>
+    <string name="sl_ts_relay_bitrate_capped">当前网络走中继，已自动降低码率保障流畅</string>
+    <string name="sl_ts_direct_quality_restored">已切换为直连，已恢复清晰画质</string>
 
     <!-- UX Redesign: Offline sheet, host management, display modes, 4-section settings -->
     <string name="sl_offline_message">此设备当前处于离线状态，或在局域网内无法连接。</string>

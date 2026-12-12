@@ -1,4 +1,12 @@
-const defaultSettings = {encoder: 'auto', maxBitrateMbps: 0, hevc: 'auto', av1: 'auto', audio: true};
+const defaultSettings = {
+  encoder: 'auto',
+  encodingQualityPreset: 'auto',
+  maxBitrateMbps: 0,
+  hevc: 'auto',
+  av1: 'auto',
+  audio: true,
+  adaptiveStreaming: true
+};
 
 function createHostController({open, onChange = () => {}, resolvePermissions = permissions => permissions}) {
   let state = {
