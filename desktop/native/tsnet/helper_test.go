@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -226,14 +227,38 @@ func (m *mockBidirectionalNode) Close() error {
 }
 
 type mockStatusClient struct {
-	mu     sync.Mutex
-	status *ipnstate.Status
+	mu       sync.Mutex
+	status   *ipnstate.Status
+	statusFn func(ctx context.Context) (*ipnstate.Status, error)
+	pingFn   func(ctx context.Context, ip netip.Addr, pingType tailcfg.PingType) (*ipnstate.PingResult, error)
+	pings    atomic.Int32
 }
 
-func (c *mockStatusClient) Status(context.Context) (*ipnstate.Status, error) {
+func (c *mockStatusClient) Status(ctx context.Context) (*ipnstate.Status, error) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.status, nil
+	fn := c.statusFn
+	st := c.status
+	c.mu.Unlock()
+	if fn != nil {
+		return fn(ctx)
+	}
+	return st, nil
+}
+func (c *mockStatusClient) Ping(ctx context.Context, ip netip.Addr, pingType tailcfg.PingType) (*ipnstate.PingResult, error) {
+	c.mu.Lock()
+	fn := c.pingFn
+	c.mu.Unlock()
+	var (
+		res *ipnstate.PingResult
+		err error
+	)
+	if fn != nil {
+		res, err = fn(ctx, ip, pingType)
+	} else {
+		res = &ipnstate.PingResult{IP: ip.String(), LatencySeconds: 0.01}
+	}
+	c.pings.Add(1)
+	return res, err
 }
 func (c *mockStatusClient) StartLoginInteractive(context.Context) error { return nil }
 func (c *mockStatusClient) Logout(context.Context) error                { return nil }
@@ -424,6 +449,9 @@ func (c *blockingStatusClient) Status(context.Context) (*ipnstate.Status, error)
 	}
 	<-c.release
 	return c.status, nil
+}
+func (c *blockingStatusClient) Ping(context.Context, netip.Addr, tailcfg.PingType) (*ipnstate.PingResult, error) {
+	return &ipnstate.PingResult{}, nil
 }
 func (c *blockingStatusClient) StartLoginInteractive(context.Context) error { return nil }
 func (c *blockingStatusClient) Logout(context.Context) error                { return nil }
@@ -625,4 +653,640 @@ func TestExtractPeersAndStatusToEventDirectIPFamily(t *testing.T) {
 		t.Fatalf("non-running statusToEvent = (phase=%q mode=%q family=%q), want (starting, \"\", \"\")",
 			evStarting.Phase, evStarting.ConnectionMode, evStarting.DirectIPFamily)
 	}
+}
+
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) events(t *testing.T) []Event {
+	t.Helper()
+	b.mu.Lock()
+	raw := b.buf.String()
+	b.mu.Unlock()
+	var events []Event
+	for _, line := range strings.Split(strings.TrimSpace(raw), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		var ev Event
+		if err := json.Unmarshal([]byte(line), &ev); err != nil {
+			t.Fatalf("invalid event JSON %q: %v", line, err)
+		}
+		events = append(events, ev)
+	}
+	return events
+}
+
+func waitForHelperCond(t *testing.T, timeout time.Duration, cond func() bool, desc string) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", desc)
+}
+
+func TestHelperWarmupCommandThrottlingBurstAndEmitOnChange(t *testing.T) {
+	var outBuf syncBuffer
+	h := newHelper(newEmitterWithWriter(&outBuf))
+	h.warmupCooldown = 120 * time.Millisecond
+	h.warmupPingTimeout = time.Second
+	h.fastBurstDuration = 2 * time.Second
+	h.fastBurstInterval = 25 * time.Millisecond
+
+	// Calling warmup while stopped must be a safe no-op without emitting errors.
+	h.handleCommand(Command{Type: "warmup", TargetIPs: []string{"100.64.0.20"}})
+	if evs := outBuf.events(t); len(evs) != 0 {
+		t.Fatalf("expected no events on warmup while stopped, got %+v", evs)
+	}
+
+	var statusCalls atomic.Int32
+	var isDirect atomic.Bool
+	var curConcurrent atomic.Int32
+	var maxConcurrent atomic.Int32
+	var sawTSMP atomic.Bool
+
+	k1 := key.NewNode().Public()
+	mkStatus := func(direct bool) *ipnstate.Status {
+		curAddr := ""
+		if direct {
+			curAddr = "203.0.113.10:41642"
+		}
+		return &ipnstate.Status{
+			BackendState: "Running",
+			TailscaleIPs: []netip.Addr{netip.MustParseAddr("100.64.0.10")},
+			Self: &ipnstate.PeerStatus{
+				HostName:     "macbook-sl-server",
+				TailscaleIPs: []netip.Addr{netip.MustParseAddr("100.64.0.10")},
+			},
+			Peer: map[key.NodePublic]*ipnstate.PeerStatus{
+				k1: {
+					ID:           tailcfg.StableNodeID("node-studio"),
+					HostName:     "studio-pc-sl-server",
+					DNSName:      "studio-pc-sl-server.tailnet.ts.net.",
+					OS:           "windows",
+					Online:       true,
+					Active:       true,
+					CurAddr:      curAddr,
+					Relay:        "hkg",
+					TailscaleIPs: []netip.Addr{netip.MustParseAddr("100.64.0.20")},
+				},
+			},
+		}
+	}
+
+	lc := &mockStatusClient{
+		statusFn: func(ctx context.Context) (*ipnstate.Status, error) {
+			n := statusCalls.Add(1)
+			if n >= 4 {
+				isDirect.Store(true)
+			}
+			return mkStatus(isDirect.Load()), nil
+		},
+		pingFn: func(ctx context.Context, ip netip.Addr, pingType tailcfg.PingType) (*ipnstate.PingResult, error) {
+			if pingType == tailcfg.PingTSMP {
+				sawTSMP.Store(true)
+			}
+			cur := curConcurrent.Add(1)
+			for {
+				prev := maxConcurrent.Load()
+				if cur <= prev || maxConcurrent.CompareAndSwap(prev, cur) {
+					break
+				}
+			}
+			time.Sleep(15 * time.Millisecond)
+			curConcurrent.Add(-1)
+			return &ipnstate.PingResult{IP: ip.String(), LatencySeconds: 0.01}, nil
+		},
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	node := &mockBidirectionalNode{}
+	h.ctx = ctx
+	h.cancel = cancel
+	h.server = node
+	h.lc = lc
+	h.basePort = 47989
+	h.hostname = "macbook-sl-server"
+	h.hostingEnabled = false
+
+	// Initial status emits relay.
+	h.handleCommand(Command{Type: "status"})
+
+	// Test NDJSON decoding with "cmd" alias as well as "type".
+	var cmdAlias Command
+	if err := json.Unmarshal([]byte(`{"cmd":"warmup","targetIps":["100.64.0.20","not-an-ip","100.64.0.20"]}`), &cmdAlias); err != nil {
+		t.Fatalf("unmarshal warmup cmd: %v", err)
+	}
+	h.handleCommand(cmdAlias)
+
+	waitForHelperCond(t, time.Second, func() bool {
+		return lc.pings.Load() == 1
+	}, "initial deduplicated warmup PingTSMP")
+	if !sawTSMP.Load() {
+		t.Fatalf("expected PingTSMP ping type for warmup")
+	}
+
+	// Repeat within cooldown must be throttled.
+	h.handleCommand(Command{Type: "warmup", TargetIPs: []string{"100.64.0.20"}})
+	time.Sleep(35 * time.Millisecond)
+	if got := lc.pings.Load(); got != 1 {
+		t.Fatalf("expected throttled warmup not to re-ping, got %d pings", got)
+	}
+
+	// Fast burst must detect upgrade to direct, emit updated status & peers, and stop early.
+	waitForHelperCond(t, time.Second, func() bool {
+		for _, ev := range outBuf.events(t) {
+			if ev.Type == "status" && ev.ConnectionMode == "direct" && ev.DirectIPFamily == "ipv4" {
+				return true
+			}
+		}
+		return false
+	}, "fast burst emitting direct status event")
+
+	waitForHelperCond(t, time.Second, func() bool {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return h.burstCancel == nil
+	}, "fast burst stopping early once warmed peer is direct")
+
+	callsAfterStop := statusCalls.Load()
+	time.Sleep(100 * time.Millisecond)
+	if got := statusCalls.Load(); got != callsAfterStop {
+		t.Fatalf("expected fast burst to stop early, status calls grew from %d to %d", callsAfterStop, got)
+	}
+
+	// Post-cooldown warmup pings again and bounds concurrency across many IPs.
+	time.Sleep(120 * time.Millisecond)
+	h.handleCommand(Command{
+		Type:      "warmup",
+		TargetIPs: []string{"100.64.0.20", "100.64.0.21", "100.64.0.22", "100.64.0.23", "100.64.0.24", "100.64.0.25", "100.64.0.26"},
+	})
+	waitForHelperCond(t, 2*time.Second, func() bool {
+		return lc.pings.Load() == 8
+	}, "post-cooldown bounded warmup pings")
+	if maxSeen := maxConcurrent.Load(); maxSeen > maxConcurrentWarmupPings {
+		t.Fatalf("max concurrent warmup pings = %d, want <= %d", maxSeen, maxConcurrentWarmupPings)
+	}
+
+	h.stop()
+}
+
+func TestHelperWaitDirectCommandAsyncImmediateUpgradeAndTimeout(t *testing.T) {
+	var outBuf syncBuffer
+	h := newHelper(newEmitterWithWriter(&outBuf))
+	h.waitDirectInterval = 25 * time.Millisecond
+
+	// Stopped helper returns idle immediately.
+	h.handleCommand(Command{Type: "wait_direct", RequestID: "req-stopped", TargetIP: "100.64.0.20", TimeoutMs: 500})
+	waitForHelperCond(t, time.Second, func() bool {
+		for _, ev := range outBuf.events(t) {
+			if ev.Type == "wait_direct_result" && ev.RequestID == "req-stopped" && ev.ConnectionMode == "idle" {
+				return true
+			}
+		}
+		return false
+	}, "stopped wait_direct_result")
+
+	var curAddr atomic.Value
+	curAddr.Store("")
+	var upgradeOnPing atomic.Bool
+	k1 := key.NewNode().Public()
+
+	lc := &mockStatusClient{
+		statusFn: func(ctx context.Context) (*ipnstate.Status, error) {
+			addr, _ := curAddr.Load().(string)
+			return &ipnstate.Status{
+				BackendState: "Running",
+				TailscaleIPs: []netip.Addr{netip.MustParseAddr("100.64.0.10")},
+				Self: &ipnstate.PeerStatus{
+					HostName:     "macbook-sl-server",
+					TailscaleIPs: []netip.Addr{netip.MustParseAddr("100.64.0.10")},
+				},
+				Peer: map[key.NodePublic]*ipnstate.PeerStatus{
+					k1: {
+						ID:           tailcfg.StableNodeID("node-studio"),
+						HostName:     "studio-pc-sl-server",
+						Online:       true,
+						Active:       true,
+						CurAddr:      addr,
+						Relay:        "hkg",
+						TailscaleIPs: []netip.Addr{netip.MustParseAddr("100.64.0.20")},
+					},
+				},
+			}, nil
+		},
+		pingFn: func(ctx context.Context, ip netip.Addr, pingType tailcfg.PingType) (*ipnstate.PingResult, error) {
+			if pingType != tailcfg.PingTSMP {
+				t.Errorf("wait_direct ping type = %q, want %q", pingType, tailcfg.PingTSMP)
+			}
+			if upgradeOnPing.Load() {
+				time.Sleep(25 * time.Millisecond)
+				curAddr.Store("[240e:3b4:1234::9]:41642")
+			}
+			return &ipnstate.PingResult{IP: ip.String(), LatencySeconds: 0.01}, nil
+		},
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	node := &mockBidirectionalNode{}
+	h.ctx = ctx
+	h.cancel = cancel
+	h.server = node
+	h.lc = lc
+	h.basePort = 47989
+	h.hostname = "macbook-sl-server"
+	h.hostingEnabled = false
+
+	// 1. Timeout on relay: must NOT block handleCommand!
+	var cmdTimeout Command
+	if err := json.Unmarshal([]byte(`{"cmd":"wait_direct","requestId":"req-relay","targetIp":"100.64.0.20","timeoutMs":100}`), &cmdTimeout); err != nil {
+		t.Fatalf("unmarshal wait_direct: %v", err)
+	}
+	start := time.Now()
+	h.handleCommand(cmdTimeout)
+	if elapsed := time.Since(start); elapsed > 50*time.Millisecond {
+		t.Fatalf("wait_direct blocked handleCommand for %v; must run asynchronously", elapsed)
+	}
+	// Another command can execute immediately while wait_direct is still waiting.
+	h.handleCommand(Command{Type: "refresh_peers"})
+
+	waitForHelperCond(t, time.Second, func() bool {
+		for _, ev := range outBuf.events(t) {
+			if ev.Type == "wait_direct_result" && ev.RequestID == "req-relay" {
+				if ev.TargetIP != "100.64.0.20" || ev.ConnectionMode != "relay" || ev.Relay != "hkg" || ev.DirectIPFamily != "" {
+					t.Errorf("unexpected relay wait_direct_result: %+v", ev)
+				}
+				return true
+			}
+		}
+		return false
+	}, "relay timeout wait_direct_result")
+
+	// 2. Upgrade from relay -> direct IPv6 during wait_direct.
+	upgradeOnPing.Store(true)
+	h.handleCommand(Command{Type: "wait_direct", RequestID: "req-upgrade", TargetIP: "100.64.0.20", TimeoutMs: 1500})
+	waitForHelperCond(t, time.Second, func() bool {
+		for _, ev := range outBuf.events(t) {
+			if ev.Type == "wait_direct_result" && ev.RequestID == "req-upgrade" {
+				if ev.ConnectionMode != "direct" || ev.DirectIPFamily != "ipv6" || ev.Relay != "" {
+					t.Errorf("unexpected upgraded wait_direct_result: %+v", ev)
+				}
+				return true
+			}
+		}
+		return false
+	}, "upgraded direct wait_direct_result")
+
+	// 3. Already direct -> emits immediately without calling Ping.
+	pingsBefore := lc.pings.Load()
+	h.handleCommand(Command{Type: "wait_direct", RequestID: "req-already", TargetIP: "100.64.0.20", TimeoutMs: 1500})
+	waitForHelperCond(t, time.Second, func() bool {
+		for _, ev := range outBuf.events(t) {
+			if ev.Type == "wait_direct_result" && ev.RequestID == "req-already" {
+				if ev.ConnectionMode != "direct" || ev.DirectIPFamily != "ipv6" {
+					t.Errorf("unexpected immediate direct wait_direct_result: %+v", ev)
+				}
+				return true
+			}
+		}
+		return false
+	}, "immediate direct wait_direct_result")
+	if lc.pings.Load() != pingsBefore {
+		t.Fatalf("expected no Ping when peer is already direct")
+	}
+
+	// 4. Invalid IP -> emits idle immediately.
+	h.handleCommand(Command{Type: "wait_direct", RequestID: "req-bad", TargetIP: "bad-ip", TimeoutMs: 500})
+	waitForHelperCond(t, time.Second, func() bool {
+		for _, ev := range outBuf.events(t) {
+			if ev.Type == "wait_direct_result" && ev.RequestID == "req-bad" && ev.ConnectionMode == "idle" {
+				return true
+			}
+		}
+		return false
+	}, "invalid IP wait_direct_result")
+
+	h.stop()
+}
+
+func TestHelperWarmupWaitDirectAndStopDoNotRace(t *testing.T) {
+	var outBuf syncBuffer
+	h := newHelper(newEmitterWithWriter(&outBuf))
+	h.warmupCooldown = 10 * time.Millisecond
+	h.fastBurstDuration = 500 * time.Millisecond
+	h.fastBurstInterval = 15 * time.Millisecond
+	h.waitDirectInterval = 15 * time.Millisecond
+
+	k1 := key.NewNode().Public()
+	lc := &mockStatusClient{
+		status: &ipnstate.Status{
+			BackendState: "Running",
+			TailscaleIPs: []netip.Addr{netip.MustParseAddr("100.64.0.10")},
+			Peer: map[key.NodePublic]*ipnstate.PeerStatus{
+				k1: {
+					ID:           tailcfg.StableNodeID("node-1"),
+					HostName:     "studio-pc-sl-server",
+					Online:       true,
+					Active:       true,
+					Relay:        "hkg",
+					TailscaleIPs: []netip.Addr{netip.MustParseAddr("100.64.0.20")},
+				},
+			},
+		},
+		pingFn: func(ctx context.Context, ip netip.Addr, pingType tailcfg.PingType) (*ipnstate.PingResult, error) {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(20 * time.Millisecond):
+				return &ipnstate.PingResult{IP: ip.String()}, nil
+			}
+		},
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h.ctx = ctx
+	h.cancel = cancel
+	h.server = &mockBidirectionalNode{}
+	h.lc = lc
+	h.basePort = 47989
+
+	var wg sync.WaitGroup
+	for i := 0; i < 6; i++ {
+		wg.Add(2)
+		go func(id int) {
+			defer wg.Done()
+			h.handleCommand(Command{Type: "warmup", TargetIPs: []string{"100.64.0.20", "100.64.0.21"}})
+		}(i)
+		go func(id int) {
+			defer wg.Done()
+			h.handleCommand(Command{Type: "wait_direct", RequestID: "r-" + strconv.Itoa(id), TargetIP: "100.64.0.20", TimeoutMs: 200})
+		}(i)
+	}
+	time.Sleep(15 * time.Millisecond)
+	h.stop()
+	wg.Wait()
+}
+
+func TestRefreshStatusIfChangedLifecycleAndHostingRace(t *testing.T) {
+	t.Run("uses latest hostingEnabled after Status returns", func(t *testing.T) {
+		var outBuf syncBuffer
+		h := newHelper(newEmitterWithWriter(&outBuf))
+		lc := &blockingStatusClient{
+			entered: make(chan struct{}, 1),
+			release: make(chan struct{}),
+			status: &ipnstate.Status{
+				BackendState: "Running",
+				TailscaleIPs: []netip.Addr{netip.MustParseAddr("100.64.0.10")},
+				Self: &ipnstate.PeerStatus{
+					HostName:     "macbook-sl-server",
+					TailscaleIPs: []netip.Addr{netip.MustParseAddr("100.64.0.10")},
+				},
+			},
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		h.ctx = ctx
+		h.cancel = cancel
+		h.server = &mockBidirectionalNode{}
+		h.lc = lc
+		h.basePort = 47989
+		h.hostname = "macbook-sl-server"
+		h.hostingEnabled = true
+
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			h.refreshStatusIfChanged()
+		}()
+
+		<-lc.entered
+		h.mu.Lock()
+		h.hostingEnabled = false
+		h.mu.Unlock()
+		close(lc.release)
+		wg.Wait()
+
+		var sawStatus bool
+		for _, ev := range outBuf.events(t) {
+			if ev.Type == "status" {
+				sawStatus = true
+				if ev.HostingEnabled == nil || *ev.HostingEnabled {
+					t.Fatalf("refreshStatusIfChanged emitted stale hostingEnabled=%v, want false", ev.HostingEnabled)
+				}
+			}
+		}
+		if !sawStatus {
+			t.Fatalf("expected status event to be emitted")
+		}
+		h.stop()
+	})
+
+	t.Run("does not emit running event after stop", func(t *testing.T) {
+		var outBuf syncBuffer
+		h := newHelper(newEmitterWithWriter(&outBuf))
+		lc := &blockingStatusClient{
+			entered: make(chan struct{}, 1),
+			release: make(chan struct{}),
+			status: &ipnstate.Status{
+				BackendState: "Running",
+				TailscaleIPs: []netip.Addr{netip.MustParseAddr("100.64.0.10")},
+			},
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		h.ctx = ctx
+		h.cancel = cancel
+		h.server = &mockBidirectionalNode{}
+		h.lc = lc
+		h.basePort = 47989
+
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			h.refreshStatusIfChanged()
+		}()
+
+		<-lc.entered
+		h.stop()
+		close(lc.release)
+		wg.Wait()
+
+		for _, ev := range outBuf.events(t) {
+			if ev.Type == "status" && ev.Phase == "running" {
+				t.Fatalf("refreshStatusIfChanged emitted spurious running event after stop: %+v", ev)
+			}
+		}
+	})
+}
+
+func TestHelperWaitDirectBoundsConcurrency(t *testing.T) {
+	var outBuf syncBuffer
+	h := newHelper(newEmitterWithWriter(&outBuf))
+	h.waitDirectInterval = 20 * time.Millisecond
+
+	var curConcurrent atomic.Int32
+	var maxConcurrent atomic.Int32
+	k1 := key.NewNode().Public()
+	lc := &mockStatusClient{
+		status: &ipnstate.Status{
+			BackendState: "Running",
+			TailscaleIPs: []netip.Addr{netip.MustParseAddr("100.64.0.10")},
+			Peer: map[key.NodePublic]*ipnstate.PeerStatus{
+				k1: {
+					ID:           tailcfg.StableNodeID("node-1"),
+					HostName:     "studio-pc-sl-server",
+					Online:       true,
+					Active:       true,
+					Relay:        "hkg",
+					TailscaleIPs: []netip.Addr{netip.MustParseAddr("100.64.0.20")},
+				},
+			},
+		},
+		pingFn: func(ctx context.Context, ip netip.Addr, pingType tailcfg.PingType) (*ipnstate.PingResult, error) {
+			cur := curConcurrent.Add(1)
+			for {
+				prev := maxConcurrent.Load()
+				if cur <= prev || maxConcurrent.CompareAndSwap(prev, cur) {
+					break
+				}
+			}
+			select {
+			case <-ctx.Done():
+			case <-time.After(30 * time.Millisecond):
+			}
+			curConcurrent.Add(-1)
+			return &ipnstate.PingResult{IP: ip.String()}, nil
+		},
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h.ctx = ctx
+	h.cancel = cancel
+	h.server = &mockBidirectionalNode{}
+	h.lc = lc
+	h.basePort = 47989
+
+	const total = 16
+	for i := 0; i < total; i++ {
+		h.handleCommand(Command{
+			Type:      "wait_direct",
+			RequestID: "burst-" + strconv.Itoa(i),
+			TargetIP:  "100.64.0.20",
+			TimeoutMs: 60,
+		})
+	}
+
+	waitForHelperCond(t, 2*time.Second, func() bool {
+		count := 0
+		for _, ev := range outBuf.events(t) {
+			if ev.Type == "wait_direct_result" {
+				count++
+			}
+		}
+		return count == total
+	}, "all 16 wait_direct_result events")
+
+	if got := maxConcurrent.Load(); got > maxConcurrentWaitDirect {
+		t.Fatalf("max concurrent wait_direct pings = %d, want <= %d", got, maxConcurrentWaitDirect)
+	}
+	h.stop()
+}
+
+func TestHelperFastStatusBurstMergesOverlappingTargets(t *testing.T) {
+	var outBuf syncBuffer
+	h := newHelper(newEmitterWithWriter(&outBuf))
+	h.fastBurstDuration = 2 * time.Second
+	h.fastBurstInterval = 20 * time.Millisecond
+
+	var peerADirect atomic.Bool
+	var peerBDirect atomic.Bool
+	kA := key.NewNode().Public()
+	kB := key.NewNode().Public()
+	lc := &mockStatusClient{
+		statusFn: func(ctx context.Context) (*ipnstate.Status, error) {
+			addrA, addrB := "", ""
+			if peerADirect.Load() {
+				addrA = "203.0.113.10:41642"
+			}
+			if peerBDirect.Load() {
+				addrB = "203.0.113.11:41642"
+			}
+			return &ipnstate.Status{
+				BackendState: "Running",
+				TailscaleIPs: []netip.Addr{netip.MustParseAddr("100.64.0.10")},
+				Peer: map[key.NodePublic]*ipnstate.PeerStatus{
+					kA: {
+						ID:           tailcfg.StableNodeID("peer-a"),
+						HostName:     "a-sl-server",
+						Online:       true,
+						Active:       true,
+						CurAddr:      addrA,
+						Relay:        "hkg",
+						TailscaleIPs: []netip.Addr{netip.MustParseAddr("100.64.0.20")},
+					},
+					kB: {
+						ID:           tailcfg.StableNodeID("peer-b"),
+						HostName:     "b-sl-server",
+						Online:       true,
+						Active:       true,
+						CurAddr:      addrB,
+						Relay:        "hkg",
+						TailscaleIPs: []netip.Addr{netip.MustParseAddr("100.64.0.21")},
+					},
+				},
+			}, nil
+		},
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h.ctx = ctx
+	h.cancel = cancel
+	h.server = &mockBidirectionalNode{}
+	h.lc = lc
+	h.basePort = 47989
+
+	// Overlapping warmups for peer A and peer B must merge targets.
+	h.triggerFastStatusBurst([]string{"100.64.0.20"}, false)
+	h.triggerFastStatusBurst([]string{"100.64.0.21"}, false)
+
+	// Upgrading only B must NOT stop the burst while A is still on relay.
+	peerBDirect.Store(true)
+	time.Sleep(80 * time.Millisecond)
+	h.mu.Lock()
+	stillRunning := h.burstCancel != nil
+	h.mu.Unlock()
+	if !stillRunning {
+		t.Fatalf("expected merged fast burst to keep running while peer A is still relay")
+	}
+
+	// Upgrading A as well stops the burst early.
+	peerADirect.Store(true)
+	waitForHelperCond(t, time.Second, func() bool {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return h.burstCancel == nil
+	}, "merged fast burst stopping early once both A and B are direct")
+
+	h.stop()
 }
