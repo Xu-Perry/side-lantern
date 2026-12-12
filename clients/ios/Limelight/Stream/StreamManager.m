@@ -17,6 +17,9 @@
 #import "HttpResponse.h"
 #import "HttpRequest.h"
 #import "IdManager.h"
+#if !TARGET_OS_TV
+#import "TailscaleManager.h"
+#endif
 
 #include <math.h>
 #include <Limelight.h>
@@ -27,6 +30,7 @@
     UIView* _renderView;
     id<ConnectionCallbacks> _callbacks;
     Connection* _connection;
+    BOOL _stopped;
 }
 
 - (id) initWithConfig:(StreamConfiguration*)config renderView:(UIView*)view connectionCallbacks:(id<ConnectionCallbacks>)callbacks {
@@ -41,7 +45,19 @@
 
 - (void)main {
     [CryptoManager generateKeyPairUsingSSL];
-    
+
+#if !TARGET_OS_TV
+    TailscaleManager *tsManager = TailscaleManager.sharedManager;
+    NSString *tailscaleTargetIP = _config.tailscaleTargetIP;
+    if (tailscaleTargetIP.length == 0) {
+        tailscaleTargetIP = [tsManager tailscaleTargetIPForStreamAddress:_config.host host:_config.settingsHost];
+        _config.tailscaleTargetIP = tailscaleTargetIP;
+    }
+    if (tailscaleTargetIP.length > 0 && ![[tsManager connectionModeForIP:tailscaleTargetIP] isEqualToString:@"direct"]) {
+        [tsManager warmupPeers:@[tailscaleTargetIP]];
+    }
+#endif
+
     HttpManager* hMan = [[HttpManager alloc] initWithAddress:_config.host httpsPort:_config.httpsPort
                                                      serverCert:_config.serverCert];
     hMan.remoteRoute = _config.remoteRoute;
@@ -119,9 +135,44 @@
     
     // Populate RTSP session URL from launch/resume response
     _config.rtspSessionUrl = sessionUrl;
-    
+
+#if !TARGET_OS_TV
+    if (!self.cancelled && !_stopped && tailscaleTargetIP.length > 0) {
+        NSString *currentMode = [tsManager connectionModeForIP:tailscaleTargetIP];
+        if (![currentMode isEqualToString:@"direct"]) {
+            currentMode = [tsManager waitForDirect:tailscaleTargetIP timeoutMs:TailscalePreLaunchDirectWaitTimeoutMs];
+        }
+        if (self.cancelled || _stopped) {
+            return;
+        }
+        TailscaleRelayBitratePlan plan = TailscaleResolveRelayBitratePlan(_config.bitRate, currentMode);
+        if (plan.relayBitrateCapped) {
+            int originalBitrate = (int)plan.savedTargetRemoteBitrateKbps;
+            int cappedBitrate = (int)plan.effectiveBitrateKbps;
+            _config.relayBitrateCapped = YES;
+            _config.savedTargetRemoteBitrateKbps = originalBitrate;
+            _config.bitRate = cappedBitrate;
+            Log(LOG_I, @"Tailscale peer %@ still on relay after pre-launch wait; capping session bitrate %d -> %d kbps",
+                tailscaleTargetIP, originalBitrate, cappedBitrate);
+            id<ConnectionCallbacks> callbacks = _callbacks;
+            if ([callbacks respondsToSelector:@selector(relayBitrateCappedFromBitrate:toBitrate:)]) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    [callbacks relayBitrateCappedFromBitrate:originalBitrate toBitrate:cappedBitrate];
+                });
+            }
+        }
+    }
+#endif
+
+    if (self.cancelled || _stopped) {
+        return;
+    }
+
     // Initializing the renderer must be done on the main thread
     dispatch_async(dispatch_get_main_queue(), ^{
+        if (self.cancelled || self->_stopped) {
+            return;
+        }
         VideoDecoderRenderer* renderer = [[VideoDecoderRenderer alloc] initWithView:self->_renderView callbacks:self->_callbacks streamAspectRatio:(float)self->_config.width / (float)self->_config.height useFramePacing:self->_config.useFramePacing];
         self->_connection = [[Connection alloc] initWithConfig:self->_config renderer:renderer connectionCallbacks:self->_callbacks];
         NSOperationQueue* opQueue = [[NSOperationQueue alloc] init];
@@ -131,6 +182,8 @@
 
 - (void) stopStream
 {
+    _stopped = YES;
+    [self cancel];
     [_connection terminate];
 }
 

@@ -20,6 +20,56 @@ typedef NS_ENUM(NSInteger, TailscaleHostRoute) {
     TailscaleHostRouteWAN,
 };
 
+typedef NS_ENUM(NSInteger, TailscaleStatusBadgeKind) {
+    TailscaleStatusBadgeOnline = 0,
+    TailscaleStatusBadgeOnlineLAN,
+    TailscaleStatusBadgeOnlineDirect,
+    TailscaleStatusBadgeOptimizingDirect,
+    TailscaleStatusBadgeOnlineRelayLimited,
+    TailscaleStatusBadgeOnlineRelayDetailed,
+    TailscaleStatusBadgeOnlineWAN,
+    TailscaleStatusBadgeOffline,
+    TailscaleStatusBadgeReconnecting,
+    TailscaleStatusBadgeConnecting,
+};
+
+FOUNDATION_EXPORT NSTimeInterval const TailscaleDirectGraceDuration;
+FOUNDATION_EXPORT NSTimeInterval const TailscaleDirectUpgradeDebounceDuration;
+FOUNDATION_EXPORT NSInteger const TailscaleRelaySafeBitrateKbps;
+FOUNDATION_EXPORT NSInteger const TailscalePreLaunchDirectWaitTimeoutMs;
+
+typedef struct {
+    NSInteger effectiveBitrateKbps;
+    NSInteger savedTargetRemoteBitrateKbps;
+    BOOL relayBitrateCapped;
+} TailscaleRelayBitratePlan;
+
+typedef void (^TailscaleRelayUpgradeSchedule)(NSTimeInterval delay, void (^operation)(void));
+typedef void (^TailscaleRelayUpgradeRestoreHandler)(NSInteger targetBitrateKbps);
+
+@interface TailscaleRelayUpgradeController : NSObject
+
+@property (nonatomic, readonly) BOOL relayBitrateCapped;
+@property (nonatomic, readonly) NSInteger savedTargetRemoteBitrateKbps;
+@property (nonatomic, readonly) BOOL userManuallyAdjustedBitrate;
+@property (nonatomic, readonly) BOOL pendingDirectDebounce;
+@property (nonatomic, readonly) BOOL restoreInFlight;
+@property (nonatomic, readonly) BOOL invalidated;
+@property (nonatomic) NSTimeInterval debounceInterval;
+
+- (instancetype)initWithSavedTargetBitrateKbps:(NSInteger)savedTargetBitrateKbps
+                                      schedule:(nullable TailscaleRelayUpgradeSchedule)schedule
+                                restoreHandler:(TailscaleRelayUpgradeRestoreHandler)restoreHandler;
+
+- (void)handleConnectionMode:(nullable NSString *)connectionMode;
+- (void)markManualVideoReady;
+- (void)markUserManuallyAdjustedBitrate;
+- (void)markRestoreSucceeded;
+- (void)markRestoreFailed;
+- (void)invalidate;
+
+@end
+
 @interface TailscalePeer : NSObject
 
 @property (nonatomic, copy, readonly) NSString *peerID;
@@ -74,5 +124,13 @@ BOOL TailscaleIsCGNATAddress(NSString * _Nullable addressPortString);
 BOOL TailscaleIsPrivateLANAddress(NSString * _Nullable addressPortString);
 NSString *TailscaleStripPortFromAddress(NSString * _Nullable addressPortString);
 NSString *TailscaleFormatHostname(NSString * _Nullable deviceName);
+TailscaleStatusBadgeKind TailscaleResolveStatusBadgeKind(BOOL isOnline,
+                                                         BOOL isOffline,
+                                                         TailscaleHostRoute route,
+                                                         BOOL inDirectGraceWindow,
+                                                         BOOL detailed,
+                                                         BOOL tailscaleReconnecting);
+TailscaleRelayBitratePlan TailscaleResolveRelayBitratePlan(NSInteger userRemoteBitrateKbps,
+                                                           NSString * _Nullable connectionMode);
 
 NS_ASSUME_NONNULL_END

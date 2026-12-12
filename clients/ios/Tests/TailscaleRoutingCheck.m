@@ -373,6 +373,84 @@ int main(void) {
             assert([mgr hostRouteForUUID:@"uuid-wan"] == TailscaleHostRouteWAN);
         }
 
+        // 8. Direct grace window tracking, expiry notification, warmupPeers:, waitForDirect:, route sync, and target resolution.
+        {
+            FakeTailscaleManager *mgr = [[FakeTailscaleManager alloc] initWithUserDefaults:defaults];
+            mgr.stubEnabled = YES;
+            [mgr publishState:RunningStateWithPeers(@"100.64.1.9", @"relay", @"hkg")];
+            [mgr bindHostUUID:@"uuid-a" toTailscaleIP:@"100.64.1.9" peerID:@"peer-a" hostname:@"studio-sl-server" basePort:47989];
+            [mgr setHostRoute:TailscaleHostRouteTailscaleRelay relay:@"hkg" forUUID:@"uuid-a"];
+            [mgr setHostRoute:TailscaleHostRouteLAN relay:nil forUUID:@"uuid-lan"];
+
+            // Entering Running from Stopped automatically opens the 2.0s direct-optimization grace window
+            assert(mgr.directGraceUntil != nil);
+            assert([mgr isInDirectGraceWindow]);
+
+            // Reset grace window and verify explicit duration + one-shot expiry notification
+            [mgr beginDirectGraceWindowWithDuration:0];
+            assert(![mgr isInDirectGraceWindow]);
+
+            __block BOOL graceExpiredNotified = NO;
+            id token = [NSNotificationCenter.defaultCenter addObserverForName:TailscaleManagerDidUpdateStateNotification
+                                                                       object:mgr
+                                                                        queue:nil
+                                                                   usingBlock:^(NSNotification *note) {
+                (void)note;
+                if (![mgr isInDirectGraceWindow]) {
+                    graceExpiredNotified = YES;
+                }
+            }];
+            [mgr beginDirectGraceWindowWithDuration:0.12];
+            assert(mgr.directGraceUntil != nil);
+            assert([mgr isInDirectGraceWindow]);
+            assert([mgr isInDirectGraceWindowAtDate:[mgr.directGraceUntil dateByAddingTimeInterval:-0.01]]);
+            assert(![mgr isInDirectGraceWindowAtDate:[mgr.directGraceUntil dateByAddingTimeInterval:0.01]]);
+
+            NSDate *spinUntil = [NSDate dateWithTimeIntervalSinceNow:0.5];
+            while (!graceExpiredNotified && spinUntil.timeIntervalSinceNow > 0) {
+                [[NSRunLoop mainRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+            }
+            [NSNotificationCenter.defaultCenter removeObserver:token];
+            assert(![mgr isInDirectGraceWindow]);
+            assert(graceExpiredNotified);
+
+            // warmupPeers: reopens 2.0s grace window safely even without live TsnetMobile client
+            [mgr warmupPeers:@[@" 100.64.1.9 ", @"", @"100.64.1.9", @"100.64.1.20"]];
+            assert([mgr isInDirectGraceWindow]);
+
+            // waitForDirect: returns immediately for already-direct peer, falls back cleanly for relay peer
+            assert([[mgr waitForDirect:@"100.64.1.20" timeoutMs:1500] isEqualToString:@"direct"]);
+            assert([[mgr waitForDirect:@"100.64.1.9" timeoutMs:1500] isEqualToString:@"relay"]);
+            assert([[mgr waitForDirect:@"" timeoutMs:1500] isEqualToString:@"idle"]);
+
+            // publishState: immediately syncs Tailscale relay -> direct route without disturbing LAN routes
+            [mgr publishState:RunningStateWithPeers(@"100.64.1.9", @"direct", @"")];
+            assert([mgr hostRouteForUUID:@"uuid-a"] == TailscaleHostRouteTailscaleDirect);
+            assert([mgr hostRelayForUUID:@"uuid-a"] == nil);
+            assert([mgr hostRouteForUUID:@"uuid-lan"] == TailscaleHostRouteLAN);
+
+            // tailscaleIPsForHosts: deduplicates persisted, CGNAT, and matched peer IPs
+            TemporaryHost *hostA = [[TemporaryHost alloc] init];
+            hostA.uuid = @"uuid-a";
+            hostA.name = @"Studio";
+            hostA.address = @"100.64.1.9:47989";
+            TemporaryHost *hostB = [[TemporaryHost alloc] init];
+            hostB.uuid = @"uuid-b";
+            hostB.name = @"workstation";
+            NSArray<NSString *> *ips = [mgr tailscaleIPsForHosts:@[hostA, hostB]];
+            assert(ips.count == 2);
+            assert([ips containsObject:@"100.64.1.9"]);
+            assert([ips containsObject:@"100.64.1.20"]);
+
+            // tailscaleTargetIPForStreamAddress: resolves only Tailscale routes (nil for LAN/WAN)
+            mgr.stubActiveTargetIP = @"100.64.1.9";
+            mgr.stubActiveTargetUuid = @"uuid-a";
+            assert([[mgr tailscaleTargetIPForStreamAddress:@"127.0.0.1:47989" host:hostA] isEqualToString:@"100.64.1.9"]);
+            assert([[mgr tailscaleTargetIPForStreamAddress:@"100.64.1.20:47989" host:hostB] isEqualToString:@"100.64.1.20"]);
+            assert([mgr tailscaleTargetIPForStreamAddress:@"192.168.1.50:47989" host:hostA] == nil);
+            assert([mgr tailscaleTargetIPForStreamAddress:@"203.0.113.10:47989" host:hostA] == nil);
+        }
+
         [defaults removePersistentDomainForName:suiteName];
         puts("Tailscale routing and lifecycle checks passed");
     }

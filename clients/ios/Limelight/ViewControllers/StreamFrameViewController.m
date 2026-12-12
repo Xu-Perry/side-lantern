@@ -20,6 +20,7 @@
 #import "ManualVideoController.h"
 #import "HttpManager.h"
 #import "OnScreenControlsEditorView.h"
+#import "TailscaleManager.h"
 
 static BOOL StreamHasTextResponder(UIView *view) {
     if (view.isFirstResponder && [view conformsToProtocol:@protocol(UITextInput)]) return YES;
@@ -104,6 +105,11 @@ static BOOL StreamHasTextResponder(UIView *view) {
     StreamWorkspaceViewController *_workspace;
     UILayoutGuide *_keyboardViewportGuide;
     ManualVideoController *_manualVideoController;
+    TailscaleRelayUpgradeController *_relayUpgradeController;
+    BOOL _observingTailscaleForUpgrade;
+    UIView *_streamNoticeBanner;
+    UILabel *_streamNoticeLabel;
+    dispatch_block_t _streamNoticeDismissBlock;
     OnScreenControlsEditorView *_layoutEditorView;
     BOOL _isEditingGamepadLayout;
     BOOL _shouldPromoteOscToFullOnSave;
@@ -457,6 +463,9 @@ static BOOL StreamHasTextResponder(UIView *view) {
     _settingsSidebar.videoSettingsChanged = ^(ManualVideoSettings *settings, ManualVideoFields fields) {
         StreamFrameViewController *controller = weakSelf;
         if (!controller) return;
+        if (fields & ManualVideoBitrate) {
+            [controller->_relayUpgradeController markUserManuallyAdjustedBitrate];
+        }
         [controller->_manualVideoController requestSettings:settings fields:fields bitrateBudget:settings.bitrate];
     };
     _settingsSidebar.visibilityChanged = ^(BOOL visible) {
@@ -602,6 +611,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
     _settingsFloatButton.hidden = _isEditingGamepadLayout || (_settingsSidebar.visible && (separate || bottomSheet || buttonArea.size.width < 76));
     if (!CGRectIsEmpty(buttonArea)) _settingsFloatButton.movementBounds = buttonArea;
     if (_settingsSidebar.view && !bottomSheet) [self.view bringSubviewToFront:_settingsSidebar.view];
+    [self layoutStreamNoticeBannerInVideoFrame:videoFrame];
     [self.view bringSubviewToFront:_settingsFloatButton];
     if (_layoutEditorView != nil) {
         _controlsSurface.hidden = YES;
@@ -923,12 +933,24 @@ static BOOL StreamHasTextResponder(UIView *view) {
     _manualVideoController.stateChanged = ^(ManualVideoController *controller) {
         StreamFrameViewController *stream = weakSelf;
         if (stream == nil) return;
+        if (controller.available) {
+            [stream->_relayUpgradeController markManualVideoReady];
+        }
         ManualVideoSettings *settings = controller.response.settings;
         if (controller.response.validSession) {
             if ((controller.appliedFields & ManualVideoBitrate) && controller.appliedBitrateBudget > 0) {
+                BOOL wasAutoRestore = stream->_relayUpgradeController.restoreInFlight &&
+                                      !stream->_relayUpgradeController.userManuallyAdjustedBitrate &&
+                                      controller.appliedBitrateBudget == stream->_relayUpgradeController.savedTargetRemoteBitrateKbps;
                 stream.streamConfig.bitRate = (int)controller.appliedBitrateBudget;
-                [[[DataManager alloc] init] saveVideoBitrate:controller.appliedBitrateBudget
-                                              forRemoteRoute:stream.streamConfig.remoteRoute];
+                if (wasAutoRestore) {
+                    stream.streamConfig.relayBitrateCapped = NO;
+                    [stream->_relayUpgradeController markRestoreSucceeded];
+                    [stream showStreamNoticeToast:NSLocalizedStringFromTable(@"stream.direct_quality_restored", @"StreamTarget", nil)];
+                } else {
+                    [[[DataManager alloc] init] saveVideoBitrate:controller.appliedBitrateBudget
+                                                  forRemoteRoute:stream.streamConfig.remoteRoute];
+                }
             }
             [stream->_streamMan updateVideoFrameRate:(int)settings.frameRate bitrate:stream.streamConfig.bitRate];
             ManualVideoFields fields = controller.appliedFields & ~ManualVideoBitrate;
@@ -937,10 +959,171 @@ static BOOL StreamHasTextResponder(UIView *view) {
                 framerate:fields & ManualVideoFrameRate ? @(settings.frameRate) : nil
                 bitrate:nil];
         }
+        if ((controller.state == ManualVideoFailed || controller.state == ManualVideoUnavailable) &&
+            stream->_relayUpgradeController.restoreInFlight) {
+            [stream->_relayUpgradeController markRestoreFailed];
+        }
         [stream updateManualVideoUI];
     };
     [_manualVideoController refreshWithBitrateBudget:MAX(500, self.streamConfig.bitRate)
         audioChannels:CHANNEL_COUNT_FROM_AUDIO_CONFIGURATION(self.streamConfig.audioConfiguration)];
+}
+
+- (void)relayBitrateCappedFromBitrate:(int)originalBitrateKbps toBitrate:(int)cappedBitrateKbps {
+    (void)originalBitrateKbps;
+    (void)cappedBitrateKbps;
+    [self showStreamNoticeToast:NSLocalizedStringFromTable(@"stream.relay_bitrate_capped", @"StreamTarget", nil)];
+}
+
+- (void)showStreamNoticeToast:(NSString *)message {
+    if (message.length == 0) return;
+    if (_streamNoticeBanner == nil) {
+        _streamNoticeBanner = [[UIView alloc] init];
+        _streamNoticeBanner.backgroundColor = [UIColor colorWithWhite:0.08 alpha:0.84];
+        _streamNoticeBanner.layer.cornerRadius = 16.0;
+        _streamNoticeBanner.layer.borderWidth = 0.5;
+        _streamNoticeBanner.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.16].CGColor;
+        _streamNoticeBanner.userInteractionEnabled = NO;
+        _streamNoticeBanner.alpha = 0.0;
+        _streamNoticeBanner.hidden = YES;
+        _streamNoticeBanner.accessibilityIdentifier = @"stream-network-toast";
+
+        _streamNoticeLabel = [[UILabel alloc] init];
+        _streamNoticeLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightSemibold];
+        _streamNoticeLabel.textColor = UIColor.whiteColor;
+        _streamNoticeLabel.numberOfLines = 0;
+        _streamNoticeLabel.textAlignment = NSTextAlignmentCenter;
+        _streamNoticeLabel.userInteractionEnabled = NO;
+        [_streamNoticeBanner addSubview:_streamNoticeLabel];
+        [self.view addSubview:_streamNoticeBanner];
+    }
+    if (_streamNoticeDismissBlock != nil) {
+        dispatch_block_cancel(_streamNoticeDismissBlock);
+        _streamNoticeDismissBlock = nil;
+    }
+    _streamNoticeLabel.text = message;
+    _streamNoticeBanner.hidden = NO;
+    CGRect videoFrame = _workspace ? _workspace.videoFrame : self.view.bounds;
+    [self layoutStreamNoticeBannerInVideoFrame:videoFrame];
+    [UIView animateWithDuration:0.22 delay:0 options:UIViewAnimationOptionBeginFromCurrentState animations:^{
+        self->_streamNoticeBanner.alpha = 1.0;
+    } completion:nil];
+
+    __weak typeof(self) weakSelf = self;
+    dispatch_block_t dismiss = dispatch_block_create(0, ^{
+        [weakSelf hideStreamNoticeToastAnimated:YES];
+    });
+    _streamNoticeDismissBlock = dismiss;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), dismiss);
+}
+
+- (void)hideStreamNoticeToastAnimated:(BOOL)animated {
+    if (_streamNoticeDismissBlock != nil) {
+        dispatch_block_cancel(_streamNoticeDismissBlock);
+        _streamNoticeDismissBlock = nil;
+    }
+    if (_streamNoticeBanner == nil || _streamNoticeBanner.hidden) return;
+    if (!animated) {
+        _streamNoticeBanner.alpha = 0.0;
+        _streamNoticeBanner.hidden = YES;
+        return;
+    }
+    [UIView animateWithDuration:0.28 delay:0 options:UIViewAnimationOptionBeginFromCurrentState animations:^{
+        self->_streamNoticeBanner.alpha = 0.0;
+    } completion:^(BOOL finished) {
+        if (finished && self->_streamNoticeBanner.alpha <= 0.01) {
+            self->_streamNoticeBanner.hidden = YES;
+        }
+    }];
+}
+
+- (void)layoutStreamNoticeBannerInVideoFrame:(CGRect)videoFrame {
+    if (_streamNoticeBanner == nil || _streamNoticeBanner.hidden) return;
+    CGRect container = CGRectIsEmpty(videoFrame) ? self.view.bounds : videoFrame;
+    CGFloat maxWidth = MAX(120.0, MIN(420.0, container.size.width - 32.0));
+    CGSize textSize = [_streamNoticeLabel sizeThatFits:CGSizeMake(maxWidth - 28.0, 120.0)];
+    CGFloat bannerWidth = MIN(maxWidth, ceil(textSize.width) + 28.0);
+    CGFloat bannerHeight = MAX(32.0, ceil(textSize.height) + 16.0);
+    CGFloat topY = MAX(CGRectGetMinY(container) + 14.0, self.view.safeAreaInsets.top + 12.0);
+    if (_overlayView != nil && !_overlayView.hidden) {
+        topY = MAX(topY, CGRectGetMaxY(_overlayView.frame) + 8.0);
+    }
+    _streamNoticeBanner.frame = CGRectMake(floor(CGRectGetMidX(container) - bannerWidth * 0.5),
+                                           floor(topY),
+                                           bannerWidth,
+                                           bannerHeight);
+    _streamNoticeLabel.frame = CGRectInset(_streamNoticeBanner.bounds, 14.0, 8.0);
+    if (_settingsSidebar.view != nil && _settingsSidebar.view.superview == self.view) {
+        [self.view insertSubview:_streamNoticeBanner belowSubview:_settingsSidebar.view];
+    } else {
+        [self.view bringSubviewToFront:_streamNoticeBanner];
+    }
+}
+
+- (void)setupRelayUpgradeObserverIfNeeded {
+    if (!self.streamConfig.relayBitrateCapped ||
+        self.streamConfig.savedTargetRemoteBitrateKbps <= self.streamConfig.bitRate ||
+        self.streamConfig.tailscaleTargetIP.length == 0) {
+        return;
+    }
+    [self showStreamNoticeToast:NSLocalizedStringFromTable(@"stream.relay_bitrate_capped", @"StreamTarget", nil)];
+    [_relayUpgradeController invalidate];
+    __weak typeof(self) weakSelf = self;
+    _relayUpgradeController = [[TailscaleRelayUpgradeController alloc]
+        initWithSavedTargetBitrateKbps:self.streamConfig.savedTargetRemoteBitrateKbps
+                              schedule:nil
+                        restoreHandler:^(NSInteger targetBitrateKbps) {
+        StreamFrameViewController *controller = weakSelf;
+        if (controller == nil ||
+            controller->_isReturningToMainFrame ||
+            controller->_manualVideoController == nil ||
+            !controller->_manualVideoController.available) {
+            [controller->_relayUpgradeController markRestoreFailed];
+            return;
+        }
+        ManualVideoSettings *current = controller->_manualVideoController.response.settings;
+        if (current == nil || !current.valid) {
+            [controller->_relayUpgradeController markRestoreFailed];
+            return;
+        }
+        ManualVideoSettings *restored = [[ManualVideoSettings alloc] initWithWidth:current.width
+                                                                            height:current.height
+                                                                         frameRate:current.frameRate
+                                                                           bitrate:targetBitrateKbps];
+        Log(LOG_I, @"Tailscale upgraded to direct P2P; restoring remote bitrate to %ld kbps", (long)targetBitrateKbps);
+        [controller->_manualVideoController requestSettings:restored
+                                                     fields:ManualVideoBitrate
+                                              bitrateBudget:targetBitrateKbps];
+    }];
+    if (_manualVideoController.available) {
+        [_relayUpgradeController markManualVideoReady];
+    }
+    if (!_observingTailscaleForUpgrade) {
+        _observingTailscaleForUpgrade = YES;
+        [NSNotificationCenter.defaultCenter addObserver:self
+                                               selector:@selector(handleTailscaleStateUpdatedForUpgrade)
+                                                   name:TailscaleManagerDidUpdateStateNotification
+                                                 object:nil];
+    }
+    [self handleTailscaleStateUpdatedForUpgrade];
+}
+
+- (void)handleTailscaleStateUpdatedForUpgrade {
+    if (_relayUpgradeController == nil || _isReturningToMainFrame) return;
+    NSString *mode = [TailscaleManager.sharedManager connectionModeForIP:self.streamConfig.tailscaleTargetIP];
+    [_relayUpgradeController handleConnectionMode:mode];
+}
+
+- (void)teardownRelayUpgradeObserver {
+    [_relayUpgradeController invalidate];
+    _relayUpgradeController = nil;
+    if (_observingTailscaleForUpgrade) {
+        _observingTailscaleForUpgrade = NO;
+        [NSNotificationCenter.defaultCenter removeObserver:self
+                                                      name:TailscaleManagerDidUpdateStateNotification
+                                                    object:nil];
+    }
+    [self hideStreamNoticeToastAnimated:NO];
 }
 
 - (void)updateManualVideoUI {
@@ -985,6 +1168,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
             _lockedOrientationMask = 0;
         }
         [_manualVideoController cancel];
+        [self teardownRelayUpgradeObserver];
         [self cancelEditingGamepadLayout];
         [_settingsSidebar closeImmediately];
         [_streamView cancelTouchInput];
@@ -1074,6 +1258,11 @@ static BOOL StreamHasTextResponder(UIView *view) {
     else {
         [_overlayView setHidden:YES];
     }
+#if !TARGET_OS_TV
+    if (_streamNoticeBanner != nil && !_streamNoticeBanner.hidden) {
+        [self layoutStreamNoticeBannerInVideoFrame:_workspace ? _workspace.videoFrame : self.view.bounds];
+    }
+#endif
 }
 
 #if !TARGET_OS_TV
@@ -1171,6 +1360,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
     [self cancelEditingGamepadLayout];
     [_streamView cancelTouchInput];
     [_manualVideoController cancel];
+    [self teardownRelayUpgradeObserver];
     [_settingsSidebar close];
 #endif
     // Reset display mode back to default
@@ -1251,6 +1441,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
 #if !TARGET_OS_TV
         self->_connectionStarted = YES;
         [self startManualVideo];
+        [self setupRelayUpgradeObserverIfNeeded];
 #endif
         // Leave the spinner spinning until it's obscured by
         // the first frame of video.
@@ -1284,6 +1475,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
     dispatch_async(dispatch_get_main_queue(), ^{
 #if !TARGET_OS_TV
         [self->_manualVideoController cancel];
+        [self teardownRelayUpgradeObserver];
 #endif
         // Allow the display to go to sleep now
         [UIApplication sharedApplication].idleTimerDisabled = NO;

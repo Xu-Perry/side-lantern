@@ -46,6 +46,8 @@ static NSString *TailscaleNormalizedHostName(NSString * _Nullable name) {
 @interface SLTsnetTsnetmobileClient (SideLanternRecovery)
 - (BOOL)resume:(NSError * _Nullable * _Nullable)error;
 - (BOOL)probeHost:(NSString * _Nullable)targetIP basePort:(long)basePort timeoutMs:(long)timeoutMs error:(NSError * _Nullable * _Nullable)error;
+- (void)warmupPeers:(NSString * _Nullable)ipsCSV;
+- (NSString * _Nonnull)waitForDirect:(NSString * _Nullable)targetIP timeoutMs:(long)timeoutMs;
 @end
 
 @interface TailscaleManager () <SLTsnetTsnetmobileEventListener>
@@ -66,6 +68,10 @@ static NSString *TailscaleNormalizedHostName(NSString * _Nullable name) {
     NSMutableDictionary<NSString *, NSString *> *_hostRelays;
     NSMutableArray<void (^)(NSError * _Nullable)> *_recoveryCompletions;
     NSDate *_backgroundedAt;
+    NSDate *_directGraceUntil;
+    dispatch_block_t _graceExpiryBlock;
+    NSUInteger _graceGeneration;
+    NSDate *_lastFallbackWarmupAt;
     BOOL _enabled;
     BOOL _isRecovering;
     BOOL _needsRecovery;
@@ -141,6 +147,10 @@ static NSString *TailscaleNormalizedHostName(NSString * _Nullable name) {
 
 - (void)dealloc {
     [NSNotificationCenter.defaultCenter removeObserver:self];
+    if (_graceExpiryBlock != nil) {
+        dispatch_block_cancel(_graceExpiryBlock);
+        _graceExpiryBlock = nil;
+    }
 #if !TARGET_OS_TV
     if (_pendingPathRecoveryBlock != nil) {
         dispatch_block_cancel(_pendingPathRecoveryBlock);
@@ -283,6 +293,199 @@ static NSString *TailscaleNormalizedHostName(NSString * _Nullable name) {
     @synchronized(self) {
         return _lastActiveTargetIP;
     }
+}
+
+- (nullable NSDate *)directGraceUntil {
+    @synchronized(self) {
+        return _directGraceUntil;
+    }
+}
+
+- (BOOL)isInDirectGraceWindow {
+    return [self isInDirectGraceWindowAtDate:[NSDate date]];
+}
+
+- (BOOL)isInDirectGraceWindowAtDate:(NSDate *)date {
+    if (date == nil) {
+        return NO;
+    }
+    @synchronized(self) {
+        return _directGraceUntil != nil && [date compare:_directGraceUntil] == NSOrderedAscending;
+    }
+}
+
+- (void)clearDirectGraceWindowLocked {
+    _directGraceUntil = nil;
+    _graceGeneration++;
+    if (_graceExpiryBlock != nil) {
+        dispatch_block_cancel(_graceExpiryBlock);
+        _graceExpiryBlock = nil;
+    }
+}
+
+- (void)beginDirectGraceWindow {
+    [self beginDirectGraceWindowWithDuration:TailscaleDirectGraceDuration];
+}
+
+- (void)beginDirectGraceWindowWithDuration:(NSTimeInterval)duration {
+    if (duration <= 0) {
+        @synchronized(self) {
+            [self clearDirectGraceWindowLocked];
+        }
+        return;
+    }
+    NSDate *target = [NSDate dateWithTimeIntervalSinceNow:duration];
+    dispatch_block_t block = nil;
+    NSTimeInterval scheduleDelay = duration + 0.05;
+    @synchronized(self) {
+        if (_directGraceUntil == nil || [target compare:_directGraceUntil] == NSOrderedDescending) {
+            _directGraceUntil = target;
+        }
+        scheduleDelay = MAX(0.05, [_directGraceUntil timeIntervalSinceNow] + 0.05);
+        if (_graceExpiryBlock != nil) {
+            dispatch_block_cancel(_graceExpiryBlock);
+            _graceExpiryBlock = nil;
+        }
+        NSUInteger generation = ++_graceGeneration;
+        __weak typeof(self) weakSelf = self;
+        block = dispatch_block_create(0, ^{
+            TailscaleManager *strongSelf = weakSelf;
+            if (strongSelf == nil) return;
+            BOOL shouldNotify = NO;
+            @synchronized(strongSelf) {
+                if (strongSelf->_graceGeneration == generation) {
+                    strongSelf->_graceExpiryBlock = nil;
+                    shouldNotify = YES;
+                }
+            }
+            if (shouldNotify) {
+                [NSNotificationCenter.defaultCenter postNotificationName:TailscaleManagerDidUpdateStateNotification object:strongSelf];
+            }
+        });
+        _graceExpiryBlock = block;
+    }
+    if (block != nil) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(scheduleDelay * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(),
+                       block);
+    }
+}
+
+- (NSArray<NSString *> *)allKnownBoundTailscaleIPsLocked {
+    NSMutableOrderedSet<NSString *> *ips = [NSMutableOrderedSet orderedSet];
+    [_hostBindings enumerateKeysAndObjectsUsingBlock:^(NSString *uuid, NSDictionary<NSString *, id> *entry, BOOL *stop) {
+        id rawIP = entry[@"ip"];
+        if ([rawIP isKindOfClass:NSString.class]) {
+            NSString *trimmed = [(NSString *)rawIP stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+            if (trimmed.length > 0) {
+                [ips addObject:trimmed];
+            }
+        }
+    }];
+    if (_activeTargetIP.length > 0) {
+        [ips addObject:_activeTargetIP];
+    }
+    if (_lastActiveTargetIP.length > 0) {
+        [ips addObject:_lastActiveTargetIP];
+    }
+    return ips.array;
+}
+
+- (NSArray<NSString *> *)allKnownBoundTailscaleIPs {
+    @synchronized(self) {
+        return [self allKnownBoundTailscaleIPsLocked];
+    }
+}
+
+- (NSArray<NSString *> *)tailscaleIPsForHosts:(nullable NSArray<TemporaryHost *> *)hosts {
+    if (hosts == nil) {
+        return [self allKnownBoundTailscaleIPs];
+    }
+    NSMutableOrderedSet<NSString *> *ips = [NSMutableOrderedSet orderedSet];
+    for (TemporaryHost *host in hosts) {
+        if (host == nil) continue;
+        NSString *persisted = [self persistedTailscaleIPForHostUUID:host.uuid];
+        if (persisted.length > 0) {
+            [ips addObject:persisted];
+        }
+        NSString *stripped = TailscaleStripPortFromAddress(host.address);
+        if (TailscaleIsCGNATAddress(stripped)) {
+            [ips addObject:stripped];
+        }
+        TailscalePeer *peer = [self matchingOnlinePeerForHost:host];
+        if (peer.ip.length > 0) {
+            [ips addObject:peer.ip];
+        }
+    }
+    return ips.array;
+}
+
+- (nullable NSString *)connectionModeForIP:(nullable NSString *)targetIP
+                                   inState:(TailscaleState *)state
+                                  relayOut:(NSString * _Nullable * _Nullable)relayOut {
+    NSString *trimmed = [targetIP stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (trimmed.length == 0 || state == nil) {
+        if (relayOut != NULL) *relayOut = nil;
+        return nil;
+    }
+    NSString *mode = nil;
+    NSString *relay = nil;
+    for (TailscalePeer *peer in state.peers) {
+        if ([peer.ip isEqualToString:trimmed]) {
+            mode = peer.connectionMode;
+            relay = peer.relay;
+            break;
+        }
+    }
+    if ([trimmed isEqualToString:state.targetIp] &&
+        state.connectionMode.length > 0 &&
+        ![state.connectionMode isEqualToString:@"idle"]) {
+        mode = state.connectionMode;
+        if (state.relay.length > 0) {
+            relay = state.relay;
+        }
+    }
+    if (relayOut != NULL) {
+        *relayOut = relay.length > 0 ? relay : nil;
+    }
+    return mode.length > 0 ? mode : @"idle";
+}
+
+- (nullable NSString *)connectionModeForIP:(nullable NSString *)targetIP {
+    TailscaleState *snapshot = self.state;
+    return [self connectionModeForIP:targetIP inState:snapshot relayOut:nil];
+}
+
+- (nullable NSString *)tailscaleTargetIPForStreamAddress:(nullable NSString *)address host:(nullable TemporaryHost *)host {
+    if (!self.enabled || self.state.phase != TailscalePhaseRunning) {
+        return nil;
+    }
+    if ([self isProxiedLoopbackAddress:address] ||
+        (TailscaleIsLoopbackAddress(address) && [self isProxyingHostUUID:host.uuid])) {
+        NSString *activeIP = self.activeTargetIP;
+        if (activeIP.length > 0) {
+            return activeIP;
+        }
+        NSString *persisted = [self persistedTailscaleIPForHostUUID:host.uuid];
+        if (persisted.length > 0) {
+            return persisted;
+        }
+        TailscalePeer *matched = [self matchingOnlinePeerForHost:host];
+        return matched.ip.length > 0 ? matched.ip : nil;
+    }
+    if (TailscaleIsCGNATAddress(address)) {
+        NSString *stripped = TailscaleStripPortFromAddress(address);
+        TailscaleState *snapshot = self.state;
+        for (TailscalePeer *peer in snapshot.peers) {
+            if ([peer.ip isEqualToString:stripped]) {
+                return stripped;
+            }
+        }
+        if ([snapshot.targetIp isEqualToString:stripped]) {
+            return stripped;
+        }
+    }
+    return nil;
 }
 
 - (void)setActiveTargetUuid:(nullable NSString *)uuid {
@@ -583,8 +786,49 @@ static NSString *TailscaleNormalizedHostName(NSString * _Nullable name) {
     }
 }
 
+- (void)syncTailscaleHostRoutesWithStateLocked:(TailscaleState *)state {
+    if (state == nil || state.phase != TailscalePhaseRunning) {
+        return;
+    }
+    NSArray<NSString *> *uuids = [_hostRoutes allKeys];
+    for (NSString *uuid in uuids) {
+        TailscaleHostRoute currentRoute = (TailscaleHostRoute)_hostRoutes[uuid].integerValue;
+        if (currentRoute != TailscaleHostRouteTailscaleDirect &&
+            currentRoute != TailscaleHostRouteTailscaleRelay) {
+            continue;
+        }
+        NSString *boundIP = nil;
+        NSDictionary<NSString *, id> *binding = _hostBindings[uuid];
+        if ([binding[@"ip"] isKindOfClass:NSString.class]) {
+            boundIP = binding[@"ip"];
+        }
+        if (boundIP.length == 0 && _activeTargetUuid.length > 0 && [_activeTargetUuid isEqualToString:uuid]) {
+            boundIP = _activeTargetIP.length > 0 ? _activeTargetIP : state.targetIp;
+        }
+        if (boundIP.length == 0) {
+            continue;
+        }
+        NSString *relay = nil;
+        NSString *mode = [self connectionModeForIP:boundIP inState:state relayOut:&relay];
+        if ([mode isEqualToString:@"direct"]) {
+            _hostRoutes[uuid] = @(TailscaleHostRouteTailscaleDirect);
+            [_hostRelays removeObjectForKey:uuid];
+        } else if ([mode isEqualToString:@"relay"]) {
+            _hostRoutes[uuid] = @(TailscaleHostRouteTailscaleRelay);
+            if (relay.length > 0) {
+                _hostRelays[uuid] = [relay copy];
+            } else {
+                [_hostRelays removeObjectForKey:uuid];
+            }
+        }
+    }
+}
+
 - (void)publishState:(TailscaleState *)newState {
+    BOOL enteredRunning = NO;
+    NSArray<NSString *> *boundIPsToWarm = nil;
     @synchronized(self) {
+        TailscalePhase previousPhase = _state.phase;
         if (_isRecovering && (newState.phase == TailscalePhaseStopped || newState.phase == TailscalePhaseStarting)) {
             // Keep UI showing recovering and preserve target intent during stop->start fallback.
             _state = [newState stateWithPhase:TailscalePhaseRecovering phaseString:@"recovering"];
@@ -599,6 +843,19 @@ static NSString *TailscaleNormalizedHostName(NSString * _Nullable name) {
             _activeTargetIP = nil;
             _activeTargetName = nil;
             _activeTargetUuid = nil;
+        }
+        if (_state.phase == TailscalePhaseRunning) {
+            [self syncTailscaleHostRoutesWithStateLocked:_state];
+            if (previousPhase != TailscalePhaseRunning && _enabled) {
+                enteredRunning = YES;
+                boundIPsToWarm = [self allKnownBoundTailscaleIPsLocked];
+            }
+        }
+    }
+    if (enteredRunning) {
+        [self beginDirectGraceWindow];
+        if (boundIPsToWarm.count > 0) {
+            [self warmupPeers:boundIPsToWarm];
         }
     }
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -659,6 +916,12 @@ static NSString *TailscaleNormalizedHostName(NSString * _Nullable name) {
     if (shouldRecover) {
         [self recoverIfNeededWithCompletion:nil];
     } else if (self.state.phase == TailscalePhaseRunning) {
+        NSArray<NSString *> *boundIPs = [self allKnownBoundTailscaleIPs];
+        if (boundIPs.count > 0) {
+            [self warmupPeers:boundIPs];
+        } else {
+            [self beginDirectGraceWindow];
+        }
         [self refreshPeersWithCompletion:nil];
     }
 }
@@ -686,6 +949,7 @@ static NSString *TailscaleNormalizedHostName(NSString * _Nullable name) {
         _enabled = enabled;
         if (!enabled) {
             _needsRecovery = NO;
+            [self clearDirectGraceWindowLocked];
         }
     }
     [_defaults setBool:enabled forKey:kTailscaleEnabledDefaultsKey];
@@ -716,6 +980,7 @@ static NSString *TailscaleNormalizedHostName(NSString * _Nullable name) {
                 [self->_defaults removeObjectForKey:kTailscaleLastTargetIPDefaultsKey];
                 [self->_defaults removeObjectForKey:kTailscaleLastTargetUuidDefaultsKey];
                 [self clearAllTailscaleHostRoutesLocked];
+                [self clearDirectGraceWindowLocked];
             }
         }
 #else
@@ -772,6 +1037,7 @@ static NSString *TailscaleNormalizedHostName(NSString * _Nullable name) {
             [self->_defaults removeObjectForKey:kTailscaleLastTargetIPDefaultsKey];
             [self->_defaults removeObjectForKey:kTailscaleLastTargetUuidDefaultsKey];
             [self clearAllTailscaleHostRoutesLocked];
+            [self clearDirectGraceWindowLocked];
         }
 #endif
         if (completion != nil) {
@@ -797,6 +1063,91 @@ static NSString *TailscaleNormalizedHostName(NSString * _Nullable name) {
             });
         }
     });
+}
+
+- (void)warmupPeers:(NSArray<NSString *> *)ips {
+    if (ips.count == 0 || !self.enabled) {
+        return;
+    }
+    NSMutableOrderedSet<NSString *> *cleaned = [NSMutableOrderedSet orderedSetWithCapacity:ips.count];
+    for (id item in ips) {
+        if (![item isKindOfClass:NSString.class]) continue;
+        NSString *trimmed = [(NSString *)item stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if (trimmed.length > 0) {
+            [cleaned addObject:trimmed];
+        }
+    }
+    if (cleaned.count == 0) {
+        return;
+    }
+    [self beginDirectGraceWindow];
+    NSString *ipsCSV = [cleaned.array componentsJoinedByString:@","];
+    dispatch_async(_queue, ^{
+#if SIDELANTERN_HAS_TSNET
+        SLTsnetTsnetmobileClient *client = nil;
+        BOOL ready = NO;
+        @synchronized(self) {
+            client = self->_client;
+            ready = self->_enabled && self->_state.phase == TailscalePhaseRunning && !self->_isRecovering;
+        }
+        if (ready && client != nil) {
+            if ([client respondsToSelector:@selector(warmupPeers:)]) {
+                [client warmupPeers:ipsCSV];
+            } else {
+                BOOL shouldRefresh = NO;
+                @synchronized(self) {
+                    if (self->_lastFallbackWarmupAt == nil ||
+                        [[NSDate date] timeIntervalSinceDate:self->_lastFallbackWarmupAt] >= 1.5) {
+                        self->_lastFallbackWarmupAt = [NSDate date];
+                        shouldRefresh = YES;
+                    }
+                }
+                if (shouldRefresh) {
+                    [client refreshPeers:nil];
+                    [self publishState:[TailscaleState stateFromJSONString:[client getStateJSON]]];
+                }
+            }
+        }
+#else
+        (void)ipsCSV;
+#endif
+    });
+}
+
+- (NSString *)waitForDirect:(NSString *)targetIP timeoutMs:(NSInteger)timeoutMs {
+    NSString *trimmed = [targetIP stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (trimmed.length == 0) {
+        return @"idle";
+    }
+    NSInteger clampedTimeout = MAX(0, MIN(3000, timeoutMs));
+    NSString *currentMode = [self connectionModeForIP:trimmed] ?: @"idle";
+    if ([currentMode isEqualToString:@"direct"]) {
+        return @"direct";
+    }
+#if SIDELANTERN_HAS_TSNET
+    SLTsnetTsnetmobileClient *client = nil;
+    BOOL ready = NO;
+    @synchronized(self) {
+        client = _client;
+        ready = _enabled && !_isRecovering && !_needsRecovery && _state.phase == TailscalePhaseRunning;
+    }
+    if (ready && client != nil) {
+        if ([client respondsToSelector:@selector(waitForDirect:timeoutMs:)]) {
+            NSString *result = [client waitForDirect:trimmed timeoutMs:(long)clampedTimeout];
+            [self publishState:[TailscaleState stateFromJSONString:[client getStateJSON]]];
+            if (result.length > 0) {
+                return result;
+            }
+            return [self connectionModeForIP:trimmed] ?: @"idle";
+        }
+        [client refreshPeers:nil];
+        [self publishState:[TailscaleState stateFromJSONString:[client getStateJSON]]];
+        return [self connectionModeForIP:trimmed] ?: @"idle";
+    }
+#else
+    (void)clampedTimeout;
+#endif
+    return currentMode;
 }
 
 - (void)selectPeer:(TailscalePeer *)peer completion:(void (^)(NSString * _Nullable loopbackAddress, NSError * _Nullable error))completion {
