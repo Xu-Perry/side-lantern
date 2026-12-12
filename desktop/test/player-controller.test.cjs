@@ -2,7 +2,11 @@ const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const { PassThrough } = require('node:stream');
 const { test } = require('node:test');
-const { createPlayerController } = require('../lib/player-controller.cjs');
+const {
+  createPlayerController,
+  resolveLaunchNetworkPlan,
+  resolvePacketSize
+} = require('../lib/player-controller.cjs');
 
 class FakePlayerProcess extends EventEmitter {
   constructor(args) {
@@ -173,4 +177,119 @@ test('player controller forwards stderr chunks and lifecycle events to onLog wit
   assert.match(combined, /error code=STAGE_FAILED/);
   assert.match(combined, /exit code=0/);
   assert.equal(combined.includes(secretKey), false);
+});
+
+test('resolveLaunchNetworkPlan waits for direct P2P on Tailscale and caps session bitrate on relay without mutating settings', async () => {
+  const waitCalls = [];
+
+  // LAN skips waitForDirect and uses 1392B packets
+  const lanPlan = await resolveLaunchNetworkPlan({
+    route: 'lan',
+    targetIp: '192.168.1.28',
+    configuredBitrateKbps: 80000,
+    waitForDirect: async () => { waitCalls.push('unexpected'); }
+  });
+  assert.equal(waitCalls.length, 0);
+  assert.equal(lanPlan.effectiveBitrateKbps, 80000);
+  assert.equal(lanPlan.packetSize, 1392);
+  assert.equal(lanPlan.relayMode, false);
+  assert.equal(lanPlan.relayBitrateCapped, false);
+
+  // Tailscale already direct skips waitForDirect and uses 1024B packets
+  const directPlan = await resolveLaunchNetworkPlan({
+    route: 'tailscale',
+    targetIp: '100.64.0.21',
+    initialConnectionMode: 'direct',
+    configuredBitrateKbps: 30000,
+    waitForDirect: async () => { waitCalls.push('unexpected'); }
+  });
+  assert.equal(waitCalls.length, 0);
+  assert.equal(directPlan.effectiveBitrateKbps, 30000);
+  assert.equal(directPlan.packetSize, 1024);
+  assert.equal(directPlan.relayBitrateCapped, false);
+
+  // Tailscale upgrades from relay to direct inside 1500ms wait -> full bitrate preserved
+  const upgradedPlan = await resolveLaunchNetworkPlan({
+    route: 'tailscale',
+    targetIp: '100.64.0.21',
+    initialConnectionMode: 'relay',
+    configuredBitrateKbps: 30000,
+    waitForDirect: async (ip, timeoutMs) => {
+      waitCalls.push([ip, timeoutMs]);
+      return { targetIp: ip, connectionMode: 'direct', relay: '', directIpFamily: 'ipv4' };
+    }
+  });
+  assert.deepEqual(waitCalls, [['100.64.0.21', 1500]]);
+  assert.equal(upgradedPlan.effectiveBitrateKbps, 30000);
+  assert.equal(upgradedPlan.packetSize, 1024);
+  assert.equal(upgradedPlan.relayMode, false);
+  assert.equal(upgradedPlan.relayBitrateCapped, false);
+
+  // Tailscale still relay after wait -> caps session bitrate to 6000 kbps
+  const relayCappedPlan = await resolveLaunchNetworkPlan({
+    route: 'tailscale',
+    targetIp: '100.64.0.21',
+    initialConnectionMode: 'idle',
+    configuredBitrateKbps: 30000,
+    waitForDirect: async (ip) => ({ targetIp: ip, connectionMode: 'relay', relay: 'hkg', directIpFamily: '' })
+  });
+  assert.equal(relayCappedPlan.effectiveBitrateKbps, 6000);
+  assert.equal(relayCappedPlan.packetSize, 1024);
+  assert.equal(relayCappedPlan.relayMode, true);
+  assert.equal(relayCappedPlan.relayBitrateCapped, true);
+
+  // Tailscale still relay when user bitrate is already <= 6000 kbps -> keeps 4000 kbps, relayMode true
+  const relayLowBitratePlan = await resolveLaunchNetworkPlan({
+    route: 'tailscale',
+    targetIp: '100.64.0.21',
+    initialConnectionMode: 'relay',
+    configuredBitrateKbps: 4000,
+    waitForDirect: async (ip) => ({ targetIp: ip, connectionMode: 'relay', relay: 'hkg', directIpFamily: '' })
+  });
+  assert.equal(relayLowBitratePlan.effectiveBitrateKbps, 4000);
+  assert.equal(relayLowBitratePlan.relayMode, true);
+  assert.equal(relayLowBitratePlan.relayBitrateCapped, false);
+});
+
+test('player controller enforces route-aware packetSize (1392B LAN vs 1024B Tailscale/loopback) and tracks relay state', async () => {
+  assert.equal(resolvePacketSize({ route: 'lan', hostAddress: '192.168.1.28' }), 1392);
+  assert.equal(resolvePacketSize({ route: 'tailscale', hostAddress: '127.0.0.1', packetSize: 1392 }), 1024);
+  assert.equal(resolvePacketSize({ route: 'auto', hostAddress: '127.0.0.1' }), 1024);
+  assert.equal(resolvePacketSize({ route: 'auto', hostAddress: '100.64.0.42' }), 1024);
+  assert.equal(resolvePacketSize({ route: 'auto', hostAddress: '192.168.1.28' }), 1392);
+
+  let spawnedProc = null;
+  const controller = createPlayerController({
+    binaryPath: '/opt/sidelantern/sidelantern-player',
+    existsSync: () => true,
+    spawn(_bin, args) {
+      spawnedProc = new FakePlayerProcess(args);
+      return spawnedProc;
+    }
+  });
+
+  await controller.start({
+    hostId: 'ts:100.64.0.21:47989',
+    hostName: 'STUDIO-PC',
+    hostAddress: '127.0.0.1',
+    rtspSessionUrl: 'rtsp://127.0.0.1:50003',
+    riKeyHex: '0123456789ABCDEF0123456789ABCDEF',
+    route: 'tailscale',
+    packetSize: 1392,
+    bitrateKbps: 6000,
+    relayMode: true,
+    relayBitrateCapped: true
+  });
+  await new Promise(r => setImmediate(r));
+  assert.equal(spawnedProc.commands[0].route, 'tailscale');
+  assert.equal(spawnedProc.commands[0].packetSize, 1024);
+  assert.equal(controller.getState().relayMode, true);
+  assert.equal(controller.getState().relayBitrateCapped, true);
+
+  const stopPromise = controller.stop();
+  await new Promise(r => setImmediate(r));
+  spawnedProc.emit('exit', 0, null);
+  await stopPromise;
+  assert.equal(controller.getState().relayMode, false);
+  assert.equal(controller.getState().relayBitrateCapped, false);
 });

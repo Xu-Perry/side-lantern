@@ -7,6 +7,7 @@ const PAIR_TIMEOUT_MS = 30000;
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 const MAX_BITRATE_KBPS = 2147483647;
 const ENCODERS = new Set(['auto', 'videotoolbox', 'nvenc', 'quicksync', 'amdvce', 'software']);
+const QUALITY_PRESETS = new Set(['auto', 'low_latency', 'balanced', 'high_quality']);
 const FORMAT_MODES = new Set(['auto', 'disabled']);
 const BOOLEAN_DISABLED = new Set(['off', 'false', 'disabled', 'no', '0']);
 const PAIRING_ID = /^[a-f0-9]{32}$/i;
@@ -104,18 +105,26 @@ function requestJson(endpoint, options) {
 
 function readSettings(config) {
   const bitrate = Number(config.max_bitrate);
+  const rawPreset = typeof config.encoding_quality_preset === 'string'
+    ? config.encoding_quality_preset.trim().toLowerCase()
+    : '';
   return {
     encoder: ENCODERS.has(config.encoder) ? config.encoder : 'auto',
+    encodingQualityPreset: QUALITY_PRESETS.has(rawPreset) ? rawPreset : 'auto',
     maxBitrateMbps: Number.isInteger(bitrate) && bitrate >= 0 && bitrate <= MAX_BITRATE_KBPS ? bitrate / 1000 : 0,
     hevc: Number(config.hevc_mode) === 1 ? 'disabled' : 'auto',
     av1: Number(config.av1_mode) === 1 ? 'disabled' : 'auto',
     audio: !BOOLEAN_DISABLED.has(String(config.stream_audio).toLowerCase()),
+    adaptiveStreaming: !BOOLEAN_DISABLED.has(String(config.adaptive_streaming).toLowerCase()),
   };
 }
 
 function mergeSettings(config, settings) {
-  if (!settings || !ENCODERS.has(settings.encoder) || !FORMAT_MODES.has(settings.hevc)
-      || !FORMAT_MODES.has(settings.av1) || typeof settings.audio !== 'boolean') {
+  const encodingQualityPreset = settings?.encodingQualityPreset ?? 'auto';
+  const adaptiveStreaming = settings?.adaptiveStreaming ?? true;
+  if (!settings || !ENCODERS.has(settings.encoder) || !QUALITY_PRESETS.has(encodingQualityPreset)
+      || !FORMAT_MODES.has(settings.hevc) || !FORMAT_MODES.has(settings.av1)
+      || typeof settings.audio !== 'boolean' || typeof adaptiveStreaming !== 'boolean') {
     throw new TypeError('串流设置无效。');
   }
   const mbps = settings.maxBitrateMbps;
@@ -126,10 +135,14 @@ function mergeSettings(config, settings) {
 
   const owned = {
     encoder: settings.encoder === 'auto' ? undefined : settings.encoder,
+    encoding_quality_preset: encodingQualityPreset === 'auto' ? undefined : encodingQualityPreset,
     max_bitrate: kbps || undefined,
     hevc_mode: settings.hevc === 'disabled' ? 1 : undefined,
     av1_mode: settings.av1 === 'disabled' ? 1 : undefined,
     stream_audio: settings.audio ? undefined : 'disabled',
+    adaptive_streaming: adaptiveStreaming
+      ? (Object.hasOwn(config, 'adaptive_streaming') ? 'enabled' : undefined)
+      : 'disabled',
   };
   const merged = Object.fromEntries(Object.entries(config).filter(([key]) => !CONFIG_METADATA.has(key)));
   for (const [key, value] of Object.entries(owned)) {

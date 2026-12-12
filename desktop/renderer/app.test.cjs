@@ -31,7 +31,8 @@ function mount(initialState, approvePairing, setPreferences, applicationBridge, 
     return elements.get(id);
   };
   element('stream-form').elements = Object.fromEntries(
-    ['encoder', 'maxBitrateMbps', 'hevc', 'av1', 'audio'].map((name) => [name, createElement()])
+    ['encoder', 'encodingQualityPreset', 'maxBitrateMbps', 'hevc', 'av1', 'audio', 'adaptiveStreaming']
+      .map((name) => [name, createElement()])
   );
   element('client-settings-form').elements = {
     resolution: element('client-resolution'),
@@ -141,7 +142,15 @@ const getState = (overrides = {}) => ({
     windowMode: 'windowed',
     hostAudio: false
   },
-  settings: { encoder: 'auto', maxBitrateMbps: 0, hevc: 'auto', av1: 'auto', audio: true },
+  settings: {
+    encoder: 'auto',
+    encodingQualityPreset: 'auto',
+    maxBitrateMbps: 0,
+    hevc: 'auto',
+    av1: 'auto',
+    audio: true,
+    adaptiveStreaming: true
+  },
   preferences: { theme: 'system', launchAtLogin: false, language: 'zh-CN' },
   display: { available: false },
   version: '0.1.0',
@@ -971,4 +980,116 @@ test('renders Direct (IPv6), Direct (IPv4), and legacy Direct badges/summaries i
   renderer.publish(makeState('en', undefined));
   assert.equal(renderer.element('tailscale-summary-detail').textContent, 'Direct · 100.64.0.10 (mac-host.tailnet.ts.net)');
   assert.equal(renderer.element('remote-access-detail').textContent, 'Direct · 100.64.0.10 (mac-host.tailnet.ts.net)');
+});
+
+test('host settings renders and saves encodingQualityPreset and adaptiveStreaming with localized descriptions', async () => {
+  const saved = [];
+  const base = getState({
+    sessions: [],
+    settings: {
+      encoder: 'nvenc',
+      encodingQualityPreset: 'balanced',
+      maxBitrateMbps: 0,
+      hevc: 'auto',
+      av1: 'auto',
+      audio: true,
+      adaptiveStreaming: false
+    }
+  });
+  const renderer = mount(base, undefined, undefined, {
+    async saveSettings(payload) {
+      saved.push({ ...payload });
+      return { ...base, settings: { ...base.settings, ...payload } };
+    }
+  });
+  await nextTurn();
+
+  const fields = renderer.element('stream-form').elements;
+  assert.equal(fields.encodingQualityPreset.value, 'balanced');
+  assert.equal(fields.adaptiveStreaming.checked, false);
+  assert.match(renderer.element('encoding-quality-preset-note').textContent, /兼顾低延迟/);
+
+  // Changing preset updates description immediately and submits both new fields
+  fields.encodingQualityPreset.value = 'high_quality';
+  fields.adaptiveStreaming.checked = true;
+  renderer.element('stream-form').handlers.get('change')();
+  assert.match(renderer.element('encoding-quality-preset-note').textContent, /低码率公网/);
+
+  await renderer.element('stream-form').handlers.get('submit')(submit);
+  await nextTurn();
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0].encodingQualityPreset, 'high_quality');
+  assert.equal(saved[0].adaptiveStreaming, true);
+
+  // Switching locale translates preset description to English
+  renderer.publish(getState({
+    preferences: { theme: 'system', launchAtLogin: false, language: 'en' },
+    settings: { ...base.settings, encodingQualityPreset: 'low_latency', adaptiveStreaming: true }
+  }));
+  assert.equal(fields.encodingQualityPreset.value, 'low_latency');
+  assert.match(renderer.element('encoding-quality-preset-note').textContent, /Lowest encoding overhead/);
+});
+
+test('triggers warmupRemoteDevices on Remote Devices view and surfaces non-blocking relay bitrate notice in zh-CN and en', async () => {
+  let warmupCount = 0;
+  const base = getState({
+    preferences: { theme: 'system', launchAtLogin: false, language: 'zh-CN' },
+    player: { available: true, phase: 'idle', stats: null, relayMode: false, relayBitrateCapped: false }
+  });
+  const renderer = mount(base, undefined, undefined, {
+    async warmupRemoteDevices() {
+      warmupCount++;
+      return true;
+    }
+  });
+  await nextTurn();
+  assert.equal(warmupCount, 1);
+
+  // Navigating away and back to Remote Devices triggers warmup again
+  renderer.nav.find((button) => button.dataset.page === 'host').handlers.get('click')();
+  renderer.nav.find((button) => button.dataset.page === 'devices').handlers.get('click')();
+  assert.equal(warmupCount, 2);
+
+  // Publishing a streaming session with relayBitrateCapped surfaces non-blocking info notice and banner note
+  renderer.publish({
+    ...base,
+    player: {
+      available: true,
+      phase: 'streaming',
+      hostName: 'STUDIO-PC',
+      appTitle: 'Desktop',
+      stats: { width: 1920, height: 1080, decodedFps: 60, rttMs: 42 },
+      relayMode: true,
+      relayBitrateCapped: true
+    }
+  });
+  assert.equal(renderer.element('action-notice').hidden, false);
+  assert.equal(renderer.element('action-notice').className, 'notice notice-info');
+  assert.match(renderer.element('action-message').textContent, /中继.*码率/);
+  assert.equal(renderer.element('player-relay-note').hidden, false);
+  assert.match(renderer.element('player-relay-note').textContent, /中继.*码率/);
+
+  // Switching locale to en re-translates both notice and banner note
+  renderer.publish({
+    ...base,
+    preferences: { theme: 'system', launchAtLogin: false, language: 'en' },
+    player: {
+      available: true,
+      phase: 'streaming',
+      hostName: 'STUDIO-PC',
+      appTitle: 'Desktop',
+      stats: { width: 1920, height: 1080, decodedFps: 60, rttMs: 42 },
+      relayMode: true,
+      relayBitrateCapped: true
+    }
+  });
+  assert.match(renderer.element('action-message').textContent, /relay.*bitrate/i);
+  assert.match(renderer.element('player-relay-note').textContent, /relay.*bitrate/i);
+
+  // Stopping stream hides relay note
+  renderer.publish({
+    ...base,
+    player: { available: true, phase: 'idle', stats: null, relayMode: false, relayBitrateCapped: false }
+  });
+  assert.equal(renderer.element('player-relay-note').hidden, true);
 });

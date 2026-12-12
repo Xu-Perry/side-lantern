@@ -437,3 +437,119 @@ test('createTailscaleController propagates directIpFamily on state and peers and
   assert.match(combined, /status phase=running ip=100\.64\.0\.10 mode=direct hosting=true/);
   assert.match(combined, /status phase=running ip=100\.64\.0\.10 mode=relay hosting=true/);
 });
+
+test('createTailscaleController supports warmupPeers and waitForDirect with old-helper fallback', async (t) => {
+  const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'sl-tsnet-warmup-')));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+
+  let proc;
+  const controller = createTailscaleController({
+    binaryPath: '/usr/local/bin/side-lantern-tsnet',
+    stateDirectory: dir,
+    port: 47989,
+    hostname: 'macbook-sl-server',
+    spawn() {
+      proc = new FakeHelperProcess();
+      return proc;
+    }
+  });
+
+  // Safe no-op before Tailscale is running
+  assert.equal(controller.warmupPeers(['100.64.0.21']), false);
+  assert.deepEqual(await controller.waitForDirect('100.64.0.21', 50), {
+    targetIp: '100.64.0.21',
+    connectionMode: '',
+    relay: '',
+    directIpFamily: ''
+  });
+
+  await controller.setEnabled(true);
+  await new Promise((r) => setImmediate(r));
+  proc.emitEvent({ type: 'status', phase: 'running', ip: '100.64.0.10', connectionMode: 'idle', hostingEnabled: false });
+  proc.emitEvent({
+    type: 'peers',
+    peers: [
+      { id: 'p1', hostname: 'studio-sl-server', ip: '100.64.0.21', os: 'windows', online: true, sideLanternHost: true, connectionMode: 'relay', relay: 'hkg' },
+      { id: 'p2', hostname: 'direct-sl-server', ip: '100.64.0.22', os: 'macos', online: true, sideLanternHost: true, connectionMode: 'direct', directIpFamily: 'ipv4' }
+    ]
+  });
+  await new Promise((r) => setImmediate(r));
+
+  // warmupPeers deduplicates IPs and sends command
+  assert.equal(controller.warmupPeers([' 100.64.0.21 ', '', '100.64.0.21', '100.64.0.22']), true);
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(proc.commands.at(-1), {
+    type: 'warmup',
+    cmd: 'warmup',
+    targetIps: ['100.64.0.21', '100.64.0.22']
+  });
+
+  // waitForDirect returns immediately when peer is already direct without issuing wait_direct
+  const cmdCountBeforeDirect = proc.commands.length;
+  const alreadyDirect = await controller.waitForDirect('100.64.0.22', 1500);
+  assert.deepEqual(alreadyDirect, {
+    targetIp: '100.64.0.22',
+    connectionMode: 'direct',
+    relay: '',
+    directIpFamily: 'ipv4'
+  });
+  assert.equal(proc.commands.length, cmdCountBeforeDirect);
+
+  // waitForDirect resolves on wait_direct_result event (supports both `event` and `type` keys) and updates peer state
+  const waitDirectPromise = controller.waitForDirect('100.64.0.21', 1500);
+  await new Promise((r) => setImmediate(r));
+  const waitCmd = proc.commands.at(-1);
+  assert.equal(waitCmd.cmd, 'wait_direct');
+  assert.equal(waitCmd.type, 'wait_direct');
+  assert.equal(waitCmd.targetIp, '100.64.0.21');
+  assert.equal(waitCmd.timeoutMs, 1500);
+  proc.emitEvent({
+    event: 'wait_direct_result',
+    requestId: waitCmd.requestId,
+    targetIp: '100.64.0.21',
+    connectionMode: 'direct',
+    relay: '',
+    directIpFamily: 'ipv6'
+  });
+  const waitResult = await waitDirectPromise;
+  assert.deepEqual(waitResult, {
+    targetIp: '100.64.0.21',
+    connectionMode: 'direct',
+    relay: '',
+    directIpFamily: 'ipv6'
+  });
+  assert.equal(controller.getState().peers.find((p) => p.ip === '100.64.0.21').connectionMode, 'direct');
+
+  // Reset peer to relay and verify fallback timeout when an old helper ignores wait_direct
+  proc.emitEvent({
+    type: 'peers',
+    peers: [
+      { id: 'p1', hostname: 'studio-sl-server', ip: '100.64.0.21', os: 'windows', online: true, sideLanternHost: true, connectionMode: 'relay', relay: 'hkg' }
+    ]
+  });
+  await new Promise((r) => setImmediate(r));
+  const fallbackResult = await controller.waitForDirect('100.64.0.21', 40);
+  assert.deepEqual(fallbackResult, {
+    targetIp: '100.64.0.21',
+    connectionMode: 'relay',
+    relay: 'hkg',
+    directIpFamily: ''
+  });
+
+  // Verify old helper error `unknown command "warmup"` / `unknown command "wait_direct"` never poisons state.error
+  proc.emitEvent({ type: 'error', message: 'unknown command "warmup"' });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(controller.getState().error, null);
+
+  const oldHelperWait = controller.waitForDirect('100.64.0.21', 1500);
+  await new Promise((r) => setImmediate(r));
+  proc.emitEvent({ type: 'error', message: 'unknown command "wait_direct"' });
+  const oldHelperResult = await oldHelperWait;
+  assert.equal(oldHelperResult.connectionMode, 'relay');
+  assert.equal(controller.getState().error, null);
+
+  const teardownPromise = controller.teardown();
+  await new Promise((r) => setImmediate(r));
+  proc.emit('exit', 0, null);
+  await teardownPromise;
+});

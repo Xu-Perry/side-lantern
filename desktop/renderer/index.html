@@ -88,6 +88,7 @@
               <div>
                 <strong id="player-status-text"></strong>
                 <p id="player-stats" class="muted"></p>
+                <p id="player-relay-note" class="player-relay-note" hidden></p>
               </div>
               <button type="button" class="button destructive" id="stop-remote-stream" data-i18n="playerStop">断开串流</button>
             </div>
@@ -341,6 +342,18 @@
                     </select>
                   </div>
                   <div class="setting-row">
+                    <div>
+                      <label for="encoding-quality-preset" data-i18n="encodingQualityPreset">编码画质预设</label>
+                      <p id="encoding-quality-preset-note" data-i18n="encodingQualityPresetAutoDesc">按显卡性能与网络场景自动匹配最优画质与延迟。</p>
+                    </div>
+                    <select id="encoding-quality-preset" name="encodingQualityPreset" aria-describedby="encoding-quality-preset-note">
+                      <option value="auto" data-i18n="encodingQualityPresetAuto">自动（推荐）</option>
+                      <option value="low_latency" data-i18n="encodingQualityPresetLowLatency">极速低延迟</option>
+                      <option value="balanced" data-i18n="encodingQualityPresetBalanced">均衡</option>
+                      <option value="high_quality" data-i18n="encodingQualityPresetHighQuality">高画质压缩</option>
+                    </select>
+                  </div>
+                  <div class="setting-row">
                     <div><label for="bitrate" data-i18n="bitrateLimit">码率上限</label><p id="bitrate-note" data-i18n="bitrateHelp">填 0 时采用客户端请求的码率。</p></div>
                     <div class="unit-control"><input id="bitrate" type="number" name="maxBitrateMbps" min="0" step="0.001" value="0" required aria-describedby="bitrate-note"><span>Mbps</span></div>
                   </div>
@@ -354,6 +367,13 @@
                   <div class="setting-row">
                     <div><label for="audio" data-i18n="hostAudio">传输主机声音</label></div>
                     <label class="switch-label"><input type="checkbox" id="audio" name="audio" checked><span data-i18n="enabled">启用</span></label>
+                  </div>
+                  <div class="setting-row">
+                    <div>
+                      <label for="adaptive-streaming" data-i18n="adaptiveStreaming">自适应串流</label>
+                      <p data-i18n="adaptiveStreamingHelp">根据网络丢包与波动自动调节纠错与码率，提升跨网流畅度。</p>
+                    </div>
+                    <label class="switch-label"><input type="checkbox" id="adaptive-streaming" name="adaptiveStreaming" checked><span data-i18n="enabled">启用</span></label>
                   </div>
                 </div>
                 <div class="form-actions">

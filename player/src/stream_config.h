@@ -11,6 +11,22 @@
 
 namespace sidelantern::player {
 
+  constexpr int kLanPacketSize = 1392;  ///< Default RTP packet payload size for direct LAN streams.
+  constexpr int kRemotePacketSize = 1024;  ///< Safe RTP packet payload size for Tailscale/WAN streams (fits 1280B WireGuard MTU).
+
+  /**
+   * @brief Determine whether a `StartCommand` targets a remote / Tailscale transport path.
+   *
+   * Explicit `"tailscale"` / `"remote"` routes return `true`, and explicit `"lan"` / `"local"` routes
+   * return `false`. For `"auto"` / `"manual"` routes, loopback proxy targets (`127.0.0.0/8`, `::1`,
+   * `localhost`), Tailscale addresses (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`), and public WAN hosts
+   * are treated as remote so `moonlight-common-c` does not misclassify loopback proxies as LAN.
+   *
+   * @param cmd Start command describing the target host and route.
+   * @return `true` if the stream should use `STREAM_CFG_REMOTE` and remote MTU packet sizing.
+   */
+  bool is_remote_stream_route(const StartCommand &cmd);
+
   /**
    * @brief Compute the `STREAM_CONFIGURATION.supportedVideoFormats` bitmask for the chosen codec and HDR mode.
    *
