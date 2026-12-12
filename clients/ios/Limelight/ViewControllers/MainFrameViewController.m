@@ -581,6 +581,23 @@ static NSMutableSet* hostList;
 #endif
     
     Log(LOG_D, @"Clicked host: %@", host.name);
+#if !TARGET_OS_TV
+    if (tsManager.enabled &&
+        tsManager.state.phase == TailscalePhaseRunning &&
+        currentRoute != TailscaleHostRouteLAN &&
+        currentRoute != TailscaleHostRouteTailscaleDirect) {
+        NSArray<NSString *> *hostTSIPs = [tsManager tailscaleIPsForHosts:@[host]];
+        NSMutableArray<NSString *> *nonDirectIPs = [NSMutableArray array];
+        for (NSString *ip in hostTSIPs) {
+            if (![[tsManager connectionModeForIP:ip] isEqualToString:@"direct"]) {
+                [nonDirectIPs addObject:ip];
+            }
+        }
+        if (nonDirectIPs.count > 0) {
+            [tsManager warmupPeers:nonDirectIPs];
+        }
+    }
+#endif
     _selectedHost = host;
     [self updateTitle];
     [self enableUpButton];
@@ -716,6 +733,9 @@ static NSMutableSet* hostList;
                 }
                 host.activeAddress = loopbackAddress;
                 host.state = StateOnline;
+                if (peer.ip.length > 0 && ![peer.connectionMode isEqualToString:@"direct"]) {
+                    [tsManager warmupPeers:@[peer.ip]];
+                }
                 dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), fetchServerInfoAndEnter);
             }];
             return;
@@ -969,6 +989,8 @@ static NSMutableSet* hostList;
                                                                         hostUUID:app.host.uuid
                                                                        vpnActive:[Utils isActiveNetworkVPN]];
     _streamConfig.remoteRoute = isRemoteRoute;
+    _streamConfig.tailscaleTargetIP = [TailscaleManager.sharedManager tailscaleTargetIPForStreamAddress:app.host.activeAddress
+                                                                                                   host:app.host];
     _streamConfig.bitRate = isRemoteRoute ? [streamSettings.remoteBitrate intValue] : [streamSettings.bitrate intValue];
 #else
     BOOL onLinkLAN = [Utils isAddressOnLocalEnInterface:app.host.activeAddress];
@@ -1403,6 +1425,7 @@ static NSMutableSet* hostList;
                 if (strongSelf == nil || strongSelf->_background || strongSelf->_foregroundRecoveryGeneration != generation) {
                     return;
                 }
+                [strongSelf warmupPairedTailscaleHosts];
                 [strongSelf updateHosts];
                 [strongSelf->_discMan resetDiscoveryState];
                 [strongSelf->_discMan startDiscovery];
@@ -1412,14 +1435,15 @@ static NSMutableSet* hostList;
             }];
             return;
         }
+        [self warmupPairedTailscaleHosts];
 #endif
         // This will kick off box art caching
         [self updateHosts];
-        
+
         // Reset state first so we can rediscover hosts that were deleted before
         [_discMan resetDiscoveryState];
         [_discMan startDiscovery];
-        
+
         // This will refresh the applist when a paired host is selected
         if (_selectedHost != nil && _selectedHost.pairState == PairStatePaired) {
             [self hostClicked:_selectedHost view:nil];
@@ -1428,12 +1452,38 @@ static NSMutableSet* hostList;
 }
 
 #if !TARGET_OS_TV
+- (void)warmupPairedTailscaleHosts {
+    TailscaleManager *tsManager = TailscaleManager.sharedManager;
+    if (!tsManager.enabled || tsManager.state.phase != TailscalePhaseRunning) {
+        return;
+    }
+    NSMutableArray<TemporaryHost *> *pairedHosts = [NSMutableArray array];
+    @synchronized(hostList) {
+        for (TemporaryHost *host in hostList) {
+            if (host.pairState == PairStatePaired || [tsManager persistedTailscaleIPForHostUUID:host.uuid].length > 0) {
+                [pairedHosts addObject:host];
+            }
+        }
+    }
+    NSArray<NSString *> *ips = [tsManager tailscaleIPsForHosts:pairedHosts];
+    NSMutableArray<NSString *> *nonDirectIPs = [NSMutableArray array];
+    for (NSString *ip in ips) {
+        if (![[tsManager connectionModeForIP:ip] isEqualToString:@"direct"]) {
+            [nonDirectIPs addObject:ip];
+        }
+    }
+    if (nonDirectIPs.count > 0) {
+        [tsManager warmupPeers:nonDirectIPs];
+    }
+}
+
 - (void)handleTailscaleStateChanged {
     TailscalePhase phase = TailscaleManager.sharedManager.state.phase;
     TailscalePhase previous = _lastTailscalePhase;
     _lastTailscalePhase = phase;
     if (phase != previous) {
         if (!_background && phase == TailscalePhaseRunning) {
+            [self warmupPairedTailscaleHosts];
             [_discMan refreshDiscovery];
         }
         [self updateHosts];

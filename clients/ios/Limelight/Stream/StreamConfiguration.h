@@ -18,6 +18,9 @@
 @property (nonatomic, copy) NSString *sideLanternMode;
 @property (nonatomic) BOOL manualVideoEnabled;
 @property (nonatomic) BOOL remoteRoute;
+@property (nonatomic, copy) NSString *tailscaleTargetIP;
+@property (nonatomic) BOOL relayBitrateCapped;
+@property (nonatomic) int savedTargetRemoteBitrateKbps;
 @property (nonatomic, strong) TemporaryHost *settingsHost;
 @property NSString* rtspSessionUrl;
 @property int serverCodecModeSupport;

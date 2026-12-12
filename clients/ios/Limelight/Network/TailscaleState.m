@@ -1,6 +1,11 @@
 #import "TailscaleState.h"
 #include <arpa/inet.h>
 
+NSTimeInterval const TailscaleDirectGraceDuration = 2.0;
+NSTimeInterval const TailscaleDirectUpgradeDebounceDuration = 1.0;
+NSInteger const TailscaleRelaySafeBitrateKbps = 6000;
+NSInteger const TailscalePreLaunchDirectWaitTimeoutMs = 1500;
+
 static NSString *TailscaleStringField(NSDictionary *dict, NSString *key) {
     id value = dict[key];
     return [value isKindOfClass:NSString.class] ? (NSString *)value : @"";
@@ -155,6 +160,182 @@ NSString *TailscaleFormatHostname(NSString * _Nullable deviceName) {
     }
     return [prefix stringByAppendingString:kSuffix];
 }
+
+TailscaleStatusBadgeKind TailscaleResolveStatusBadgeKind(BOOL isOnline,
+                                                         BOOL isOffline,
+                                                         TailscaleHostRoute route,
+                                                         BOOL inDirectGraceWindow,
+                                                         BOOL detailed,
+                                                         BOOL tailscaleReconnecting) {
+    if (isOnline) {
+        switch (route) {
+            case TailscaleHostRouteLAN:
+                return TailscaleStatusBadgeOnlineLAN;
+            case TailscaleHostRouteTailscaleDirect:
+                return TailscaleStatusBadgeOnlineDirect;
+            case TailscaleHostRouteTailscaleRelay:
+                if (inDirectGraceWindow) {
+                    return TailscaleStatusBadgeOptimizingDirect;
+                }
+                return detailed ? TailscaleStatusBadgeOnlineRelayDetailed : TailscaleStatusBadgeOnlineRelayLimited;
+            case TailscaleHostRouteWAN:
+                return TailscaleStatusBadgeOnlineWAN;
+            case TailscaleHostRouteNone:
+                return TailscaleStatusBadgeOnline;
+        }
+    }
+    if (isOffline) {
+        return TailscaleStatusBadgeOffline;
+    }
+    if (tailscaleReconnecting) {
+        return TailscaleStatusBadgeReconnecting;
+    }
+    return TailscaleStatusBadgeConnecting;
+}
+
+TailscaleRelayBitratePlan TailscaleResolveRelayBitratePlan(NSInteger userRemoteBitrateKbps,
+                                                           NSString * _Nullable connectionMode) {
+    TailscaleRelayBitratePlan plan;
+    plan.savedTargetRemoteBitrateKbps = userRemoteBitrateKbps;
+    if ([connectionMode isEqualToString:@"relay"] && userRemoteBitrateKbps > TailscaleRelaySafeBitrateKbps) {
+        plan.effectiveBitrateKbps = MIN(userRemoteBitrateKbps, TailscaleRelaySafeBitrateKbps);
+        plan.relayBitrateCapped = YES;
+    } else {
+        plan.effectiveBitrateKbps = userRemoteBitrateKbps;
+        plan.relayBitrateCapped = NO;
+    }
+    return plan;
+}
+
+@implementation TailscaleRelayUpgradeController {
+    TailscaleRelayUpgradeSchedule _schedule;
+    TailscaleRelayUpgradeRestoreHandler _restoreHandler;
+    NSUInteger _debounceGeneration;
+    BOOL _manualVideoReady;
+    BOOL _directConfirmed;
+    BOOL _lastKnownDirect;
+}
+
+- (instancetype)initWithSavedTargetBitrateKbps:(NSInteger)savedTargetBitrateKbps
+                                      schedule:(nullable TailscaleRelayUpgradeSchedule)schedule
+                                restoreHandler:(TailscaleRelayUpgradeRestoreHandler)restoreHandler {
+    if ((self = [super init])) {
+        _savedTargetRemoteBitrateKbps = savedTargetBitrateKbps;
+        _relayBitrateCapped = (savedTargetBitrateKbps > TailscaleRelaySafeBitrateKbps);
+        _debounceInterval = TailscaleDirectUpgradeDebounceDuration;
+        _restoreHandler = [restoreHandler copy];
+        if (schedule != nil) {
+            _schedule = [schedule copy];
+        } else {
+            _schedule = ^(NSTimeInterval delay, void (^operation)(void)) {
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)),
+                               dispatch_get_main_queue(),
+                               operation);
+            };
+        }
+    }
+    return self;
+}
+
+- (void)handleConnectionMode:(nullable NSString *)connectionMode {
+    if (_invalidated || !_relayBitrateCapped || _userManuallyAdjustedBitrate || _restoreInFlight || _restoreAttempted) {
+        return;
+    }
+    BOOL isDirect = [connectionMode isEqualToString:@"direct"];
+    _lastKnownDirect = isDirect;
+    if (isDirect) {
+        if (_pendingDirectDebounce || _directConfirmed) {
+            return;
+        }
+        _pendingDirectDebounce = YES;
+        NSUInteger generation = ++_debounceGeneration;
+        NSTimeInterval delay = _debounceInterval > 0 ? _debounceInterval : TailscaleDirectUpgradeDebounceDuration;
+        __weak typeof(self) weakSelf = self;
+        _schedule(delay, ^{
+            TailscaleRelayUpgradeController *strongSelf = weakSelf;
+            if (strongSelf == nil || strongSelf->_invalidated || generation != strongSelf->_debounceGeneration) {
+                return;
+            }
+            strongSelf->_pendingDirectDebounce = NO;
+            if (!strongSelf->_relayBitrateCapped ||
+                strongSelf->_userManuallyAdjustedBitrate ||
+                strongSelf->_restoreInFlight ||
+                strongSelf->_restoreAttempted ||
+                !strongSelf->_lastKnownDirect) {
+                return;
+            }
+            strongSelf->_directConfirmed = YES;
+            [strongSelf attemptRestoreIfReady];
+        });
+    } else {
+        _debounceGeneration++;
+        _pendingDirectDebounce = NO;
+        _directConfirmed = NO;
+    }
+}
+
+- (void)markManualVideoReady {
+    if (_invalidated || _manualVideoReady) {
+        return;
+    }
+    _manualVideoReady = YES;
+    [self attemptRestoreIfReady];
+}
+
+- (void)attemptRestoreIfReady {
+    if (_invalidated ||
+        !_relayBitrateCapped ||
+        _userManuallyAdjustedBitrate ||
+        _restoreInFlight ||
+        _restoreAttempted ||
+        !_directConfirmed ||
+        !_manualVideoReady ||
+        !_lastKnownDirect ||
+        _restoreHandler == nil) {
+        return;
+    }
+    _restoreAttempted = YES;
+    _restoreInFlight = YES;
+    TailscaleRelayUpgradeRestoreHandler handler = _restoreHandler;
+    NSInteger target = _savedTargetRemoteBitrateKbps;
+    handler(target);
+}
+
+- (void)markUserManuallyAdjustedBitrate {
+    _userManuallyAdjustedBitrate = YES;
+    _debounceGeneration++;
+    _pendingDirectDebounce = NO;
+    _directConfirmed = NO;
+    _restoreInFlight = NO;
+}
+
+- (void)markRestoreSucceeded {
+    _restoreAttempted = YES;
+    _restoreInFlight = NO;
+    _relayBitrateCapped = NO;
+    _pendingDirectDebounce = NO;
+    _directConfirmed = NO;
+    _debounceGeneration++;
+}
+
+- (void)markRestoreFailed {
+    _restoreAttempted = YES;
+    _restoreInFlight = NO;
+    _pendingDirectDebounce = NO;
+    _directConfirmed = NO;
+    _debounceGeneration++;
+}
+
+- (void)invalidate {
+    _invalidated = YES;
+    _debounceGeneration++;
+    _pendingDirectDebounce = NO;
+    _directConfirmed = NO;
+    _restoreInFlight = NO;
+    _restoreHandler = nil;
+}
+
+@end
 
 @implementation TailscalePeer
 

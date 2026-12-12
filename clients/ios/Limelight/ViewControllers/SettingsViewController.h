@@ -46,6 +46,7 @@
 @property (nonatomic, copy) void (^closeHandler)(void);
 @property (nonatomic, copy) void (^changeHandler)(void);
 @property (nonatomic, copy) void (^customizeGamepadLayoutHandler)(void);
+@property (nonatomic, copy) void (^bitrateInteractionStartedHandler)(void);
 @property (nonatomic, copy) void (^videoSettingsChanged)(ManualVideoSettings *settings, ManualVideoFields fields);
 - (void)updateManualVideoSettings:(ManualVideoSettings *)settings available:(BOOL)available updating:(BOOL)updating message:(NSString *)message;
 - (void)updateManualVideoSettings:(ManualVideoSettings *)settings

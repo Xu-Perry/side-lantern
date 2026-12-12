@@ -42,6 +42,7 @@
     _container.keyboardShortcutHandler = ^(KeyboardShortcut *shortcut) { if (weakSelf.keyboardShortcutHandler) weakSelf.keyboardShortcutHandler(shortcut); };
     _container.shortcutEditingHandler = ^{ if (weakSelf.shortcutEditingHandler) weakSelf.shortcutEditingHandler(); };
     _container.customizeGamepadLayoutHandler = ^{ if (weakSelf.customizeGamepadLayoutHandler) weakSelf.customizeGamepadLayoutHandler(); };
+    _container.bitrateInteractionStartedHandler = ^{ if (weakSelf.bitrateInteractionStartedHandler) weakSelf.bitrateInteractionStartedHandler(); };
     _container.videoSettingsChanged = ^(ManualVideoSettings *settings, ManualVideoFields fields) {
         if (weakSelf.videoSettingsChanged) weakSelf.videoSettingsChanged(settings, fields);
     };

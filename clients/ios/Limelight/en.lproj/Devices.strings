@@ -15,7 +15,9 @@
 "connecting" = "Connecting";
 "reconnecting" = "Reconnecting…";
 "status.online_lan" = "Online · LAN";
-"status.online_p2p" = "Online · P2P Direct";
+"status.online_p2p" = "Online · Direct";
+"status.online_optimizing_direct" = "Optimizing direct link...";
+"status.online_relay_limited" = "Online · Relay (Limited)";
 "status.online_derp" = "Online · DERP Relay";
 "status.online_derp_region" = "Online · DERP (%@)";
 "status.online_wan" = "Online · WAN";

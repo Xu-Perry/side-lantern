@@ -15,7 +15,9 @@
 "connecting" = "连接中";
 "reconnecting" = "重连中…";
 "status.online_lan" = "在线 · 局域网";
-"status.online_p2p" = "在线 · P2P 直连";
+"status.online_p2p" = "在线 · 远程直连";
+"status.online_optimizing_direct" = "正在优化直连…";
+"status.online_relay_limited" = "在线 · 远程中继（画质受限）";
 "status.online_derp" = "在线 · DERP 中继";
 "status.online_derp_region" = "在线 · DERP (%@)";
 "status.online_wan" = "在线 · 公网";

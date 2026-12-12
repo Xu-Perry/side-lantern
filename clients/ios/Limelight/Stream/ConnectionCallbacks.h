@@ -24,5 +24,6 @@
 
 @optional
 - (void)videoSizeChangedWithWidth:(int)width height:(int)height;
+- (void)relayBitrateCappedFromBitrate:(int)originalBitrateKbps toBitrate:(int)cappedBitrateKbps;
 
 @end
