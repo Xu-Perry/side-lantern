@@ -26,10 +26,13 @@
 #include "globals.h"
 #include "input.h"
 #include "logging.h"
+#include "manual_video_settings.h"
 #include "network.h"
+#include "nvenc/nvenc_config.h"
 #include "platform/common.h"
 #include "process.h"
 #include "stream.h"
+#include "stream_congestion.h"
 #include "sync.h"
 #include "system_tray.h"
 #include "thread_safe.h"
@@ -560,7 +563,10 @@ namespace stream {
 
       platf::feedback_queue_t feedback_queue;  ///< Queue of controller feedback awaiting control-channel delivery.
       safe::mail_raw_t::event_t<video::hdr_info_t> hdr_queue;  ///< Queue of HDR metadata awaiting control-channel delivery.
+      std::chrono::steady_clock::time_point last_rtt_sample_time {};  ///< Timestamp of the most recent ENet peer RTT sample.
     } control;  ///< Runtime state for the encrypted GameStream control channel.
+
+    std::shared_ptr<congestion_controller_t> congestion;  ///< Per-session adaptive FEC and lightweight ABR controller.
 
     std::uint32_t launch_session_id;  ///< RTSP launch-session ID associated with this stream.
     std::string client_cert;  ///< PEM certificate for the paired client owning the stream.
@@ -1207,11 +1213,18 @@ namespace stream {
     });
 
     server->map(packetTypes[IDX_LOSS_STATS], [&](session_t *session, const std::string_view &payload) {
+      if (payload.size() < sizeof(int32_t) * 4) {
+        return;
+      }
       auto stats = (int32_t *) payload.data();
       auto count = stats[0];
       std::chrono::milliseconds t {stats[1]};
 
       auto lastGoodFrame = stats[3];
+
+      if (config::stream.adaptive_streaming && session->congestion) {
+        session->congestion->on_loss_stats(count, stats[1], std::chrono::steady_clock::now());
+      }
 
       BOOST_LOG(verbose)
         << "type [IDX_LOSS_STATS]"sv << std::endl
@@ -1225,13 +1238,24 @@ namespace stream {
     server->map(packetTypes[IDX_REQUEST_IDR_FRAME], [&](session_t *session, const std::string_view &payload) {
       BOOST_LOG(debug) << "type [IDX_REQUEST_IDR_FRAME]"sv;
 
+      if (config::stream.adaptive_streaming && session->congestion) {
+        session->congestion->on_idr_request(std::chrono::steady_clock::now());
+      }
+
       session->video.idr_events->raise(true);
     });
 
     server->map(packetTypes[IDX_INVALIDATE_REF_FRAMES], [&](session_t *session, const std::string_view &payload) {
+      if (payload.size() < sizeof(std::int64_t) * 2) {
+        return;
+      }
       auto frames = (std::int64_t *) payload.data();
       auto firstFrame = frames[0];
       auto lastFrame = frames[1];
+
+      if (config::stream.adaptive_streaming && session->congestion) {
+        session->congestion->on_rfi_request(std::chrono::steady_clock::now());
+      }
 
       BOOST_LOG(debug)
         << "type [IDX_INVALIDATE_REF_FRAMES]"sv << std::endl
@@ -1398,6 +1422,11 @@ namespace stream {
               auto hdr_info = hdr_queue->pop();
 
               send_hdr_mode(session, std::move(hdr_info));
+            }
+
+            if (config::stream.adaptive_streaming && session->congestion && session->control.peer && session->control.peer->state == ENET_PEER_STATE_CONNECTED && session->control.peer->lastReceiveTime > 0 && session->control.peer->roundTripTime > 0 && (session->control.last_rtt_sample_time == std::chrono::steady_clock::time_point {} || (now - session->control.last_rtt_sample_time) >= 500ms)) {
+              session->control.last_rtt_sample_time = now;
+              session->congestion->on_rtt_sample(static_cast<int>(session->control.peer->roundTripTime), now);
             }
           }
 
@@ -1687,6 +1716,9 @@ namespace stream {
       }
 
       auto fecPercentage = config::stream.fec_percentage;
+      if (config::stream.adaptive_streaming && session->congestion) {
+        fecPercentage = session->congestion->effective_fec_percentage(fecPercentage);
+      }
 
       // Insert space for packet headers
       auto blocksize = session->config.packetsize + MAX_RTP_HEADER_SIZE;
@@ -1740,18 +1772,37 @@ namespace stream {
       }
 
       try {
-        // Use around 80% of 1Gbps          1Gbps            percent    ms     packet      byte
-        size_t ratecontrol_packets_in_1ms = std::giga::num * 80 / 100 / 1000 / blocksize / 8;
+        size_t frame_shards_count = 0;
+        for (int x = 0; x < fec_blocks_needed; ++x) {
+          const auto data_shards = (fec_blocks[x].size() + blocksize - 1) / blocksize;
+          auto parity_shards = (data_shards * fecPercentage + 99) / 100;
+          if (fecPercentage != 0 && parity_shards < static_cast<size_t>(session->config.minRequiredFecPackets)) {
+            parity_shards = static_cast<size_t>(session->config.minRequiredFecPackets);
+          }
+          frame_shards_count += data_shards + parity_shards;
+        }
 
-        // Send less than 64K in a single batch.
-        // On Windows, batches above 64K seem to bypass SO_SNDBUF regardless of its size,
-        // appear in "Other I/O" and begin waiting for interrupts.
-        // This gives inconsistent performance so we'd rather avoid it.
-        size_t send_batch_size = 64 * 1024 / blocksize;
-        // Also don't exceed 64 packets, which can happen when Moonlight requests
-        // unusually small packet size.
-        // Generic Segmentation Offload on Linux can't do more than 64.
-        send_batch_size = std::min<size_t>(64, send_batch_size);
+        int pacing_bitrate_kbps = nvenc::clamp_bitrate_kbps(session->config.monitor.bitrate, config::video.max_bitrate);
+        int pacing_framerate = session->config.monitor.framerate;
+        if (session->congestion) {
+          if (const int active_kbps = session->congestion->active_encoder_bitrate_kbps(); active_kbps > 0) {
+            pacing_bitrate_kbps = active_kbps;
+          }
+        }
+        if (session->config.monitor.manual_settings) {
+          if (const auto current_settings = session->config.monitor.manual_settings->snapshot().current; current_settings.fps > 0) {
+            pacing_framerate = current_settings.fps;
+          }
+        }
+
+        const auto pacing_plan = compute_video_pacing_plan(
+          pacing_bitrate_kbps,
+          fecPercentage,
+          pacing_framerate,
+          blocksize,
+          frame_shards_count
+        );
+        const size_t send_batch_size = pacing_plan.send_batch_size;
 
         // Don't ignore the last ratecontrol group of the previous frame
         auto ratecontrol_frame_start = std::max(ratecontrol_next_frame_start, std::chrono::steady_clock::now());
@@ -1854,10 +1905,11 @@ namespace stream {
               // Do pacing within the frame.
               // Also trigger pacing before the first send_batch() of the frame
               // to account for the last send_batch() of the previous frame.
-              if (ratecontrol_group_packets_sent >= ratecontrol_packets_in_1ms || ratecontrol_frame_packets_sent == 0) {
+              if (ratecontrol_group_packets_sent >= pacing_plan.pacing_group_packets || ratecontrol_frame_packets_sent == 0) {
                 auto due = ratecontrol_frame_start +
-                           std::chrono::duration_cast<std::chrono::nanoseconds>(1ms) *
-                             ratecontrol_frame_packets_sent / ratecontrol_packets_in_1ms;
+                           std::chrono::nanoseconds(
+                             pacing_plan.ns_per_packet * static_cast<std::int64_t>(ratecontrol_frame_packets_sent)
+                           );
 
                 auto now = std::chrono::steady_clock::now();
                 if (now < due) {
@@ -1901,8 +1953,9 @@ namespace stream {
 
           // remember this in case the next frame comes immediately
           ratecontrol_next_frame_start = ratecontrol_frame_start +
-                                         std::chrono::duration_cast<std::chrono::nanoseconds>(1ms) *
-                                           ratecontrol_frame_packets_sent / ratecontrol_packets_in_1ms;
+                                         std::chrono::nanoseconds(
+                                           pacing_plan.ns_per_packet * static_cast<std::int64_t>(ratecontrol_frame_packets_sent)
+                                         );
 
           frame_network_latency_logger.second_point_now_and_log();
 
@@ -2428,9 +2481,7 @@ namespace stream {
     }
 
     std::optional<rtsp_stream::active_session_t> active_identity(const session_t &session) {
-      if (!session.control.connected.load(std::memory_order_relaxed) ||
-          session.state.load(std::memory_order_relaxed) != state_e::RUNNING ||
-          session.client_identity.device_id.empty()) {
+      if (!session.control.connected.load(std::memory_order_relaxed) || session.state.load(std::memory_order_relaxed) != state_e::RUNNING || session.client_identity.device_id.empty()) {
         return std::nullopt;
       }
       return session.client_identity;
@@ -2574,6 +2625,11 @@ namespace stream {
       session->input_session_id = launch_session.client_cert.empty() ? launch_session.unique_id : launch_session.client_cert;
 
       session->config = config;
+      session->congestion = std::make_shared<congestion_controller_t>(
+        session->config.monitor.bitrate,
+        config::video.max_bitrate
+      );
+      session->config.monitor.congestion = session->congestion;
       session->display_claim = launch_session.display_claim;
 
       session->control.connect_data = launch_session.control_connect_data;

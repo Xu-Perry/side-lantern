@@ -646,11 +646,27 @@ namespace NVENC_NAMESPACE {
       return false;
     }
 
-    init_params.presetGUID = quality_preset_guid_from_number(config.quality_preset);
+    ::nvenc::nvenc_hardware_caps_t hw_caps {};
+#if NVENC_SDK_VERSION >= 1300
+    hw_caps.encoder_engines = std::max(1, get_encoder_cap(init_params.encodeGUID, NV_ENC_CAPS_NUM_ENCODER_ENGINES));
+#else
+    hw_caps.encoder_engines = 1;
+#endif
+#if NVENC_SDK_VERSION >= 1200
+    hw_caps.supports_av1 = contains_guid(encode_guids, NV_ENC_CODEC_AV1_GUID);
+#else
+    hw_caps.supports_av1 = false;
+#endif
+    hw_caps.supports_multi_ref = get_encoder_cap(init_params.encodeGUID, NV_ENC_CAPS_SUPPORT_MULTIPLE_REF_FRAMES) != 0;
+
+    const int effective_bitrate_kbps = ::nvenc::clamp_bitrate_kbps(client_config.bitrate, ::config::video.max_bitrate);
+    const auto effective_config = ::nvenc::resolve_effective_nvenc_config(config, hw_caps, effective_bitrate_kbps);
+
+    init_params.presetGUID = quality_preset_guid_from_number(effective_config.quality_preset);
     init_params.tuningInfo = NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY;
     init_params.enablePTD = 1;
     init_params.enableEncodeAsync = async_event_handle ? 1 : 0;
-    init_params.enableWeightedPrediction = config.weighted_prediction &&
+    init_params.enableWeightedPrediction = effective_config.weighted_prediction &&
                                            get_encoder_cap(init_params.encodeGUID, NV_ENC_CAPS_SUPPORT_WEIGHTED_PREDICTION);
     init_params.encodeWidth = encoder_params.width;
     init_params.darWidth = encoder_params.width;
@@ -659,7 +675,7 @@ namespace NVENC_NAMESPACE {
     const AVRational fps = video::framerate_to_rational(client_config);
     init_params.frameRateNum = fps.num;
     init_params.frameRateDen = fps.den;
-    configure_split_frame(init_params, config, client_config);
+    configure_split_frame(init_params, effective_config, client_config);
 
     NV_ENC_PRESET_CONFIG preset_config = {
       .version = NV_ENC_PRESET_CONFIG_VER,
@@ -672,8 +688,8 @@ namespace NVENC_NAMESPACE {
 
     NV_ENC_CONFIG enc_config = preset_config.presetCfg;
     enc_config.profileGUID = NV_ENC_CODEC_PROFILE_AUTOSELECT_GUID;
-    configure_rate_control(enc_config, config, client_config, init_params.encodeGUID);
-    configure_codec(enc_config, config, client_config, colorspace, buffer_format, init_params.encodeGUID);
+    configure_rate_control(enc_config, effective_config, client_config, init_params.encodeGUID);
+    configure_codec(enc_config, effective_config, client_config, colorspace, buffer_format, init_params.encodeGUID);
     init_params.encodeConfig = &enc_config;
     if (!initialize_encoder_resources(init_params)) {
       return false;
@@ -683,13 +699,12 @@ namespace NVENC_NAMESPACE {
     active_enc_config = enc_config;
     active_init_params.encodeConfig = &active_enc_config;
 
-    const int effective_bitrate_kbps = ::nvenc::clamp_bitrate_kbps(client_config.bitrate, ::config::video.max_bitrate);
     if (client_config.framerate > 0) {
       auto frame_size_format = stat_trackers::two_digits_after_decimal();
       BOOST_LOG(debug) << "NvEnc: requested encoded frame size "
                        << frame_size_format % (effective_bitrate_kbps / 8. / client_config.framerate) << " kB";
     }
-    log_created_encoder(init_params, enc_config, config, client_config, buffer_format);
+    log_created_encoder(init_params, enc_config, effective_config, client_config, buffer_format);
 
     encoder_state = {};
     fail_guard.disable();

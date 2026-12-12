@@ -158,6 +158,15 @@ namespace net {
   std::string addr_to_url_escaped_string(boost::asio::ip::address address);
 
   /**
+   * @brief Check whether an address belongs to Tailscale's WireGuard overlay ranges.
+   * @details Matches RFC 6598 CGNAT (`100.64.0.0/10`) and Tailscale ULA IPv6 (`fd7a:115c:a1e0::/48`)
+   *          after normalizing IPv4-mapped IPv6 addresses.
+   * @param address The address to classify.
+   * @return `true` when the address is within a Tailscale range, otherwise `false`.
+   */
+  bool is_tailscale_address(boost::asio::ip::address address);
+
+  /**
    * @brief Get the encryption mode for the given remote endpoint address.
    * @param address The address used to look up the desired encryption mode.
    * @return The WAN or LAN encryption mode, based on the provided address.

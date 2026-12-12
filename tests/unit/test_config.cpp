@@ -67,6 +67,16 @@ TEST(ConfigDefaultsTest, TreatsFp16SdrCapturesAsLinear) {
   EXPECT_FALSE(config::video.fp16_sdr_gamma_encoded);
 }
 
+TEST(ConfigDefaultsTest, DefaultsEncodingQualityPresetAndAdaptiveStreaming) {
+  EXPECT_EQ(config::video.encoding_quality_preset, "auto");
+  EXPECT_EQ(config::video.nv.encoding_quality_preset, nvenc::nvenc_quality_profile::auto_);
+  EXPECT_FALSE(config::video.nv.quality_preset_explicit);
+  EXPECT_FALSE(config::video.nv.two_pass_explicit);
+  EXPECT_FALSE(config::video.nv.adaptive_quantization_explicit);
+  EXPECT_FALSE(config::video.nv.vbv_percentage_increase_explicit);
+  EXPECT_TRUE(config::stream.adaptive_streaming);
+}
+
 TEST(ConfigDefaultsTest, PreservesAmdEncoderNumericDefaults) {
   EXPECT_EQ(config::video.amd.amd_usage_h264, 1);
   EXPECT_EQ(config::video.amd.amd_usage_hevc, 1);
@@ -322,6 +332,101 @@ TEST_F(ConfigPersistenceTest, ParsesNvencTwoPassModesAndDefaultsUnknownValues) {
     config::video.nv.two_pass = full_resolution;
     config::apply_config_for_test(std::string {"nvenc_twopass = "} + std::string {setting} + "\n");
     EXPECT_EQ(config::video.nv.two_pass, expected) << setting;
+  }
+}
+
+/**
+ * @brief Verify `encoding_quality_preset` parses all supported values and falls back to `auto` on unknown input.
+ */
+TEST_F(ConfigPersistenceTest, ParsesEncodingQualityPresetAndDefaultsUnknownValues) {
+  using enum nvenc::nvenc_quality_profile;
+  const auto original_video = config::video;
+  const auto restore_video = util::fail_guard([original_video]() {
+    config::video = original_video;
+  });
+  const auto apps_file = config_file().parent_path() / "sunshine_test_config_apps.json";
+  ASSERT_EQ(file_handler::write_file(apps_file.string().c_str(), "{}"), 0);
+  config::stream.file_apps = apps_file.string();
+
+  constexpr std::array cases {
+    std::tuple {"auto"sv, "auto"sv, auto_},
+    std::tuple {"low_latency"sv, "low_latency"sv, low_latency},
+    std::tuple {"balanced"sv, "balanced"sv, balanced},
+    std::tuple {"high_quality"sv, "high_quality"sv, high_quality},
+    std::tuple {"invalid_preset"sv, "auto"sv, auto_},
+  };
+  for (const auto &[input, expected_str, expected_enum] : cases) {
+    config::video.encoding_quality_preset = "balanced";
+    config::video.nv.encoding_quality_preset = balanced;
+    config::apply_config_for_test(std::string {"encoding_quality_preset = "} + std::string {input} + "\n");
+    EXPECT_EQ(config::video.encoding_quality_preset, expected_str) << input;
+    EXPECT_EQ(config::video.nv.encoding_quality_preset, expected_enum) << input;
+  }
+}
+
+/**
+ * @brief Verify explicit NVENC settings mark override flags while omitted or out-of-range settings do not.
+ */
+TEST_F(ConfigPersistenceTest, TracksExplicitNvencOverrides) {
+  const auto original_video = config::video;
+  const auto restore_video = util::fail_guard([original_video]() {
+    config::video = original_video;
+  });
+  const auto apps_file = config_file().parent_path() / "sunshine_test_config_apps.json";
+  ASSERT_EQ(file_handler::write_file(apps_file.string().c_str(), "{}"), 0);
+  config::stream.file_apps = apps_file.string();
+
+  config::video.nv = {};
+  config::apply_config_for_test("encoding_quality_preset = balanced\nnvenc_preset = 99\nnvenc_vbv_increase = -5\n");
+  EXPECT_FALSE(config::video.nv.quality_preset_explicit);
+  EXPECT_FALSE(config::video.nv.vbv_percentage_increase_explicit);
+  EXPECT_FALSE(config::video.nv.adaptive_quantization_explicit);
+  EXPECT_FALSE(config::video.nv.two_pass_explicit);
+
+  config::video.nv = {};
+  config::apply_config_for_test(
+    "encoding_quality_preset = balanced\n"
+    "nvenc_preset = 6\n"
+    "nvenc_vbv_increase = 35\n"
+    "nvenc_spatial_aq = disabled\n"
+    "nvenc_twopass = full_res\n"
+  );
+  EXPECT_TRUE(config::video.nv.quality_preset_explicit);
+  EXPECT_EQ(config::video.nv.quality_preset, 6);
+  EXPECT_TRUE(config::video.nv.vbv_percentage_increase_explicit);
+  EXPECT_EQ(config::video.nv.vbv_percentage_increase, 35);
+  EXPECT_TRUE(config::video.nv.adaptive_quantization_explicit);
+  EXPECT_FALSE(config::video.nv.adaptive_quantization);
+  EXPECT_TRUE(config::video.nv.two_pass_explicit);
+  EXPECT_EQ(config::video.nv.two_pass, nvenc::nvenc_two_pass::full_resolution);
+}
+
+/**
+ * @brief Verify `adaptive_streaming` parses boolean configuration variants cleanly.
+ */
+TEST_F(ConfigPersistenceTest, ParsesAdaptiveStreamingToggle) {
+  const auto original_stream = config::stream;
+  const auto restore_stream = util::fail_guard([original_stream]() {
+    config::stream = original_stream;
+  });
+  const auto apps_file = config_file().parent_path() / "sunshine_test_config_apps.json";
+  ASSERT_EQ(file_handler::write_file(apps_file.string().c_str(), "{}"), 0);
+  config::stream.file_apps = apps_file.string();
+
+  constexpr std::array cases {
+    std::pair {"disabled"sv, false},
+    std::pair {"false"sv, false},
+    std::pair {"off"sv, false},
+    std::pair {"0"sv, false},
+    std::pair {"enabled"sv, true},
+    std::pair {"true"sv, true},
+    std::pair {"on"sv, true},
+    std::pair {"1"sv, true},
+  };
+  for (const auto &[setting, expected] : cases) {
+    config::stream.adaptive_streaming = !expected;
+    config::apply_config_for_test(std::string {"adaptive_streaming = "} + std::string {setting} + "\n");
+    EXPECT_EQ(config::stream.adaptive_streaming, expected) << setting;
   }
 }
 

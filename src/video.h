@@ -33,8 +33,9 @@ namespace display_device {
 }
 
 namespace stream {
+  class congestion_controller_t;
   struct session_t;
-}
+}  // namespace stream
 
 namespace video {
   class manual_video_settings_t;
@@ -81,6 +82,26 @@ namespace video {
     );
 
     /**
+     * @brief Apply one lightweight ABR bitrate adjustment using the production encode-loop policy.
+     *
+     * @param session Active encode session.
+     * @param config Active stream configuration carrying optional manual settings and congestion controller.
+     * @param applied_bitrate_kbps Bitrate in kbps most recently configured on the encoder, updated on success.
+     * @param last_failed_bitrate_kbps Last ABR target rejected by the encoder so failed targets are not retried every frame.
+     * @param requested_idr_frame Set to true when an in-place bitrate update succeeds.
+     * @param now Timestamp used to evaluate ABR recovery eligibility.
+     * @return True when ABR applied a new bitrate to the encoder, false otherwise.
+     */
+    bool apply_adaptive_bitrate_change(
+      encode_session_t *session,
+      const config_t &config,
+      int &applied_bitrate_kbps,
+      int &last_failed_bitrate_kbps,
+      bool &requested_idr_frame,
+      std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now()
+    );
+
+    /**
      * @brief Publish a sample through the production capture-output snapshot.
      * @param name Sample platform output name.
      * @return Capture lifetime handle whose destruction ends the sample.
@@ -122,6 +143,7 @@ namespace video {
     int enableIntraRefresh;  ///< Intra refresh setting: 0 = disabled, 1 = enabled.
     std::string required_display_id {};  ///< An explicit capture target that must never fall back to another display.
     std::shared_ptr<manual_video_settings_t> manual_settings;  ///< Optional client-controlled settings for this session.
+    std::shared_ptr<stream::congestion_controller_t> congestion {};  ///< Optional per-session adaptive FEC and ABR controller.
   };
 
   /** @brief Check whether the selected encoder can replace a live video stream. @return True if supported. */
@@ -610,6 +632,15 @@ namespace video {
      * @param last_frame Last frame.
      */
     virtual void invalidate_ref_frames(int64_t first_frame, int64_t last_frame) = 0;
+
+    /**
+     * @brief Report whether this encode session supports zero-disruption in-place bitrate reconfiguration.
+     *
+     * @return True when `reconfigure_bitrate()` can adjust encoder bitrate without rebuilding the encoder.
+     */
+    [[nodiscard]] virtual bool supports_live_bitrate_reconfigure() const {
+      return false;
+    }
 
     /**
      * @brief Attempt to update the target video bitrate in place without recreating the encoder.

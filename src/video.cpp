@@ -35,6 +35,7 @@ extern "C" {
 #include "manual_video_settings.h"
 #include "nvenc/nvenc_encoder.h"
 #include "platform/common.h"
+#include "stream_congestion.h"
 #include "sync.h"
 #include "video.h"
 
@@ -591,6 +592,15 @@ namespace video {
       if (!device->nvenc->invalidate_ref_frames(first_frame, last_frame)) {
         force_idr = true;
       }
+    }
+
+    /**
+     * @brief Report whether the active NVENC session can update bitrate in place.
+     *
+     * @return True when an NVENC device and encoder instance are attached.
+     */
+    [[nodiscard]] bool supports_live_bitrate_reconfigure() const override {
+      return device && device->nvenc;
     }
 
     /**
@@ -1602,6 +1612,9 @@ namespace video {
 
       if (is_bitrate_only_change(config, *desired) && session && session->reconfigure_bitrate(updated.bitrate)) {
         config = std::move(updated);
+        if (config.congestion) {
+          config.congestion->on_user_target_bitrate_changed(config.bitrate);
+        }
         requested_idr_frame = true;
         config.manual_settings->finish(true);
         return true;
@@ -1612,12 +1625,62 @@ namespace video {
       if (applied) {
         session.swap(replacement);
         config = std::move(updated);
+        if (config.congestion) {
+          config.congestion->on_user_target_bitrate_changed(config.bitrate);
+        }
         on_rebuild(config);
         requested_idr_frame = true;
       }
       config.manual_settings->finish(applied);
       release_encoder(std::move(replacement));
       return applied;
+    }
+
+    /**
+     * @brief Apply one lightweight ABR bitrate adjustment when enabled and safe.
+     *
+     * Runs only when `config::stream.adaptive_streaming` is enabled, a congestion controller
+     * is attached, no manual video settings update is pending, and the active encoder supports
+     * zero-disruption in-place bitrate reconfiguration.
+     *
+     * @param session Active encode session.
+     * @param config Active stream configuration.
+     * @param applied_bitrate_kbps Bitrate in kbps currently applied to the encoder, updated on success.
+     * @param last_failed_bitrate_kbps Last ABR target rejected by the encoder so failed targets are not retried every frame.
+     * @param requested_idr_frame Set to true when an in-place bitrate update succeeds.
+     * @param now Timestamp used to evaluate ABR recovery eligibility.
+     * @return True when ABR applied a new bitrate to the encoder, false otherwise.
+     */
+    bool adaptive_bitrate_reconfigure(
+      encode_session_t *session,
+      const config_t &config,
+      int &applied_bitrate_kbps,
+      int &last_failed_bitrate_kbps,
+      bool &requested_idr_frame,
+      std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now()
+    ) {
+      if (!config::stream.adaptive_streaming || !config.congestion || !session || !session->supports_live_bitrate_reconfigure()) {
+        return false;
+      }
+      if (config.manual_settings && config.manual_settings->pending()) {
+        return false;
+      }
+
+      const int recommended_kbps = config.congestion->recommended_bitrate_kbps(now);
+      if (recommended_kbps <= 0 || recommended_kbps == applied_bitrate_kbps || recommended_kbps == last_failed_bitrate_kbps) {
+        return false;
+      }
+
+      if (!session->reconfigure_bitrate(recommended_kbps)) {
+        last_failed_bitrate_kbps = recommended_kbps;
+        return false;
+      }
+
+      applied_bitrate_kbps = recommended_kbps;
+      last_failed_bitrate_kbps = 0;
+      config.congestion->on_encoder_bitrate_applied(recommended_kbps);
+      requested_idr_frame = true;
+      return true;
     }
   }  // namespace
 
@@ -1708,6 +1771,24 @@ namespace video {
         release_encoder,
         on_rebuild,
         requested_idr_frame
+      );
+    }
+
+    bool apply_adaptive_bitrate_change(
+      encode_session_t *session,
+      const config_t &config,
+      int &applied_bitrate_kbps,
+      int &last_failed_bitrate_kbps,
+      bool &requested_idr_frame,
+      std::chrono::steady_clock::time_point now
+    ) {
+      return adaptive_bitrate_reconfigure(
+        session,
+        config,
+        applied_bitrate_kbps,
+        last_failed_bitrate_kbps,
+        requested_idr_frame,
+        now
       );
     }
 
@@ -2810,11 +2891,18 @@ namespace video {
       return;
     }
 
+    int abr_applied_bitrate_kbps = nvenc::clamp_bitrate_kbps(config.bitrate, config::video.max_bitrate);
+    int abr_last_failed_bitrate_kbps = 0;
+    if (config.congestion) {
+      config.congestion->on_encoder_bitrate_applied(abr_applied_bitrate_kbps);
+    }
+
     while (true) {
       bool requested_idr_frame = false;
+      bool manual_applied = false;
 
       if (config.manual_settings && !shutdown_event->peek() && !reinit_event.peek()) {
-        manual_video_reconfigure(
+        manual_applied = manual_video_reconfigure(
           session,
           config,
           [&](const config_t &updated) -> std::unique_ptr<encode_session_t> {
@@ -2827,6 +2915,20 @@ namespace video {
             max_frametime = frame_wait(applied_config.framerate);
             mail->event<input::touch_port_t>(mail::touch_port)->raise(make_port(disp.get(), applied_config));
           },
+          requested_idr_frame
+        );
+        if (manual_applied) {
+          abr_applied_bitrate_kbps = nvenc::clamp_bitrate_kbps(config.bitrate, config::video.max_bitrate);
+          abr_last_failed_bitrate_kbps = 0;
+        }
+      }
+
+      if (!manual_applied && !shutdown_event->peek() && !reinit_event.peek()) {
+        adaptive_bitrate_reconfigure(
+          session.get(),
+          config,
+          abr_applied_bitrate_kbps,
+          abr_last_failed_bitrate_kbps,
           requested_idr_frame
         );
       }

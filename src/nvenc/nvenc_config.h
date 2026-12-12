@@ -30,9 +30,31 @@ namespace nvenc {
   };
 
   /**
+   * @brief Enumerates high-level host encoding quality preset profiles.
+   */
+  enum class nvenc_quality_profile {
+    auto_,  ///< Automatically tune NVENC from GPU capability tier and session bitrate.
+    low_latency,  ///< Lowest encoding overhead (P1, quarter-res two-pass, AQ off, VBV+0).
+    balanced,  ///< Balanced latency and compression quality (P3, quarter-res two-pass, AQ on, VBV+20).
+    high_quality,  ///< High compression quality for capable GPUs (P5, full-res two-pass, AQ on, VBV+30).
+  };
+
+  /**
+   * @brief Hardware capability summary queried from an NVENC session for automatic preset tiering.
+   */
+  struct nvenc_hardware_caps_t {
+    int encoder_engines = 1;  ///< Number of NVENC hardware engines (`NV_ENC_CAPS_NUM_ENCODER_ENGINES`, default 1 on SDK < 13.0).
+    bool supports_av1 = false;  ///< Whether the GPU supports AV1 hardware encoding.
+    bool supports_multi_ref = false;  ///< Whether the GPU supports multiple reference frames (`NV_ENC_CAPS_SUPPORT_MULTIPLE_REF_FRAMES`).
+  };
+
+  /**
    * @brief NVENC encoder configuration.
    */
   struct nvenc_config {
+    // High-level quality profile selected by encoding_quality_preset
+    nvenc_quality_profile encoding_quality_preset = nvenc_quality_profile::auto_;  ///< High-level host encoding quality preset.
+
     // Quality preset from 1 to 7, higher is slower
     int quality_preset = 1;  ///< Quality preset.
 
@@ -68,7 +90,107 @@ namespace nvenc {
 
     // Enable split-frame encoding if the gpu has multiple NVENC hardware clusters
     nvenc_split_frame_encoding split_frame_encoding = nvenc_split_frame_encoding::driver_decides;  ///< Split frame encoding.
+
+    // Explicit user overrides from sunshine.conf that take precedence over encoding_quality_preset
+    bool quality_preset_explicit = false;  ///< Whether `nvenc_preset` was explicitly configured by the user.
+    bool two_pass_explicit = false;  ///< Whether `nvenc_twopass` was explicitly configured by the user.
+    bool adaptive_quantization_explicit = false;  ///< Whether `nvenc_spatial_aq` was explicitly configured by the user.
+    bool vbv_percentage_increase_explicit = false;  ///< Whether `nvenc_vbv_increase` was explicitly configured by the user.
   };
+
+  /**
+   * @brief Resolve effective NVENC settings from the configured quality preset, GPU capabilities, and bitrate.
+   *
+   * Any parameter explicitly configured by the user in `sunshine.conf` always overrides the preset value;
+   * non-explicit parameters inherit from the resolved preset.
+   *
+   * @param cfg Base NVENC configuration loaded from `sunshine.conf`.
+   * @param caps Hardware capability summary queried from the NVENC driver.
+   * @param effective_bitrate_kbps Effective session target bitrate in kbps after host ceiling clamping.
+   * @return Effective NVENC configuration with preset defaults applied to non-explicit fields.
+   */
+  constexpr nvenc_config resolve_effective_nvenc_config(
+    const nvenc_config &cfg,
+    const nvenc_hardware_caps_t &caps,
+    int effective_bitrate_kbps
+  ) {
+    int preset_quality = 1;
+    nvenc_two_pass preset_two_pass = nvenc_two_pass::quarter_resolution;
+    bool preset_aq = false;
+    int preset_vbv = 0;
+
+    switch (cfg.encoding_quality_preset) {
+      case nvenc_quality_profile::low_latency:
+        preset_quality = 1;
+        preset_two_pass = nvenc_two_pass::quarter_resolution;
+        preset_aq = false;
+        preset_vbv = 0;
+        break;
+      case nvenc_quality_profile::balanced:
+        preset_quality = 3;
+        preset_two_pass = nvenc_two_pass::quarter_resolution;
+        preset_aq = true;
+        preset_vbv = 20;
+        break;
+      case nvenc_quality_profile::high_quality:
+        preset_quality = 5;
+        preset_two_pass = nvenc_two_pass::full_resolution;
+        preset_aq = true;
+        preset_vbv = 30;
+        break;
+      case nvenc_quality_profile::auto_:
+      default:
+        {
+          const bool is_low_bitrate = effective_bitrate_kbps > 0 && effective_bitrate_kbps <= 35000;
+          if (caps.encoder_engines >= 2 && caps.supports_av1) {
+            if (is_low_bitrate) {
+              preset_quality = 5;
+              preset_two_pass = nvenc_two_pass::full_resolution;
+              preset_aq = true;
+              preset_vbv = 30;
+            } else {
+              preset_quality = 3;
+              preset_two_pass = nvenc_two_pass::quarter_resolution;
+              preset_aq = true;
+              preset_vbv = 15;
+            }
+          } else if (caps.supports_av1 || caps.supports_multi_ref) {
+            if (is_low_bitrate) {
+              preset_quality = 3;
+              preset_two_pass = nvenc_two_pass::quarter_resolution;
+              preset_aq = true;
+              preset_vbv = 20;
+            } else {
+              preset_quality = 2;
+              preset_two_pass = nvenc_two_pass::quarter_resolution;
+              preset_aq = false;
+              preset_vbv = 0;
+            }
+          } else {
+            preset_quality = 1;
+            preset_two_pass = nvenc_two_pass::quarter_resolution;
+            preset_aq = false;
+            preset_vbv = 0;
+          }
+          break;
+        }
+    }
+
+    nvenc_config resolved = cfg;
+    if (!cfg.quality_preset_explicit) {
+      resolved.quality_preset = preset_quality;
+    }
+    if (!cfg.two_pass_explicit) {
+      resolved.two_pass = preset_two_pass;
+    }
+    if (!cfg.adaptive_quantization_explicit) {
+      resolved.adaptive_quantization = preset_aq;
+    }
+    if (!cfg.vbv_percentage_increase_explicit) {
+      resolved.vbv_percentage_increase = preset_vbv;
+    }
+    return resolved;
+  }
 
   /**
    * @brief Computed NVENC rate-control bitrate and VBV buffer size in bits.
