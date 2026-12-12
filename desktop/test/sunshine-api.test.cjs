@@ -93,9 +93,13 @@ test('writes owned settings without metadata or losing advanced configuration', 
 test('reads and writes encoding_quality_preset and adaptive_streaming with backward compatibility', async (t) => {
   let configOnHost = {
     status: true,
+    port: '48989',
     encoding_quality_preset: 'high_quality',
     adaptive_streaming: 'disabled',
-    nvenc_preset: 'p3',
+    nvenc_preset: '1',
+    nvenc_twopass: 'quarter_res',
+    nvenc_spatial_aq: 'disabled',
+    nvenc_vbv_increase: '0',
   };
   const { client, requests } = await fixture(t, ({ method, body }) => {
     if (method === 'POST') {
@@ -111,27 +115,52 @@ test('reads and writes encoding_quality_preset and adaptive_streaming with backw
     adaptiveStreaming: false,
   });
 
-  // Switching to balanced + enabled persists explicit enabled when key existed on host
+  // Saving unrelated fields without changing encodingQualityPreset preserves explicit nvenc_* overrides
+  const samePreset = { ...defaults, encodingQualityPreset: 'high_quality', adaptiveStreaming: true };
+  assert.deepEqual(await client.saveSettings(samePreset), samePreset);
+  assert.deepEqual(requests.at(-1).body, {
+    port: '48989',
+    encoding_quality_preset: 'high_quality',
+    adaptive_streaming: 'enabled',
+    nvenc_preset: '1',
+    nvenc_twopass: 'quarter_res',
+    nvenc_spatial_aq: 'disabled',
+    nvenc_vbv_increase: '0',
+  });
+
+  // Changing encodingQualityPreset clears stale nvenc_* override keys so they cannot shadow the chosen preset
   const updated = { ...defaults, encodingQualityPreset: 'balanced', adaptiveStreaming: true };
   assert.deepEqual(await client.saveSettings(updated), updated);
   assert.deepEqual(requests.at(-1).body, {
-    nvenc_preset: 'p3',
+    port: '48989',
     encoding_quality_preset: 'balanced',
     adaptive_streaming: 'enabled',
   });
 
-  // Resetting preset back to auto removes encoding_quality_preset; disabling adaptive writes 'disabled'
+  // Changing preset to low_latency + disabling adaptive writes 'disabled'
   const lowLatencyOff = { ...defaults, encodingQualityPreset: 'low_latency', adaptiveStreaming: false };
   assert.deepEqual(await client.saveSettings(lowLatencyOff), lowLatencyOff);
   assert.deepEqual(requests.at(-1).body, {
-    nvenc_preset: 'p3',
+    port: '48989',
     encoding_quality_preset: 'low_latency',
     adaptive_streaming: 'disabled',
   });
 
+  // Resetting preset back to auto removes encoding_quality_preset and clears any nvenc_* keys
+  configOnHost = {
+    ...configOnHost,
+    nvenc_preset: '5',
+    nvenc_twopass: 'full_res',
+    nvenc_spatial_aq: 'enabled',
+    nvenc_vbv_increase: '30',
+  };
   const backToAuto = { ...defaults, encodingQualityPreset: 'auto', adaptiveStreaming: true };
   assert.deepEqual(await client.saveSettings(backToAuto), backToAuto);
   assert.equal(Object.hasOwn(requests.at(-1).body, 'encoding_quality_preset'), false);
+  assert.equal(Object.hasOwn(requests.at(-1).body, 'nvenc_preset'), false);
+  assert.equal(Object.hasOwn(requests.at(-1).body, 'nvenc_twopass'), false);
+  assert.equal(Object.hasOwn(requests.at(-1).body, 'nvenc_spatial_aq'), false);
+  assert.equal(Object.hasOwn(requests.at(-1).body, 'nvenc_vbv_increase'), false);
   assert.equal(requests.at(-1).body.adaptive_streaming, 'enabled');
 
   // Unknown preset values from a newer/custom host fall back safely to auto

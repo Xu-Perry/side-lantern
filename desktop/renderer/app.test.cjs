@@ -1045,6 +1045,10 @@ test('triggers warmupRemoteDevices on Remote Devices view and surfaces non-block
   await nextTurn();
   assert.equal(warmupCount, 1);
 
+  // Re-clicking already-active Remote Devices tab does not re-trigger warmup
+  renderer.nav.find((button) => button.dataset.page === 'devices').handlers.get('click')();
+  assert.equal(warmupCount, 1);
+
   // Navigating away and back to Remote Devices triggers warmup again
   renderer.nav.find((button) => button.dataset.page === 'host').handlers.get('click')();
   renderer.nav.find((button) => button.dataset.page === 'devices').handlers.get('click')();
@@ -1086,10 +1090,12 @@ test('triggers warmupRemoteDevices on Remote Devices view and surfaces non-block
   assert.match(renderer.element('action-message').textContent, /relay.*bitrate/i);
   assert.match(renderer.element('player-relay-note').textContent, /relay.*bitrate/i);
 
-  // Stopping stream hides relay note
+  // Stopping stream hides both relay banner note and stale top-level relay action notice
   renderer.publish({
     ...base,
     player: { available: true, phase: 'idle', stats: null, relayMode: false, relayBitrateCapped: false }
   });
   assert.equal(renderer.element('player-relay-note').hidden, true);
+  assert.equal(renderer.element('action-notice').hidden, true);
+  assert.equal(renderer.element('action-message').textContent, '');
 });

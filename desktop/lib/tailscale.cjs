@@ -87,6 +87,8 @@ function createTailscaleController({
 
   let child = null;
   let stoppingChild = false;
+  let supportsWarmup = true;
+  let supportsWaitDirect = true;
   let stdoutBuffer = '';
   let lastOpenedAuthUrl = '';
   let authWaiters = [];
@@ -193,7 +195,11 @@ function createTailscaleController({
       const message = typeof event.message === 'string' ? event.message : 'Tailscale 发生未知错误。';
       if (/^unknown command\s+"?(?:warmup|wait_direct)"?/i.test(message)) {
         emitLog(`[lifecycle] helper does not support optional command: ${message}`);
+        if (/warmup/i.test(message)) {
+          supportsWarmup = false;
+        }
         if (/wait_direct/i.test(message)) {
+          supportsWaitDirect = false;
           for (const [id, waiter] of waitDirectWaiters.entries()) {
             waitDirectWaiters.delete(id);
             waiter.resolve(currentPeerResult(waiter.targetIp));
@@ -349,6 +355,8 @@ function createTailscaleController({
 
     await fs.mkdir(stateDirectory, { recursive: true });
     stoppingChild = false;
+    supportsWarmup = true;
+    supportsWaitDirect = true;
     stdoutBuffer = '';
     lastOpenedAuthUrl = '';
 
@@ -551,7 +559,7 @@ function createTailscaleController({
     },
 
     warmupPeers: (targetIps) => {
-      if (!child || state.phase !== 'running' || !Array.isArray(targetIps)) {
+      if (!child || stoppingChild || !supportsWarmup || state.phase !== 'running' || !Array.isArray(targetIps)) {
         return false;
       }
       const normalized = [...new Set(
@@ -566,7 +574,7 @@ function createTailscaleController({
 
     waitForDirect: async (targetIp, timeoutMs = WAIT_DIRECT_DEFAULT_MS) => {
       const ip = typeof targetIp === 'string' ? targetIp.trim() : '';
-      if (!ip || !child || state.phase !== 'running') {
+      if (!ip || !child || stoppingChild || !supportsWaitDirect || state.phase !== 'running') {
         return currentPeerResult(ip);
       }
       const existing = currentPeerResult(ip);

@@ -206,7 +206,7 @@ function setBreadcrumb() {
 }
 
 function showPage(page) {
-  if (!pageTitles[page]) return;
+  if (!pageTitles[page] || page === currentPage) return;
   currentPage = page;
   for (const other of navButtons) {
     if (other.dataset.page === page) other.setAttribute('aria-current', 'page');
@@ -371,6 +371,9 @@ function renderDevicesDashboard(snapshot) {
     } else {
       setStatusMessage('player-relay-note', '');
       lastShownRelayNoticeKey = '';
+      if (activeNoticeKey === 'relayBitrateCappedNotice' || activeNoticeKey === 'relayActiveNotice') {
+        showNotice('');
+      }
     }
   }
 

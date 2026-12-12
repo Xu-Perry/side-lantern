@@ -537,9 +537,14 @@ test('createTailscaleController supports warmupPeers and waitForDirect with old-
   });
 
   // Verify old helper error `unknown command "warmup"` / `unknown command "wait_direct"` never poisons state.error
+  // and caches unsupported flags so subsequent calls do not resend unsupported commands
   proc.emitEvent({ type: 'error', message: 'unknown command "warmup"' });
   await new Promise((r) => setImmediate(r));
   assert.equal(controller.getState().error, null);
+  const cmdCountAfterWarmupUnsupported = proc.commands.length;
+  assert.equal(controller.warmupPeers(['100.64.0.21']), false);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(proc.commands.length, cmdCountAfterWarmupUnsupported);
 
   const oldHelperWait = controller.waitForDirect('100.64.0.21', 1500);
   await new Promise((r) => setImmediate(r));
@@ -548,8 +553,36 @@ test('createTailscaleController supports warmupPeers and waitForDirect with old-
   assert.equal(oldHelperResult.connectionMode, 'relay');
   assert.equal(controller.getState().error, null);
 
+  const cmdCountAfterWaitUnsupported = proc.commands.length;
+  const cachedFallback = await controller.waitForDirect('100.64.0.21', 1500);
+  assert.equal(cachedFallback.connectionMode, 'relay');
+  await new Promise((r) => setImmediate(r));
+  assert.equal(proc.commands.length, cmdCountAfterWaitUnsupported);
+
+  // Restarting the helper resets capability flags and stoppingChild guards warmup/waitForDirect during shutdown
+  const disablePromise = controller.setEnabled(false);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(controller.warmupPeers(['100.64.0.21']), false);
+  proc.emit('exit', 0, null);
+  await disablePromise;
+
+  await controller.setEnabled(true);
+  await new Promise((r) => setImmediate(r));
+  proc.emitEvent({ type: 'status', phase: 'running', ip: '100.64.0.10', connectionMode: 'idle', hostingEnabled: false });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(controller.warmupPeers(['100.64.0.21']), true);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(proc.commands.at(-1).type, 'warmup');
+
   const teardownPromise = controller.teardown();
   await new Promise((r) => setImmediate(r));
+  // While stoppingChild is true, warmupPeers and waitForDirect short-circuit without writing to stdin
+  const cmdCountDuringStop = proc.commands.length;
+  assert.equal(controller.warmupPeers(['100.64.0.21']), false);
+  const stopWaitResult = await controller.waitForDirect('100.64.0.21', 1500);
+  assert.equal(stopWaitResult.connectionMode, '');
+  await new Promise((r) => setImmediate(r));
+  assert.equal(proc.commands.length, cmdCountDuringStop);
   proc.emit('exit', 0, null);
   await teardownPromise;
 });

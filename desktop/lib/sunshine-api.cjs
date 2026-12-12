@@ -8,6 +8,7 @@ const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 const MAX_BITRATE_KBPS = 2147483647;
 const ENCODERS = new Set(['auto', 'videotoolbox', 'nvenc', 'quicksync', 'amdvce', 'software']);
 const QUALITY_PRESETS = new Set(['auto', 'low_latency', 'balanced', 'high_quality']);
+const NVENC_PRESET_OVERRIDE_KEYS = ['nvenc_preset', 'nvenc_twopass', 'nvenc_spatial_aq', 'nvenc_vbv_increase'];
 const FORMAT_MODES = new Set(['auto', 'disabled']);
 const BOOLEAN_DISABLED = new Set(['off', 'false', 'disabled', 'no', '0']);
 const PAIRING_ID = /^[a-f0-9]{32}$/i;
@@ -133,6 +134,7 @@ function mergeSettings(config, settings) {
     throw new RangeError('码率必须为非负数字，最多三位小数。');
   }
 
+  const previousPreset = readSettings(config).encodingQualityPreset;
   const owned = {
     encoder: settings.encoder === 'auto' ? undefined : settings.encoder,
     encoding_quality_preset: encodingQualityPreset === 'auto' ? undefined : encodingQualityPreset,
@@ -148,6 +150,11 @@ function mergeSettings(config, settings) {
   for (const [key, value] of Object.entries(owned)) {
     if (value === undefined) delete merged[key];
     else merged[key] = value;
+  }
+  if (encodingQualityPreset !== previousPreset) {
+    for (const key of NVENC_PRESET_OVERRIDE_KEYS) {
+      delete merged[key];
+    }
   }
   return merged;
 }
