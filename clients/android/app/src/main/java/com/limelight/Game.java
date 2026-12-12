@@ -36,7 +36,9 @@ import com.limelight.nvstream.input.MouseButtonPacket;
 import com.limelight.nvstream.jni.MoonBridge;
 import com.limelight.preferences.GlPreferences;
 import com.limelight.preferences.PreferenceConfiguration;
+import com.limelight.tailscale.TailscaleFastP2pHelper;
 import com.limelight.tailscale.TailscaleManager;
+import com.limelight.tailscale.TailscaleState;
 import com.limelight.ui.GameGestures;
 import com.limelight.ui.ImeProxyView;
 import com.limelight.ui.KeyboardShortcutBar;
@@ -114,6 +116,7 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 
 public class Game extends Activity implements SurfaceHolder.Callback,
@@ -217,11 +220,19 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private int hostPort;
     private String hostUniqueId;
     private String hostPlatform;
+    private String hostPcUuid;
+    private String tailscaleTargetIp = "";
     private boolean isRemoteRoute = false;
     private X509Certificate hostServerCert;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private ManualVideoController manualVideoController;
     private ExecutorService manualVideoExecutor;
+    private final AtomicBoolean connectionLaunchCancelled = new AtomicBoolean(false);
+    private final TailscaleFastP2pHelper.RelayBitrateSession relayBitrateSession =
+            new TailscaleFastP2pHelper.RelayBitrateSession();
+    private boolean tailscaleStreamListenerRegistered = false;
+    private final Runnable directUpgradeDebounceRunnable = this::onDirectUpgradeDebounceFired;
+    private final TailscaleManager.Listener tailscaleStreamListener = this::onTailscaleStreamStateChanged;
 
     // SideLantern in-stream UI overlays
     private FrameLayout rootOverlayContainer;
@@ -404,6 +415,13 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         hostAddress = host;
         hostPort = port;
         hostUniqueId = uniqueId;
+        hostPcUuid = pcUuid;
+        if (isRemoteRoute) {
+            TailscaleManager tsManager = TailscaleManager.getInstanceIfInitialized();
+            if (tsManager != null && tsManager.isEnabled()) {
+                tailscaleTargetIp = tsManager.resolveTailscaleIpForHost(pcUuid, host);
+            }
+        }
 
         app = new NvApp(appName != null ? appName : "app", appId, appSupportsHdr);
 
@@ -550,6 +568,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             }
         }
 
+        relayBitrateSession.initSessionBitrate(isRemoteRoute ? prefConfig.remoteBitrate : prefConfig.bitrate);
         int activeBitrateKbps = getActiveBitrateKbps();
         LimeLog.info("Starting stream route=" + (isRemoteRoute ? "remote" : "lan")
                 + " bitrate=" + activeBitrateKbps + " kbps");
@@ -1195,6 +1214,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         // Destroy the capture provider
         inputCaptureProvider.destroy();
 
+        connectionLaunchCancelled.set(true);
+        stopDirectUpgradeObservation(true);
+
         if (manualVideoController != null) {
             manualVideoController.cancel();
             manualVideoController = null;
@@ -1206,7 +1228,14 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        startDirectUpgradeObservationIfNeeded();
+    }
+
+    @Override
     protected void onPause() {
+        stopDirectUpgradeObservation(false);
         if (isFinishing()) {
             // Stop any further input device notifications before we lose focus (and pointer capture)
             if (controllerHandler != null) {
@@ -2532,6 +2561,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     }
 
     private void stopConnection() {
+        connectionLaunchCancelled.set(true);
+        stopDirectUpgradeObservation(true);
         cancelAllTouches();
         releaseLockedModifiers();
         if (manualVideoController != null) {
@@ -2748,6 +2779,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
                 // Start live manual-video controller when host supports it
                 startManualVideoController();
+                startDirectUpgradeObservationIfNeeded();
 
                 hideSystemUi(1000);
             }
@@ -2830,9 +2862,52 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             UiHelper.notifyStreamConnecting(Game.this);
 
             decoderRenderer.setRenderTarget(holder);
+            startConnectionWithTailscalePreLaunchCheck();
+        }
+    }
+
+    private void startConnectionWithTailscalePreLaunchCheck() {
+        connectionLaunchCancelled.set(false);
+        final TailscaleManager ts = TailscaleManager.getInstanceIfInitialized();
+        final String targetIp = tailscaleTargetIp;
+        final boolean isTailscaleRoute = isRemoteRoute
+                && ts != null && ts.isEnabled() && targetIp != null && !targetIp.isEmpty();
+
+        if (!isTailscaleRoute || !ts.getState().isRunning()) {
             conn.start(new AndroidAudioRenderer(Game.this, prefConfig.enableAudioFx),
                     decoderRenderer, Game.this);
+            return;
         }
+
+        String currentMode = ts.getPeerConnectionMode(targetIp);
+        if (TailscaleState.MODE_DIRECT.equals(currentMode)) {
+            conn.start(new AndroidAudioRenderer(Game.this, prefConfig.enableAudioFx),
+                    decoderRenderer, Game.this);
+            return;
+        }
+
+        // Bounded pre-launch direct wait runs on a background thread (never UI main thread).
+        // Final lifecycle verification and conn.start() are serialized back onto the UI thread
+        // so they cannot race with onStop() / stopConnection() / surfaceDestroyed().
+        new Thread(() -> {
+            final String finalMode = ts.waitForDirect(targetIp, TailscaleFastP2pHelper.PRE_LAUNCH_WAIT_DIRECT_MS);
+            runOnUiThread(() -> {
+                if (connectionLaunchCancelled.get() || isFinishing() || isDestroyed() || !surfaceCreated) {
+                    return;
+                }
+                TailscaleFastP2pHelper.PreLaunchResult decision = relayBitrateSession.evaluatePreLaunch(
+                        true, finalMode, prefConfig.remoteBitrate);
+                if (decision.capped) {
+                    LimeLog.info("Tailscale peer " + targetIp + " stayed on relay after pre-launch wait; "
+                            + "capping session bitrate to " + decision.launchBitrateKbps
+                            + " kbps (persisted target=" + decision.savedTargetRemoteBitrateKbps + " kbps)");
+                    conn.setSessionBitrateKbps(decision.launchBitrateKbps);
+                    Toast.makeText(Game.this, R.string.sl_ts_relay_bitrate_capped, Toast.LENGTH_SHORT).show();
+                }
+                conn.start(new AndroidAudioRenderer(Game.this, prefConfig.enableAudioFx),
+                        decoderRenderer, Game.this);
+            });
+        }, "SideLantern-DirectWait").start();
     }
 
     @Override
@@ -2881,8 +2956,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         if (!surfaceCreated) {
             throw new IllegalStateException("Surface destroyed before creation!");
         }
+        surfaceCreated = false;
 
         if (attemptedConnection) {
+            connectionLaunchCancelled.set(true);
             // Let the decoder know immediately that the surface is gone
             decoderRenderer.prepareForStop();
 
@@ -3162,7 +3239,17 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             }
 
             @Override
+            public void onBitrateTouchStarted() {
+                mainHandler.removeCallbacks(directUpgradeDebounceRunnable);
+                relayBitrateSession.onUserManualBitrateInteraction(0);
+                stopDirectUpgradeObservation(false);
+            }
+
+            @Override
             public void onBitrateCommitted(int bitrateBudgetKbps) {
+                mainHandler.removeCallbacks(directUpgradeDebounceRunnable);
+                relayBitrateSession.onUserManualBitrateInteraction(bitrateBudgetKbps);
+                stopDirectUpgradeObservation(false);
                 if (isRemoteRoute) {
                     prefConfig.remoteBitrate = bitrateBudgetKbps;
                 } else {
@@ -3571,7 +3658,122 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     }
 
     private int getActiveBitrateKbps() {
+        int sessionKbps = relayBitrateSession.getActiveSessionBitrateKbps();
+        if (sessionKbps > 0) {
+            return sessionKbps;
+        }
         return isRemoteRoute ? prefConfig.remoteBitrate : prefConfig.bitrate;
+    }
+
+    private void startDirectUpgradeObservationIfNeeded() {
+        if (!connected || isFinishing() || isDestroyed()) {
+            return;
+        }
+        if (!relayBitrateSession.shouldObserveDirectUpgrade()) {
+            return;
+        }
+        if (tailscaleTargetIp == null || tailscaleTargetIp.isEmpty()) {
+            return;
+        }
+        TailscaleManager ts = TailscaleManager.getInstanceIfInitialized();
+        if (ts == null || !ts.isEnabled()) {
+            return;
+        }
+        if (!tailscaleStreamListenerRegistered) {
+            ts.addListener(tailscaleStreamListener);
+            tailscaleStreamListenerRegistered = true;
+        }
+        onTailscaleStreamStateChanged(ts.getState());
+    }
+
+    private void stopDirectUpgradeObservation(boolean resetSession) {
+        mainHandler.removeCallbacks(directUpgradeDebounceRunnable);
+        if (tailscaleStreamListenerRegistered) {
+            TailscaleManager ts = TailscaleManager.getInstanceIfInitialized();
+            if (ts != null) {
+                ts.removeListener(tailscaleStreamListener);
+            }
+            tailscaleStreamListenerRegistered = false;
+        }
+        if (resetSession) {
+            relayBitrateSession.reset();
+        } else {
+            relayBitrateSession.onActivityPaused();
+        }
+    }
+
+    private void onTailscaleStreamStateChanged(TailscaleState state) {
+        if (!connected || isFinishing() || isDestroyed()) {
+            return;
+        }
+        if (tailscaleTargetIp == null || tailscaleTargetIp.isEmpty()) {
+            return;
+        }
+        String mode = TailscaleFastP2pHelper.resolvePeerConnectionMode(state, tailscaleTargetIp);
+        TailscaleFastP2pHelper.DirectObservationAction action =
+                relayBitrateSession.onPeerConnectionModeObserved(mode);
+        if (action == TailscaleFastP2pHelper.DirectObservationAction.SCHEDULE_DEBOUNCE) {
+            mainHandler.removeCallbacks(directUpgradeDebounceRunnable);
+            mainHandler.postDelayed(
+                    directUpgradeDebounceRunnable,
+                    TailscaleFastP2pHelper.DIRECT_UPGRADE_DEBOUNCE_MS);
+        } else if (action == TailscaleFastP2pHelper.DirectObservationAction.CANCEL_DEBOUNCE) {
+            mainHandler.removeCallbacks(directUpgradeDebounceRunnable);
+        }
+    }
+
+    private void onDirectUpgradeDebounceFired() {
+        if (!connected || isFinishing() || isDestroyed()) {
+            return;
+        }
+        TailscaleManager ts = TailscaleManager.getInstanceIfInitialized();
+        if (ts == null || tailscaleTargetIp == null || tailscaleTargetIp.isEmpty()) {
+            return;
+        }
+        String currentMode = ts.getPeerConnectionMode(tailscaleTargetIp);
+        boolean manualAvailable = manualVideoController != null && manualVideoController.isAvailable();
+        int restoreTargetKbps = relayBitrateSession.onDirectDebounceElapsed(currentMode, manualAvailable);
+        if (restoreTargetKbps > 0) {
+            dispatchAutomaticBitrateRestore(restoreTargetKbps);
+        }
+    }
+
+    private void dispatchAutomaticBitrateRestore(int targetBitrateKbps) {
+        if (manualVideoController == null || !manualVideoController.isAvailable()) {
+            relayBitrateSession.onManualVideoRestoreFailed(false, null);
+            if (!relayBitrateSession.shouldObserveDirectUpgrade()) {
+                stopDirectUpgradeObservation(false);
+            }
+            return;
+        }
+        ManualVideoSettings.Response resp = manualVideoController.getResponse();
+        if (resp == null || resp.settings == null) {
+            relayBitrateSession.onManualVideoRestoreFailed(false, null);
+            if (!relayBitrateSession.shouldObserveDirectUpgrade()) {
+                stopDirectUpgradeObservation(false);
+            }
+            return;
+        }
+        LimeLog.info("Tailscale peer " + tailscaleTargetIp + " upgraded to direct; "
+                + "auto-restoring remote bitrate to " + targetBitrateKbps + " kbps");
+        boolean scheduled = manualVideoController.requestSettings(
+                resp.settings, ManualVideoSettings.FIELD_BITRATE, targetBitrateKbps);
+        if (!scheduled) {
+            boolean alreadyAtTarget = manualVideoController.getState() == ManualVideoController.State.READY;
+            relayBitrateSession.onManualVideoRestoreNotScheduled(alreadyAtTarget);
+            stopDirectUpgradeObservation(false);
+            if (sidebarOverlay != null) {
+                ManualVideoSettings cur = resp.settings;
+                sidebarOverlay.updateVideoState(
+                        manualVideoController.isAvailable(),
+                        cur.width,
+                        cur.height,
+                        cur.frameRate,
+                        getActiveBitrateKbps(),
+                        manualVideoController.getState(),
+                        manualVideoController.getErrorReason());
+            }
+        }
     }
 
     private void startManualVideoController() {
@@ -3661,6 +3863,33 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 Integer saveFps = (appliedFields & ManualVideoSettings.FIELD_FRAMERATE) != 0 ? displayFps : null;
                 // Never overwrite user's configured bitrate budget with the host's encoder bitrate
                 PreferenceConfiguration.saveLiveVideoSettings(this, saveW, saveH, saveFps, null, isRemoteRoute);
+            }
+        }
+
+        if ((appliedFields & ManualVideoSettings.FIELD_BITRATE) != 0) {
+            if (relayBitrateSession.onManualVideoBitrateApplied()) {
+                stopDirectUpgradeObservation(false);
+                if (!isFinishing() && !isDestroyed()) {
+                    Toast.makeText(Game.this, R.string.sl_ts_direct_quality_restored, Toast.LENGTH_SHORT).show();
+                }
+            }
+        } else if (ctrl.getState() == ManualVideoController.State.FAILED
+                || ctrl.getState() == ManualVideoController.State.UNAVAILABLE) {
+            if (relayBitrateSession.isRestoreInFlight() || relayBitrateSession.isRestoreWaitingForManualVideo()) {
+                boolean permanent = ctrl.getState() == ManualVideoController.State.UNAVAILABLE;
+                relayBitrateSession.onManualVideoRestoreFailed(permanent, ctrl.getErrorReason());
+                if (!relayBitrateSession.shouldObserveDirectUpgrade()) {
+                    stopDirectUpgradeObservation(false);
+                }
+            }
+        } else if (ctrl.isAvailable() && relayBitrateSession.isRestoreWaitingForManualVideo()) {
+            TailscaleManager ts = TailscaleManager.getInstanceIfInitialized();
+            String currentMode = ts != null
+                    ? ts.getPeerConnectionMode(tailscaleTargetIp)
+                    : TailscaleState.MODE_IDLE;
+            int restoreTargetKbps = relayBitrateSession.onManualVideoBecameAvailable(currentMode);
+            if (restoreTargetKbps > 0) {
+                dispatchAutomaticBitrateRestore(restoreTargetKbps);
             }
         }
 

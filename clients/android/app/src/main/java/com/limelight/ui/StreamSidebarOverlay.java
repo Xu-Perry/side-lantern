@@ -48,6 +48,7 @@ public class StreamSidebarOverlay extends FrameLayout {
         void onToggleKeyboard();
         void onResolutionSelected(int width, int height);
         void onFrameRateSelected(int fps);
+        default void onBitrateTouchStarted() {}
         void onBitrateCommitted(int bitrateBudgetKbps);
         void onTouchModeChanged(int touchMode);
         void onOnScreenControlsChanged(boolean enabled);
@@ -321,6 +322,9 @@ public class StreamSidebarOverlay extends FrameLayout {
             @Override
             public void onStartTrackingTouch(SeekBar seekBar) {
                 trackingBitrateSeekBar = true;
+                if (callbacks != null) {
+                    callbacks.onBitrateTouchStarted();
+                }
             }
 
             @Override

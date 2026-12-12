@@ -28,6 +28,8 @@ import com.limelight.nvstream.http.PairingManager;
 import com.limelight.nvstream.http.StreamModesResponse;
 import com.limelight.nvstream.wol.WakeOnLanSender;
 import com.limelight.preferences.StreamSettings;
+import com.limelight.tailscale.TailscaleManager;
+import com.limelight.tailscale.TailscaleState;
 import com.limelight.ui.DeviceBrowserPrefs;
 import com.limelight.ui.SideLanternTheme;
 import com.limelight.utils.CacheHelper;
@@ -99,6 +101,14 @@ public class AppView extends Activity implements FileTransferManager.Listener {
     private LinearLayout contentStack;
     private String lastRenderSignature;
     private int lastRenderedOrientation = Configuration.ORIENTATION_UNDEFINED;
+    private TailscaleState tailscaleState = TailscaleState.stopped();
+    private final TailscaleManager.Listener tailscaleListener = state -> {
+        TailscaleState previous = tailscaleState;
+        tailscaleState = state != null ? state : TailscaleState.stopped();
+        if (tailscaleState.isRunning() && (previous == null || !previous.isRunning())) {
+            warmupCurrentHostIfTailscale();
+        }
+    };
 
     public final static String HIDDEN_APPS_PREF_FILENAME = "HiddenApps";
     public final static String NAME_EXTRA = "Name";
@@ -142,6 +152,7 @@ public class AppView extends Activity implements FileTransferManager.Listener {
                     }
 
                     managerBinder = localBinder;
+                    warmupCurrentHostIfTailscale();
                     populateAppListWithCache();
                     startComputerUpdates();
 
@@ -947,6 +958,10 @@ public class AppView extends Activity implements FileTransferManager.Listener {
         SideLanternTheme.applySystemBarAppearance(this);
         UiHelper.showDecoderCrashDialog(this);
         inForeground = true;
+        TailscaleManager ts = TailscaleManager.getInstance(this);
+        tailscaleState = ts.getState();
+        ts.addListener(tailscaleListener);
+        warmupCurrentHostIfTailscale();
         startComputerUpdates();
         int currentOrientation = getResources().getConfiguration().orientation;
         if (StreamOrientationHelper.needsOrientationReconcile(currentOrientation, lastRenderedOrientation)) {
@@ -965,7 +980,33 @@ public class AppView extends Activity implements FileTransferManager.Listener {
     protected void onPause() {
         super.onPause();
         inForeground = false;
+        TailscaleManager.getInstance(this).removeListener(tailscaleListener);
         stopComputerUpdates();
+    }
+
+    private void warmupCurrentHostIfTailscale() {
+        TailscaleManager ts = TailscaleManager.getInstance(this);
+        if (!ts.isEnabled() || !ts.getState().isRunning()) {
+            return;
+        }
+        String ip = null;
+        ComputerDetails host = computer;
+        if (host != null) {
+            if (ts.getHostRoute(host.uuid).isTailscale()
+                    || ts.hasTailscaleAssociationForHost(host)
+                    || (host.activeAddress != null
+                            && TailscaleState.isTailscaleIp(host.activeAddress.address))) {
+                ip = ts.resolvePeerIpForComputer(host);
+            }
+        } else if (uuidString != null && !uuidString.isEmpty()) {
+            String persisted = ts.getPersistedTailscaleIp(uuidString);
+            if (!persisted.isEmpty()) {
+                ip = persisted;
+            }
+        }
+        if (ip != null && !ip.isEmpty()) {
+            ts.warmupPeers(Collections.singletonList(ip));
+        }
     }
 
     @Override

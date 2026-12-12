@@ -34,6 +34,7 @@ import com.limelight.preferences.PreferenceConfiguration;
 import com.limelight.ui.DeviceBrowserPrefs;
 import com.limelight.ui.SideLanternTheme;
 import com.limelight.tailscale.TailscaleDialog;
+import com.limelight.tailscale.TailscaleFastP2pHelper;
 import com.limelight.tailscale.TailscaleManager;
 import com.limelight.tailscale.TailscaleState;
 import com.limelight.utils.CacheHelper;
@@ -60,7 +61,10 @@ import android.graphics.Typeface;
 import android.opengl.GLSurfaceView;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
+import android.os.SystemClock;
 import android.preference.PreferenceManager;
 import android.text.TextUtils;
 import android.view.Gravity;
@@ -100,13 +104,22 @@ public class PcView extends Activity {
     private String lastSignature;
     private int lastRenderedOrientation = Configuration.ORIENTATION_UNDEFINED;
     private final AtomicBoolean tailscaleConnecting = new AtomicBoolean(false);
+    private final Handler uiHandler = new Handler(Looper.getMainLooper());
+    private final Runnable directGraceRefreshRunnable = () -> {
+        if (!inForeground || isFinishing() || isDestroyed()) {
+            return;
+        }
+        lastSignature = null;
+        renderDeviceList();
+    };
     private TailscaleState tailscaleState = TailscaleState.stopped();
     private final TailscaleManager.Listener tailscaleListener = state -> {
         TailscaleState previous = tailscaleState;
         tailscaleState = state != null ? state : TailscaleState.stopped();
         if (tailscaleState.isRecovering()) {
             markTailscaleHostsChecking();
-        } else if (tailscaleState.isRunning() && previous != null && !previous.isRunning()) {
+        } else if (tailscaleState.isRunning() && (previous == null || !previous.isRunning())) {
+            warmupPairedTailscaleHosts(TailscaleManager.getInstance(PcView.this));
             if (managerBinder != null) {
                 managerBinder.refreshDiscovery();
             }
@@ -262,6 +275,7 @@ public class PcView extends Activity {
     @Override
     public void onDestroy() {
         super.onDestroy();
+        uiHandler.removeCallbacks(directGraceRefreshRunnable);
         if (managerBinder != null) {
             unbindService(serviceConnection);
         }
@@ -288,6 +302,7 @@ public class PcView extends Activity {
                 ts.startIfEnabled();
             } else {
                 ts.refreshPeers();
+                warmupPairedTailscaleHosts(ts);
             }
         }
         startComputerUpdates();
@@ -313,8 +328,19 @@ public class PcView extends Activity {
     protected void onPause() {
         super.onPause();
         inForeground = false;
+        uiHandler.removeCallbacks(directGraceRefreshRunnable);
         TailscaleManager.getInstance(this).removeListener(tailscaleListener);
         stopComputerUpdates(false);
+    }
+
+    private void warmupPairedTailscaleHosts(TailscaleManager ts) {
+        if (ts == null || !ts.isEnabled() || !ts.getState().isRunning()) {
+            return;
+        }
+        Set<String> ips = ts.collectPairedTailscaleIps(computersByUuid.values());
+        if (!ips.isEmpty()) {
+            ts.warmupPeers(ips);
+        }
     }
 
     @Override
@@ -384,11 +410,21 @@ public class PcView extends Activity {
         sig.append(onlineOnly).append('-').append(columns)
                 .append('-').append(tailscaleState.phase)
                 .append('-').append(ts.isNeedsRecovery());
+        final long renderNowMs = SystemClock.elapsedRealtime();
+        long minGraceRemainingMs = Long.MAX_VALUE;
         for (ComputerDetails c : sorted) {
             TailscaleState.RouteInfo routeInfo = ts.getHostRouteInfo(c.uuid);
+            boolean optimizingDirect = ts.isOptimizingDirect(c, renderNowMs);
+            if (optimizingDirect) {
+                long remaining = ts.getDirectGraceRemainingMs(ts.resolvePeerIpForComputer(c), renderNowMs);
+                if (remaining > 0L && remaining < minGraceRemainingMs) {
+                    minGraceRemainingMs = remaining;
+                }
+            }
             sig.append('|').append(c.uuid).append(':').append(c.name)
                     .append(':').append(c.state).append(':').append(c.pairState)
                     .append(':').append(routeInfo.route).append(':').append(routeInfo.relay)
+                    .append(':').append(optimizingDirect)
                     .append(':').append(desktopCoverCache.containsKey(c.uuid));
         }
         String nextSig = sig.toString();
@@ -396,6 +432,11 @@ public class PcView extends Activity {
             return;
         }
         lastSignature = nextSig;
+
+        uiHandler.removeCallbacks(directGraceRefreshRunnable);
+        if (minGraceRemainingMs < Long.MAX_VALUE && inForeground) {
+            uiHandler.postDelayed(directGraceRefreshRunnable, minGraceRemainingMs + 25L);
+        }
 
         int scrollY = scrollView != null ? scrollView.getScrollY() : 0;
         listStack.removeAllViews();
@@ -538,7 +579,7 @@ public class PcView extends Activity {
                             0, dp(columns == 2 ? 124 : 108), 1f);
                     if (col > 0) cellLp.leftMargin = dp(14);
                     if (i + col < groupHosts.size()) {
-                        row.addView(createDeviceCard(groupHosts.get(i + col)), cellLp);
+                        row.addView(createDeviceCard(groupHosts.get(i + col), renderNowMs), cellLp);
                     } else {
                         row.addView(new View(this), cellLp);
                     }
@@ -574,7 +615,7 @@ public class PcView extends Activity {
         }
     }
 
-    private View createDeviceCard(final ComputerDetails computer) {
+    private View createDeviceCard(final ComputerDetails computer, long renderNowMs) {
         int surface = SideLanternTheme.surface(this);
         int primary = SideLanternTheme.textPrimary(this);
         int secondary = SideLanternTheme.textSecondary(this);
@@ -606,7 +647,7 @@ public class PcView extends Activity {
         }
 
         // Top-left status badge
-        LinearLayout statusPill = createStatusPill(computer);
+        LinearLayout statusPill = createStatusPill(computer, renderNowMs);
         FrameLayout.LayoutParams pillLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP | Gravity.START);
@@ -671,7 +712,7 @@ public class PcView extends Activity {
         return card;
     }
 
-    private LinearLayout createStatusPill(ComputerDetails computer) {
+    private LinearLayout createStatusPill(ComputerDetails computer, long renderNowMs) {
         TailscaleManager ts = TailscaleManager.getInstance(this);
         TailscaleState.RouteInfo routeInfo = ts.getHostRouteInfo(computer.uuid);
 
@@ -690,7 +731,7 @@ public class PcView extends Activity {
         pill.addView(dot, dotLp);
 
         TextView tv = new TextView(this);
-        tv.setText(formatStatusLabel(computer, routeInfo, ts));
+        tv.setText(formatStatusLabel(computer, routeInfo, ts, renderNowMs));
         tv.setTextColor(Color.WHITE);
         tv.setTextSize(11);
         tv.setSingleLine(true);
@@ -701,32 +742,35 @@ public class PcView extends Activity {
 
     private String formatStatusLabel(ComputerDetails computer,
                                      TailscaleState.RouteInfo routeInfo,
-                                     TailscaleManager ts) {
-        if (computer.state == ComputerDetails.State.ONLINE) {
-            TailscaleState.HostRoute route = routeInfo != null ? routeInfo.route : TailscaleState.HostRoute.NONE;
-            switch (route) {
-                case LAN:
-                    return getString(R.string.sl_status_online_lan);
-                case TAILSCALE_DIRECT:
-                    return getString(R.string.sl_status_online_direct);
-                case TAILSCALE_RELAY:
-                    if (routeInfo.relay != null && !routeInfo.relay.isEmpty()) {
-                        return getString(R.string.sl_status_online_relay_region, routeInfo.relay);
-                    }
-                    return getString(R.string.sl_status_online_relay);
-                case WAN:
-                    return getString(R.string.sl_status_online_wan);
-                default:
-                    return getString(R.string.sl_online);
-            }
+                                     TailscaleManager ts,
+                                     long renderNowMs) {
+        TailscaleFastP2pHelper.CardBadgeKind badge = TailscaleFastP2pHelper.resolveCardBadge(
+                computer.state == ComputerDetails.State.ONLINE,
+                computer.state == ComputerDetails.State.OFFLINE,
+                isHostReconnectingViaTailscale(computer, ts),
+                routeInfo != null ? routeInfo.route : TailscaleState.HostRoute.NONE,
+                ts.isOptimizingDirect(computer, renderNowMs));
+        switch (badge) {
+            case ONLINE_LAN:
+                return getString(R.string.sl_status_online_lan);
+            case ONLINE_DIRECT:
+                return getString(R.string.sl_status_online_direct);
+            case OPTIMIZING_DIRECT:
+                return getString(R.string.sl_status_optimizing_direct);
+            case ONLINE_RELAY_LIMITED:
+                return getString(R.string.sl_status_online_relay);
+            case ONLINE_WAN:
+                return getString(R.string.sl_status_online_wan);
+            case ONLINE_GENERIC:
+                return getString(R.string.sl_online);
+            case OFFLINE:
+                return getString(R.string.sl_offline);
+            case RECONNECTING:
+                return getString(R.string.sl_status_reconnecting);
+            case CONNECTING:
+            default:
+                return getString(R.string.sl_connecting);
         }
-        if (computer.state == ComputerDetails.State.OFFLINE) {
-            return getString(R.string.sl_offline);
-        }
-        if (isHostReconnectingViaTailscale(computer, ts)) {
-            return getString(R.string.sl_status_reconnecting);
-        }
-        return getString(R.string.sl_connecting);
     }
 
     private boolean isHostReconnectingViaTailscale(ComputerDetails computer, TailscaleManager ts) {
