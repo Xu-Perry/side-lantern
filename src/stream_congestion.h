@@ -37,18 +37,57 @@ namespace stream {
   };
 
   /**
-   * @brief Compute a bitrate-aware intra-frame UDP packet pacing plan for one video frame.
+   * @brief Determine whether a video stream should use tight bitrate-aware micro-batch pacing.
    *
-   * Scales UDP packet emission smoothly with the active video bitrate and FEC overhead while
-   * enforcing a frame-deadline floor (65% of one frame interval) so large keyframes never build
-   * inter-frame backlog. Also tightens `send_batch_size` proportionally so low-bitrate WAN/cellular
-   * streams emit small smooth micro-batches instead of 64-packet bursts.
+   * Direct non-Tailscale LAN peers retain 800 Mbps zero-latency pacing, whereas WAN peers,
+   * external Tailscale peers (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`), and embedded `tsnet`
+   * loopback proxy sessions (`via_tailscale_proxy` or loopback peers with remote packet size
+   * <= 1024 B or WAN-tier bitrate <= 50 Mbps) use tight 1.45x micro-batch pacing to avoid
+   * residential ONT, router, and cellular queue micro-burst drops.
+   *
+   * @param is_wan_peer True when the peer address is classified as public WAN (`net::WAN`).
+   * @param is_loopback_peer True when the peer address is loopback (`net::PC`, e.g. `127.0.0.1` / `::1`).
+   * @param is_tailscale_peer True when the peer address belongs to Tailscale's CGNAT or ULA ranges.
+   * @param via_tailscale_proxy True when the session was launched through the embedded `tsnet` proxy.
+   * @param packetsize Negotiated video payload packet size in bytes.
+   * @param effective_bitrate_kbps Effective video encoder bitrate in kilobits per second.
+   * @return True to enable tight bitrate-aware micro-batch pacing; false to use 800 Mbps LAN pacing.
+   */
+  constexpr bool should_use_tight_video_pacing(
+    bool is_wan_peer,
+    bool is_loopback_peer,
+    bool is_tailscale_peer,
+    bool via_tailscale_proxy,
+    int packetsize,
+    int effective_bitrate_kbps
+  ) {
+    if (via_tailscale_proxy || is_tailscale_peer || is_wan_peer) {
+      return true;
+    }
+    if (is_loopback_peer) {
+      const bool remote_packetsize = packetsize > 0 && packetsize <= 1024;
+      const bool remote_bitrate = effective_bitrate_kbps > 0 && effective_bitrate_kbps <= 50000;
+      return remote_packetsize || remote_bitrate;
+    }
+    return false;
+  }
+
+  /**
+   * @brief Compute an intra-frame UDP packet pacing plan for one video frame.
+   *
+   * When `tight_pacing` is true (WAN, Tailscale, or embedded `tsnet` remote streams), scales UDP
+   * packet emission smoothly with the active video bitrate and FEC overhead while enforcing a
+   * frame-deadline floor (65% of one frame interval) so large keyframes never build inter-frame
+   * backlog, and tightens `send_batch_size` proportionally into smooth micro-batches.
+   * When `tight_pacing` is false (direct non-Tailscale Gigabit LAN), preserves 800 Mbps pacing
+   * and full send batches to avoid adding intra-frame latency.
    *
    * @param effective_bitrate_kbps Active video encoder bitrate in kilobits per second.
    * @param fec_percentage Effective forward-error-correction percentage for this frame (0-100).
    * @param framerate Active stream frame rate in frames per second.
    * @param blocksize Wire block size per shard in bytes (payload + RTP header).
    * @param frame_shards_count Total data and FEC shards to transmit for this frame.
+   * @param tight_pacing True for WAN/Tailscale/tsnet bitrate-aware pacing; false for 800 Mbps LAN pacing.
    * @return Pacing rate, per-packet interval, and micro-batch parameters for this frame.
    */
   inline video_pacing_plan_t compute_video_pacing_plan(
@@ -56,12 +95,40 @@ namespace stream {
     int fec_percentage,
     int framerate,
     std::size_t blocksize,
-    std::size_t frame_shards_count
+    std::size_t frame_shards_count,
+    bool tight_pacing = true
   ) {
     constexpr double PACING_HEADROOM_FACTOR = 1.45;
     constexpr double FRAME_DEADLINE_FRACTION = 0.65;
 
     const std::size_t safe_blocksize = std::max<std::size_t>(blocksize, 1U);
+    const double bits_per_packet = static_cast<double>(safe_blocksize) * 8.0;
+
+    // Keep each send_batch under 64 KiB and at most 64 packets (Windows SO_SNDBUF / Linux GSO limits).
+    const std::size_t max_batch = std::min<std::size_t>(
+      64U,
+      std::max<std::size_t>(1U, (64U * 1024U) / safe_blocksize)
+    );
+
+    if (!tight_pacing) {
+      const double lan_bps = static_cast<double>(MAX_VIDEO_PACING_BPS);
+      const double packets_per_ms = lan_bps / (bits_per_packet * 1000.0);
+      const auto ns_per_packet = std::max<std::int64_t>(
+        1,
+        static_cast<std::int64_t>(std::llround((bits_per_packet * 1'000'000'000.0) / lan_bps))
+      );
+      const auto pacing_group_packets = static_cast<std::size_t>(
+        std::max<std::int64_t>(1, static_cast<std::int64_t>(std::llround(packets_per_ms)))
+      );
+      return video_pacing_plan_t {
+        MAX_VIDEO_PACING_BPS,
+        packets_per_ms,
+        ns_per_packet,
+        max_batch,
+        pacing_group_packets,
+      };
+    }
+
     const int safe_fec = std::clamp(fec_percentage, 0, 100);
     const int safe_fps = framerate > 0 ? framerate : 60;
     const int safe_kbps = std::max(effective_bitrate_kbps, 0);
@@ -88,18 +155,12 @@ namespace stream {
       static_cast<double>(MAX_VIDEO_PACING_BPS)
     );
     const auto pacing_bps = static_cast<std::uint64_t>(std::llround(pacing_bps_double));
-    const double bits_per_packet = static_cast<double>(safe_blocksize) * 8.0;
     const double packets_per_ms = pacing_bps_double / (bits_per_packet * 1000.0);
     const auto ns_per_packet = std::max<std::int64_t>(
       1,
       static_cast<std::int64_t>(std::llround((bits_per_packet * 1'000'000'000.0) / pacing_bps_double))
     );
 
-    // Keep each send_batch under 64 KiB and at most 64 packets (Windows SO_SNDBUF / Linux GSO limits).
-    const std::size_t max_batch = std::min<std::size_t>(
-      64U,
-      std::max<std::size_t>(1U, (64U * 1024U) / safe_blocksize)
-    );
     const std::size_t min_batch = std::min<std::size_t>(2U, max_batch);
     const auto packets_per_ms_rounded = static_cast<std::size_t>(
       std::max<std::int64_t>(1, static_cast<std::int64_t>(std::llround(packets_per_ms)))
@@ -165,6 +226,10 @@ namespace stream {
       const int clamped_loss = std::max(loss_count, 0);
       if (clamped_loss > 0) {
         clear_expired_fec_boost_locked(now);
+        if (now >= last_impairment_time_ && (now - last_impairment_time_) >= std::chrono::seconds(5)) {
+          consecutive_loss_windows_ = 0;
+          consecutive_heavy_loss_windows_ = 0;
+        }
         last_impairment_time_ = now;
         ++consecutive_loss_windows_;
         if (clamped_loss >= 5) {
@@ -211,6 +276,10 @@ namespace stream {
     /**
      * @brief Record an ENet peer round-trip time sample.
      *
+     * Maintains a 30-second sliding minimum RTT baseline so transient bufferbloat triggers
+     * backoff while permanent route changes (e.g. Wi-Fi to 5G handoff) recalibrate cleanly
+     * without pinning bitrate at the ABR floor.
+     *
      * @param rtt_ms Measured ENet peer RTT in milliseconds.
      * @param now Timestamp when the RTT sample was observed.
      */
@@ -219,9 +288,28 @@ namespace stream {
         return;
       }
 
+      constexpr auto MIN_RTT_WINDOW = std::chrono::seconds(30);
+      constexpr auto MIN_RTT_NEXT_WINDOW_HALF = std::chrono::seconds(15);
+
       std::lock_guard lock {mutex_};
-      if (!min_rtt_ms_ || rtt_ms < *min_rtt_ms_) {
+      if (!min_rtt_ms_ || rtt_ms <= *min_rtt_ms_) {
         min_rtt_ms_ = rtt_ms;
+        min_rtt_time_ = now;
+        next_window_min_rtt_ms_.reset();
+      } else if (min_rtt_time_ && now >= *min_rtt_time_) {
+        const auto baseline_age = now - *min_rtt_time_;
+        if (baseline_age >= MIN_RTT_NEXT_WINDOW_HALF) {
+          if (!next_window_min_rtt_ms_ || rtt_ms < *next_window_min_rtt_ms_) {
+            next_window_min_rtt_ms_ = rtt_ms;
+          }
+        }
+        if (baseline_age >= MIN_RTT_WINDOW) {
+          min_rtt_ms_ = next_window_min_rtt_ms_.value_or(rtt_ms);
+          min_rtt_time_ = now;
+          next_window_min_rtt_ms_.reset();
+          rtt_inflated_samples_ = 0;
+          rtt_inflation_start_.reset();
+        }
       }
       last_rtt_ms_ = rtt_ms;
 
@@ -243,7 +331,7 @@ namespace stream {
     }
 
     /**
-     * @brief Reset ABR target ceiling and backoff state after a manual user bitrate update.
+     * @brief Reset ABR target ceiling, RTT baseline, and backoff state after a manual user bitrate update.
      *
      * @param new_target_kbps New user-requested video bitrate in kbps.
      * @param now Timestamp when the manual override took effect.
@@ -255,6 +343,10 @@ namespace stream {
       active_encoder_bitrate_kbps_ = target_kbps_;
       consecutive_loss_windows_ = 0;
       consecutive_heavy_loss_windows_ = 0;
+      min_rtt_ms_.reset();
+      min_rtt_time_.reset();
+      next_window_min_rtt_ms_.reset();
+      last_rtt_ms_.reset();
       rtt_inflated_samples_ = 0;
       rtt_inflation_start_.reset();
       last_backoff_time_.reset();
@@ -346,12 +438,24 @@ namespace stream {
     }
 
   private:
+    /**
+     * @brief Clear sustained-loss FEC boost once at least 5 seconds have elapsed cleanly.
+     *
+     * @param now Current monotonic timestamp.
+     */
     void clear_expired_fec_boost_locked(time_point now) {
       if (sustained_loss_fec_boost_ && now >= last_impairment_time_ && (now - last_impairment_time_) >= std::chrono::seconds(5)) {
         sustained_loss_fec_boost_ = false;
       }
     }
 
+    /**
+     * @brief Clamp a requested target bitrate against the optional host maximum ceiling.
+     *
+     * @param target_kbps Requested bitrate in kbps.
+     * @param max_bitrate_kbps Optional host maximum bitrate in kbps (<= 0 disables clamping).
+     * @return Non-negative clamped target bitrate in kbps.
+     */
     static int clamp_target(int target_kbps, int max_bitrate_kbps) {
       if (target_kbps <= 0) {
         return 0;
@@ -362,6 +466,11 @@ namespace stream {
       return target_kbps;
     }
 
+    /**
+     * @brief Compute the ABR floor bitrate for the active target ceiling.
+     *
+     * @return Floor bitrate in kbps (`max(3000, target * 40%)`), never exceeding `target_kbps_`.
+     */
     [[nodiscard]] int floor_bitrate_kbps_locked() const {
       if (target_kbps_ <= 0) {
         return 0;
@@ -370,6 +479,11 @@ namespace stream {
       return std::min(target_kbps_, std::max(3000, std::min(target_kbps_, pct_floor)));
     }
 
+    /**
+     * @brief Report whether the most recent RTT sample is within the normal recovery band.
+     *
+     * @return True when no RTT samples exist yet or the latest RTT is within the normal threshold.
+     */
     [[nodiscard]] bool is_rtt_normal_locked() const {
       if (!min_rtt_ms_ || !last_rtt_ms_) {
         return true;
@@ -379,6 +493,11 @@ namespace stream {
       return static_cast<double>(*last_rtt_ms_) <= normal_threshold;
     }
 
+    /**
+     * @brief Step the ABR bitrate down by 15% toward the floor if the backoff cooldown has elapsed.
+     *
+     * @param now Current monotonic timestamp.
+     */
     void maybe_backoff_locked(time_point now) {
       if (target_kbps_ <= 0) {
         return;
@@ -394,6 +513,11 @@ namespace stream {
       last_recovery_time_.reset();
     }
 
+    /**
+     * @brief Step the ABR bitrate up by 5% of target (min 500 kbps) when clean for 6s with normal RTT.
+     *
+     * @param now Current monotonic timestamp.
+     */
     void maybe_recover_locked(time_point now) {
       if (target_kbps_ <= 0 || current_bitrate_kbps_ >= target_kbps_) {
         return;
@@ -423,7 +547,9 @@ namespace stream {
     int consecutive_heavy_loss_windows_ = 0;  ///< Consecutive `IDX_LOSS_STATS` windows with `loss_count >= 5`.
     bool sustained_loss_fec_boost_ = false;  ///< Whether sustained loss triggered elevated FEC redundancy.
 
-    std::optional<int> min_rtt_ms_;  ///< Minimum observed ENet peer RTT in milliseconds.
+    std::optional<int> min_rtt_ms_;  ///< Minimum observed ENet peer RTT in milliseconds for the active baseline window.
+    std::optional<time_point> min_rtt_time_;  ///< Timestamp when `min_rtt_ms_` was established or refreshed.
+    std::optional<int> next_window_min_rtt_ms_;  ///< Minimum RTT observed during the second half of the baseline window.
     std::optional<int> last_rtt_ms_;  ///< Most recent ENet peer RTT sample in milliseconds.
     int rtt_inflated_samples_ = 0;  ///< Consecutive RTT samples exceeding the inflation threshold.
     std::optional<time_point> rtt_inflation_start_;  ///< First timestamp of the current RTT inflation streak.

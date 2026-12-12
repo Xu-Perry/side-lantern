@@ -72,12 +72,12 @@ namespace config {
     }
 
     /**
-     * @brief Parse the `nvenc_twopass` configuration value.
+     * @brief Parse a recognized `nvenc_twopass` configuration token without falling back.
      *
      * @param preset Encoder preset value supplied by the configuration.
-     * @return Parsed enum value, or the setting-specific default when the text is unknown.
+     * @return Parsed enum value when recognized, otherwise `std::nullopt`.
      */
-    nvenc::nvenc_two_pass twopass_from_view(const std::string_view &preset) {
+    std::optional<nvenc::nvenc_two_pass> try_twopass_from_view(const std::string_view &preset) {
       using enum nvenc::nvenc_two_pass;
       if (preset == "disabled") {
         return disabled;
@@ -88,8 +88,21 @@ namespace config {
       if (preset == "full_res") {
         return full_resolution;
       }
+      return std::nullopt;
+    }
+
+    /**
+     * @brief Parse the `nvenc_twopass` configuration value.
+     *
+     * @param preset Encoder preset value supplied by the configuration.
+     * @return Parsed enum value, or the setting-specific default when the text is unknown.
+     */
+    nvenc::nvenc_two_pass twopass_from_view(const std::string_view &preset) {
+      if (const auto parsed = try_twopass_from_view(preset)) {
+        return *parsed;
+      }
       BOOST_LOG(warning) << "config: unknown nvenc_twopass value: " << preset;
-      return quarter_resolution;
+      return nvenc::nvenc_two_pass::quarter_resolution;
     }
 
     /**
@@ -1350,6 +1363,27 @@ namespace config {
   }
 
   /**
+   * @brief Parse a recognized boolean configuration token without accepting arbitrary strings.
+   *
+   * @param value Raw configuration string to validate.
+   * @return Parsed boolean when `value` matches a recognized true/false token, otherwise `std::nullopt`.
+   */
+  std::optional<bool> try_parse_bool(std::string_view value) {
+    std::string lower {value};
+    std::transform(std::begin(lower), std::end(lower), std::begin(lower), [](unsigned char ch) {
+      return (char) std::tolower(ch);
+    });
+
+    if (lower == "true"sv || lower == "yes"sv || lower == "enable"sv || lower == "enabled"sv || lower == "on"sv || lower == "1"sv) {
+      return true;
+    }
+    if (lower == "false"sv || lower == "no"sv || lower == "disable"sv || lower == "disabled"sv || lower == "off"sv || lower == "0"sv) {
+      return false;
+    }
+    return std::nullopt;
+  }
+
+  /**
    * @brief Convert common textual boolean forms to a boolean value.
    *
    * @param boolean Configuration string to classify as enabled or disabled.
@@ -1745,13 +1779,19 @@ namespace config {
         video.nv.vbv_percentage_increase_explicit = true;
       }
     }
-    if (vars.contains("nvenc_spatial_aq"sv)) {
-      video.nv.adaptive_quantization_explicit = true;
+    if (const auto it = vars.find("nvenc_spatial_aq"sv); it != vars.end()) {
+      const bool valid = try_parse_bool(it->second).has_value();
       bool_f(vars, "nvenc_spatial_aq", video.nv.adaptive_quantization);
+      if (valid) {
+        video.nv.adaptive_quantization_explicit = true;
+      }
     }
-    if (vars.contains("nvenc_twopass"sv)) {
-      video.nv.two_pass_explicit = true;
+    if (const auto it = vars.find("nvenc_twopass"sv); it != vars.end()) {
+      const bool valid = nv::try_twopass_from_view(it->second).has_value();
       generic_f(vars, "nvenc_twopass", video.nv.two_pass, nv::twopass_from_view);
+      if (valid) {
+        video.nv.two_pass_explicit = true;
+      }
     }
     bool_f(vars, "nvenc_h264_cavlc", video.nv.h264_cavlc);
     generic_f(vars, "nvenc_split_encode", video.nv.split_frame_encoding, nv::split_encode_from_view);

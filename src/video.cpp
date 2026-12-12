@@ -607,18 +607,21 @@ namespace video {
      * @brief Reconfigure the active NVENC encoder bitrate in place.
      *
      * @param bitrate_kbps Target encoder bitrate in kilobits per second.
+     * @param force_idr_frame True to request an immediate IDR frame; false for smooth ABR steps.
      * @return True when NVENC updated its bitrate in place, false to fall back to rebuilding the encoder.
      */
-    bool reconfigure_bitrate(int bitrate_kbps) override {
+    bool reconfigure_bitrate(int bitrate_kbps, bool force_idr_frame = false) override {
       if (!device || !device->nvenc) {
         return false;
       }
 
-      if (!device->nvenc->reconfigure_bitrate(bitrate_kbps)) {
+      if (!device->nvenc->reconfigure_bitrate(bitrate_kbps, force_idr_frame)) {
         return false;
       }
 
-      force_idr = true;
+      if (force_idr_frame) {
+        force_idr = true;
+      }
       return true;
     }
 
@@ -1610,7 +1613,7 @@ namespace video {
       }
       updated.bitrate = desired->bitrate_kbps;
 
-      if (is_bitrate_only_change(config, *desired) && session && session->reconfigure_bitrate(updated.bitrate)) {
+      if (is_bitrate_only_change(config, *desired) && session && session->reconfigure_bitrate(updated.bitrate, true)) {
         config = std::move(updated);
         if (config.congestion) {
           config.congestion->on_user_target_bitrate_changed(config.bitrate);
@@ -1671,7 +1674,7 @@ namespace video {
         return false;
       }
 
-      if (!session->reconfigure_bitrate(recommended_kbps)) {
+      if (!session->reconfigure_bitrate(recommended_kbps, false)) {
         last_failed_bitrate_kbps = recommended_kbps;
         return false;
       }
@@ -1679,7 +1682,7 @@ namespace video {
       applied_bitrate_kbps = recommended_kbps;
       last_failed_bitrate_kbps = 0;
       config.congestion->on_encoder_bitrate_applied(recommended_kbps);
-      requested_idr_frame = true;
+      (void) requested_idr_frame;
       return true;
     }
   }  // namespace

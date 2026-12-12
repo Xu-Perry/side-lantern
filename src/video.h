@@ -646,10 +646,12 @@ namespace video {
      * @brief Attempt to update the target video bitrate in place without recreating the encoder.
      *
      * @param bitrate_kbps Target encoder bitrate in kilobits per second.
+     * @param force_idr True to request an immediate IDR frame (e.g. manual override); false for smooth ABR steps.
      * @return True when the encoder updated its bitrate in place; false to fall back to encoder replacement.
      */
-    virtual bool reconfigure_bitrate(int bitrate_kbps) {
+    virtual bool reconfigure_bitrate(int bitrate_kbps, bool force_idr = false) {
       (void) bitrate_kbps;
+      (void) force_idr;
       return false;
     }
   };

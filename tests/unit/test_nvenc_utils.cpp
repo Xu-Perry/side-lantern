@@ -188,6 +188,7 @@ TEST(NvencPresetTest, PreservesGuidMappingsAndBoundaryFallbacks) {
     fake_session_encoder_t encoder {false, true};
     nvenc::nvenc_config config {};
     config.quality_preset = number;
+    config.quality_preset_explicit = true;
     video::config_t client_config {};
     client_config.width = 64;
     client_config.height = 64;
@@ -258,6 +259,12 @@ namespace {
    * @brief Driver observations for NVENC rate-control initialization and in-place bitrate reconfiguration.
    */
   struct reconfigure_driver_state_t {
+    int encoder_engines = 1;  ///< Simulated NV_ENC_CAPS_NUM_ENCODER_ENGINES capability value.
+    bool supports_av1 = false;  ///< Whether NV_ENC_CODEC_AV1_GUID is advertised in encode GUIDs.
+    bool supports_multi_ref = false;  ///< Simulated NV_ENC_CAPS_SUPPORT_MULTIPLE_REF_FRAMES value.
+    GUID init_preset = {};  ///< Preset GUID passed to NvEncInitializeEncoder().
+    NV_ENC_MULTI_PASS init_multipass = NV_ENC_MULTI_PASS_DISABLED;  ///< Multi-pass mode passed to NvEncInitializeEncoder().
+    std::uint32_t init_enable_aq = 0;  ///< Spatial AQ flag passed to NvEncInitializeEncoder().
     std::uint32_t init_avg_bitrate = 0;  ///< Average bitrate passed to NvEncInitializeEncoder().
     std::uint32_t init_vbv_size = 0;  ///< VBV buffer size passed to NvEncInitializeEncoder().
     std::uint32_t reconfig_avg_bitrate = 0;  ///< Average bitrate passed to the last NvEncReconfigureEncoder().
@@ -286,12 +293,18 @@ namespace {
         return NV_ENC_SUCCESS;
       };
       nvenc->nvEncGetEncodeGUIDCount = [](void *, std::uint32_t *count) {
-        *count = 1;
+        *count = reconfig_driver.supports_av1 ? 2U : 1U;
         return NV_ENC_SUCCESS;
       };
-      nvenc->nvEncGetEncodeGUIDs = [](void *, GUID *guids, std::uint32_t, std::uint32_t *count) {
-        *guids = NV_ENC_CODEC_H264_GUID;
-        *count = 1;
+      nvenc->nvEncGetEncodeGUIDs = [](void *, GUID *guids, std::uint32_t guid_size, std::uint32_t *count) {
+        std::uint32_t written = 0;
+        if (guid_size > written) {
+          guids[written++] = NV_ENC_CODEC_H264_GUID;
+        }
+        if (reconfig_driver.supports_av1 && guid_size > written) {
+          guids[written++] = NV_ENC_CODEC_AV1_GUID;
+        }
+        *count = written;
         return NV_ENC_SUCCESS;
       };
       nvenc->nvEncGetEncodeCaps = [](void *, GUID, NV_ENC_CAPS_PARAM *params, int *value) {
@@ -299,6 +312,10 @@ namespace {
           *value = 4096;
         } else if (params->capsToQuery == NV_ENC_CAPS_SUPPORT_CUSTOM_VBV_BUF_SIZE) {
           *value = 1;
+        } else if (params->capsToQuery == NV_ENC_CAPS_NUM_ENCODER_ENGINES) {
+          *value = reconfig_driver.encoder_engines;
+        } else if (params->capsToQuery == NV_ENC_CAPS_SUPPORT_MULTIPLE_REF_FRAMES) {
+          *value = reconfig_driver.supports_multi_ref ? 1 : 0;
         } else {
           *value = 0;
         }
@@ -309,6 +326,9 @@ namespace {
         return NV_ENC_SUCCESS;
       };
       nvenc->nvEncInitializeEncoder = [](void *, NV_ENC_INITIALIZE_PARAMS *params) {
+        reconfig_driver.init_preset = params->presetGUID;
+        reconfig_driver.init_multipass = params->encodeConfig->rcParams.multiPass;
+        reconfig_driver.init_enable_aq = params->encodeConfig->rcParams.enableAQ;
         reconfig_driver.init_avg_bitrate = params->encodeConfig->rcParams.averageBitRate;
         reconfig_driver.init_vbv_size = params->encodeConfig->rcParams.vbvBufferSize;
         return NV_ENC_SUCCESS;
@@ -382,17 +402,25 @@ TEST(NvencBitrateReconfigureTest, ClampsInitialAndReconfiguredBitrateAndRetriesO
   EXPECT_EQ(reconfig_driver.init_avg_bitrate, 30000000U);
   EXPECT_EQ(reconfig_driver.init_vbv_size, 500000U);
 
-  EXPECT_TRUE(encoder.reconfigure_bitrate(15000));
+  EXPECT_TRUE(encoder.reconfigure_bitrate(15000, false));
   EXPECT_EQ(reconfig_driver.reconfig_calls, 1);
   EXPECT_EQ(reconfig_driver.reconfig_avg_bitrate, 15000000U);
   EXPECT_EQ(reconfig_driver.reconfig_vbv_size, 250000U);
+  EXPECT_EQ(reconfig_driver.last_force_idr, 0U);
+  EXPECT_EQ(reconfig_driver.last_reset_encoder, 0U);
+
+  reconfig_driver.reconfig_calls = 0;
+  EXPECT_TRUE(encoder.reconfigure_bitrate(18000, true));
+  EXPECT_EQ(reconfig_driver.reconfig_calls, 1);
+  EXPECT_EQ(reconfig_driver.reconfig_avg_bitrate, 18000000U);
+  EXPECT_EQ(reconfig_driver.reconfig_vbv_size, 300000U);
   EXPECT_EQ(reconfig_driver.last_force_idr, 1U);
   EXPECT_EQ(reconfig_driver.last_reset_encoder, 0U);
 
   reconfig_driver.reconfig_calls = 0;
   reconfig_driver.first_reconfig_status = NV_ENC_ERR_INVALID_PARAM;
   reconfig_driver.retry_reconfig_status = NV_ENC_SUCCESS;
-  EXPECT_TRUE(encoder.reconfigure_bitrate(45000));
+  EXPECT_TRUE(encoder.reconfigure_bitrate(45000, false));
   EXPECT_EQ(reconfig_driver.reconfig_calls, 2);
   EXPECT_EQ(reconfig_driver.reconfig_avg_bitrate, 30000000U);
   EXPECT_EQ(reconfig_driver.reconfig_vbv_size, 500000U);
@@ -401,7 +429,52 @@ TEST(NvencBitrateReconfigureTest, ClampsInitialAndReconfiguredBitrateAndRetriesO
 
   reconfig_driver.reconfig_calls = 0;
   reconfig_driver.first_reconfig_status = NV_ENC_ERR_GENERIC;
-  EXPECT_FALSE(encoder.reconfigure_bitrate(12000));
+  EXPECT_FALSE(encoder.reconfigure_bitrate(12000, false));
   EXPECT_EQ(reconfig_driver.reconfig_calls, 1);
+}
+
+/**
+ * @brief Verify `auto_` tiering resolves high-tier GPU preset settings and preserves resolved VBV on live reconfigure.
+ */
+TEST(NvencBitrateReconfigureTest, AutoPresetResolvesHardwareTierAndPreservesResolvedVbvOnReconfigure) {
+  using namespace nvenc_1301;
+  const int saved_max_bitrate = config::video.max_bitrate;
+  auto restore_max_bitrate = util::fail_guard([&] {
+    config::video.max_bitrate = saved_max_bitrate;
+  });
+
+  reconfig_driver = {};
+  reconfig_driver.encoder_engines = 2;
+  reconfig_driver.supports_av1 = true;
+  reconfig_driver.supports_multi_ref = true;
+  config::video.max_bitrate = 0;
+
+  fake_reconfigure_encoder_t encoder;
+  nvenc::nvenc_config nv_config {};
+  nv_config.encoding_quality_preset = nvenc::nvenc_quality_profile::auto_;
+
+  video::config_t client_config {};
+  client_config.width = 1920;
+  client_config.height = 1080;
+  client_config.framerate = 60;
+  client_config.bitrate = 20000;
+  client_config.videoFormat = 0;
+  const auto colorspace = video::colorspace_from_client_config(client_config, false);
+
+  ASSERT_TRUE(encoder.create_encoder(nv_config, client_config, colorspace, platf::pix_fmt_e::nv12));
+  EXPECT_EQ(std::memcmp(&reconfig_driver.init_preset, &NV_ENC_PRESET_P5_GUID, sizeof(GUID)), 0);
+  EXPECT_EQ(reconfig_driver.init_multipass, NV_ENC_TWO_PASS_FULL_RESOLUTION);
+  EXPECT_EQ(reconfig_driver.init_enable_aq, 1U);
+  EXPECT_EQ(reconfig_driver.init_avg_bitrate, 20000000U);
+  // 20_000_000 / 60 = 333_333; +30% VBV => 433_332
+  EXPECT_EQ(reconfig_driver.init_vbv_size, 433332U);
+
+  // Smooth ABR reconfigure keeps the resolved +30% VBV boost without forcing an IDR frame.
+  EXPECT_TRUE(encoder.reconfigure_bitrate(15000, false));
+  EXPECT_EQ(reconfig_driver.reconfig_avg_bitrate, 15000000U);
+  // 15_000_000 / 60 = 250_000; +30% VBV => 325_000
+  EXPECT_EQ(reconfig_driver.reconfig_vbv_size, 325000U);
+  EXPECT_EQ(reconfig_driver.last_force_idr, 0U);
+  EXPECT_EQ(reconfig_driver.last_reset_encoder, 0U);
 }
 #endif

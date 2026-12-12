@@ -1280,7 +1280,7 @@ namespace rtsp_stream {
         config::stream.packetsize,
         session.via_tailscale
       );
-      config.minRequiredFecPackets = (int) util::from_view(args.at("x-nv-vqos[0].fec.minRequiredFecPackets"sv));
+      config.minRequiredFecPackets = std::max(0, (int) util::from_view(args.at("x-nv-vqos[0].fec.minRequiredFecPackets"sv)));
       config.mlFeatureFlags = (int) util::from_view(args.at("x-ml-general.featureFlags"sv));
       config.audioQosType = (int) util::from_view(args.at("x-nv-aqos.qosTrafficType"sv));
       config.videoQosType = (int) util::from_view(args.at("x-nv-vqos[0].qosTrafficType"sv));

@@ -209,8 +209,8 @@ namespace nvenc {
    * @return Effective encoder bitrate in kbps, clamped to a non-negative value.
    */
   constexpr int clamp_bitrate_kbps(int requested_bitrate_kbps, int max_bitrate_kbps) {
-    const int clamped = max_bitrate_kbps > 0 ? std::min(requested_bitrate_kbps, max_bitrate_kbps) : requested_bitrate_kbps;
-    return std::max(clamped, 0);
+    const int clamped = max_bitrate_kbps > 0 ? (std::min) (requested_bitrate_kbps, max_bitrate_kbps) : requested_bitrate_kbps;
+    return (std::max) (clamped, 0);
   }
 
   /**
@@ -233,7 +233,7 @@ namespace nvenc {
     const int effective_kbps = clamp_bitrate_kbps(requested_bitrate_kbps, max_bitrate_kbps);
     const std::uint64_t bps_64 = static_cast<std::uint64_t>(effective_kbps) * 1000ULL;
     const auto avg_bps = static_cast<std::uint32_t>(
-      std::min<std::uint64_t>(bps_64, std::numeric_limits<std::uint32_t>::max())
+      (std::min<std::uint64_t>) (bps_64, (std::numeric_limits<std::uint32_t>::max)())
     );
     std::uint32_t vbv_bits = 0;
     if (custom_vbv_supported && framerate > 0) {
@@ -242,7 +242,7 @@ namespace nvenc {
         vbv_64 += vbv_64 * static_cast<std::uint64_t>(vbv_percentage_increase) / 100ULL;
       }
       vbv_bits = static_cast<std::uint32_t>(
-        std::min<std::uint64_t>(vbv_64, std::numeric_limits<std::uint32_t>::max())
+        (std::min<std::uint64_t>) (vbv_64, (std::numeric_limits<std::uint32_t>::max)())
       );
     }
     return {effective_kbps, avg_bps, vbv_bits};

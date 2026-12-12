@@ -53,12 +53,14 @@ namespace {
       return live_supported_;
     }
 
-    bool reconfigure_bitrate(int bitrate_kbps) override {
+    bool reconfigure_bitrate(int bitrate_kbps, bool force_idr = false) override {
       reconfigure_calls.push_back(bitrate_kbps);
+      reconfigure_force_idr.push_back(force_idr);
       return reconfigure_succeeds_;
     }
 
     std::vector<int> reconfigure_calls;  ///< Recorded bitrates passed to `reconfigure_bitrate()`.
+    std::vector<bool> reconfigure_force_idr;  ///< Recorded `force_idr` flags passed to `reconfigure_bitrate()`.
 
   private:
     bool live_supported_;  ///< Whether `supports_live_bitrate_reconfigure()` returns true.
@@ -260,6 +262,42 @@ TEST(VideoPacingPlanTest, PacesHighBitrateLanStreamsAndClampsAtCeiling) {
 }
 
 /**
+ * @brief Verify direct Gigabit LAN stays at 800 Mbps zero-latency pacing while WAN, external Tailscale, and embedded tsnet loopback use smooth micro-batching.
+ */
+TEST(VideoPacingPlanTest, RouteClassifierSeparatesDirectLanFromWanTailscaleAndLoopbackTsnet) {
+  // 1. Direct non-Tailscale LAN (192.168.x.x / 10.x.x.x / 172.16.x.x): unconstrained 800 Mbps pacing
+  const bool lan_tight = stream::should_use_tight_video_pacing(
+    /*is_wan_peer=*/false,
+    /*is_loopback_peer=*/false,
+    /*is_tailscale_peer=*/false,
+    /*via_tailscale_proxy=*/false,
+    /*packetsize=*/1392,
+    /*effective_bitrate_kbps=*/100000
+  );
+  EXPECT_FALSE(lan_tight);
+  const auto lan_plan = stream::compute_video_pacing_plan(100000, 20, 60, 1408, 210, lan_tight);
+  EXPECT_EQ(lan_plan.pacing_bps, stream::MAX_VIDEO_PACING_BPS);
+  EXPECT_EQ(lan_plan.send_batch_size, 46U);  // 64 KiB / 1408 = 46 (full batch)
+  const double lan_frame_ms = (static_cast<double>(lan_plan.ns_per_packet) * 210.0) / 1'000'000.0;
+  EXPECT_LT(lan_frame_ms, 3.1);  // ~2.96 ms, zero 65% frame stretching
+
+  // 2. External Tailscale peer (100.64.0.10 or fd7a:115c:a1e0::1) and public WAN: tight smooth pacing
+  EXPECT_TRUE(stream::should_use_tight_video_pacing(false, false, true, false, 1024, 20000));
+  EXPECT_TRUE(stream::should_use_tight_video_pacing(true, false, false, false, 1392, 20000));
+  const auto wan_plan = stream::compute_video_pacing_plan(10000, 20, 60, 1040, 20, true);
+  EXPECT_EQ(wan_plan.pacing_bps, 17'400'000ULL);
+  EXPECT_EQ(wan_plan.send_batch_size, 2U);
+
+  // 3. Embedded tsnet loopback proxy (127.0.0.1): tight smooth pacing whether via_tailscale flag is set
+  //    or detected from remote packet size (<= 1024) / remote bitrate (<= 50 Mbps)
+  EXPECT_TRUE(stream::should_use_tight_video_pacing(false, true, false, true, 1392, 80000));
+  EXPECT_TRUE(stream::should_use_tight_video_pacing(false, true, false, false, 1024, 80000));
+  EXPECT_TRUE(stream::should_use_tight_video_pacing(false, true, false, false, 1392, 25000));
+  // Local loopback test at high LAN packet size + high LAN bitrate without tsnet stays unconstrained
+  EXPECT_FALSE(stream::should_use_tight_video_pacing(false, true, false, false, 1392, 100000));
+}
+
+/**
  * @brief Verify adaptive FEC ramps down on clean links, jumps back on impairments, and boosts on sustained loss.
  */
 TEST(CongestionControllerTest, AdaptiveFecRampsDownJumpsBackAndBoostsOnSustainedLoss) {
@@ -416,6 +454,67 @@ TEST(CongestionControllerTest, ManualTargetBitrateChangeResetsCeilingAndBackoff)
 }
 
 /**
+ * @brief Verify RTT baseline ages out after a permanent Wi-Fi-to-5G shift and resets on manual bitrate overrides.
+ */
+TEST(CongestionControllerTest, AbrRecalibratesMinRttAcrossRouteShiftAndResetsRttOnManualBitrate) {
+  const auto t0 = stream::congestion_controller_t::time_point {100s};
+  stream::congestion_controller_t ctrl {20000, 0, t0};
+
+  // Start on Wi-Fi with 8 ms RTT (inflation threshold = 8 + 25 = 33 ms).
+  ctrl.on_rtt_sample(8, t0);
+
+  // Switch permanently to a healthy 0%-loss 5G link at 45 ms RTT.
+  ctrl.on_rtt_sample(45, t0 + 10s);
+  ctrl.on_rtt_sample(45, t0 + 11500ms);
+  const int backed_off = ctrl.recommended_bitrate_kbps(t0 + 11500ms);
+  ASSERT_LT(backed_off, 20000);
+
+  // Keep observing 45 ms RTT across the second half of the 30s baseline window (t0 + 16s..30s).
+  ctrl.on_rtt_sample(45, t0 + 20s);
+  const int before_recalibration = ctrl.recommended_bitrate_kbps(t0 + 20s);
+  ASSERT_LE(before_recalibration, backed_off);
+
+  ctrl.on_rtt_sample(45, t0 + 30s);  // Baseline expires and recalibrates min_rtt_ms_ -> 45 ms.
+  EXPECT_GT(ctrl.recommended_bitrate_kbps(t0 + 30s), before_recalibration);
+
+  // With baseline recalibrated to 45 ms and zero loss, ABR recovers all the way back to 100% target (20000).
+  for (int sec = 32; sec <= 44; sec += 2) {
+    ctrl.on_rtt_sample(45, t0 + std::chrono::seconds(sec));
+  }
+  EXPECT_EQ(ctrl.recommended_bitrate_kbps(t0 + 44s), 20000);
+
+  // Manual bitrate override must immediately reset min_rtt_ms_ so a higher-RTT link never clobbers the user choice.
+  stream::congestion_controller_t manual_ctrl {20000, 0, t0};
+  manual_ctrl.on_rtt_sample(8, t0);
+  manual_ctrl.on_user_target_bitrate_changed(15000, t0 + 2s);
+  manual_ctrl.on_rtt_sample(45, t0 + 2500ms);
+  manual_ctrl.on_rtt_sample(45, t0 + 3500ms);
+  manual_ctrl.on_rtt_sample(45, t0 + 4500ms);
+  EXPECT_EQ(manual_ctrl.recommended_bitrate_kbps(t0 + 4500ms), 15000);
+}
+
+/**
+ * @brief Verify isolated losses separated by >= 5 seconds expire consecutive loss window counters.
+ */
+TEST(CongestionControllerTest, IsolatedLossesSeparatedByFiveSecondsExpireConsecutiveCounters) {
+  const auto t0 = stream::congestion_controller_t::time_point {100s};
+  stream::congestion_controller_t ctrl {20000, 0, t0};
+
+  // Two isolated 1-packet losses 6s apart (with no zero-loss report in between) must NOT trigger ABR backoff.
+  ctrl.on_loss_stats(1, 500, t0 + 1s);
+  EXPECT_EQ(ctrl.recommended_bitrate_kbps(t0 + 1s), 20000);
+  ctrl.on_loss_stats(1, 500, t0 + 7s);
+  EXPECT_EQ(ctrl.recommended_bitrate_kbps(t0 + 7s), 20000);
+
+  // Two isolated 5-packet losses 6s apart must NOT trigger sustained-loss FEC boost (30%).
+  stream::congestion_controller_t fec_ctrl {20000, 0, t0};
+  fec_ctrl.on_loss_stats(5, 500, t0 + 1s);
+  EXPECT_EQ(fec_ctrl.effective_fec_percentage(20, t0 + 1s), 20);
+  fec_ctrl.on_loss_stats(5, 500, t0 + 7s);
+  EXPECT_EQ(fec_ctrl.effective_fec_percentage(20, t0 + 7s), 20);
+}
+
+/**
  * @brief Verify encode-loop ABR helper applies bitrate only on supported encoders when enabled and no manual update is pending.
  */
 TEST(AdaptiveBitrateEncodeLoopTest, RespectsConfigEncoderSupportPendingManualAndFailureBackoff) {
@@ -460,8 +559,10 @@ TEST(AdaptiveBitrateEncodeLoopTest, RespectsConfigEncoderSupportPendingManualAnd
   EXPECT_FALSE(video::test_support::apply_adaptive_bitrate_change(&supported_session, cfg, applied_kbps, last_failed_kbps, requested_idr, t0 + 1s));
   EXPECT_TRUE(supported_session.reconfigure_calls.empty());
 
-  // Applying manual change resets congestion target ceiling & state
-  std::unique_ptr<video::encode_session_t> manual_session = std::make_unique<mock_encode_session_t>(true, true);
+  // Applying manual change forces an IDR frame and resets congestion target ceiling & state
+  auto raw_manual_session = std::make_unique<mock_encode_session_t>(true, true);
+  auto *manual_session_ptr = raw_manual_session.get();
+  std::unique_ptr<video::encode_session_t> manual_session = std::move(raw_manual_session);
   EXPECT_TRUE(video::test_support::apply_manual_video_change(manual_session, cfg, [](const video::config_t &) {
     return nullptr;
   },
@@ -473,10 +574,13 @@ TEST(AdaptiveBitrateEncodeLoopTest, RespectsConfigEncoderSupportPendingManualAnd
                                                              [](const video::config_t &) {
                                                              },
                                                              requested_idr));
+  EXPECT_TRUE(requested_idr);
+  ASSERT_EQ(manual_session_ptr->reconfigure_force_idr.size(), 1U);
+  EXPECT_TRUE(manual_session_ptr->reconfigure_force_idr[0]);
   EXPECT_EQ(controller->target_bitrate_kbps(), 15000);
   EXPECT_EQ(controller->recommended_bitrate_kbps(t0 + 2s), 15000);
 
-  // 4. Subsequent loss triggers ABR reconfigure on supported session and updates active encoder bitrate
+  // 4. Subsequent loss triggers smooth ABR reconfigure WITHOUT forcing an IDR frame
   applied_kbps = 15000;
   requested_idr = false;
   controller->on_loss_stats(5, 500, t0 + 4s);
@@ -486,15 +590,36 @@ TEST(AdaptiveBitrateEncodeLoopTest, RespectsConfigEncoderSupportPendingManualAnd
   EXPECT_TRUE(video::test_support::apply_adaptive_bitrate_change(&supported_session, cfg, applied_kbps, last_failed_kbps, requested_idr, t0 + 4s));
   EXPECT_EQ(applied_kbps, expected_backoff);
   EXPECT_EQ(controller->active_encoder_bitrate_kbps(), expected_backoff);
-  EXPECT_TRUE(requested_idr);
+  EXPECT_FALSE(requested_idr);
   ASSERT_EQ(supported_session.reconfigure_calls.size(), 1U);
   EXPECT_EQ(supported_session.reconfigure_calls[0], expected_backoff);
+  ASSERT_EQ(supported_session.reconfigure_force_idr.size(), 1U);
+  EXPECT_FALSE(supported_session.reconfigure_force_idr[0]);
 
-  // 5. Driver rejection records last_failed_bitrate_kbps so it is not spammed every frame
+  // 5. Re-requesting the same target bitrate (15000) with force_reapply while ABR is backed off restores the encoder
+  ASSERT_TRUE(cfg.manual_settings->request({1920, 1080, 60, 15000}, /*force_reapply=*/true));
+  requested_idr = false;
+  EXPECT_TRUE(video::test_support::apply_manual_video_change(manual_session, cfg, [](const video::config_t &) {
+    return nullptr;
+  },
+                                                             [](video::encode_session_t &) {
+                                                               return false;
+                                                             },
+                                                             [](std::unique_ptr<video::encode_session_t>) {
+                                                             },
+                                                             [](const video::config_t &) {
+                                                             },
+                                                             requested_idr));
+  EXPECT_EQ(controller->active_encoder_bitrate_kbps(), 15000);
+  ASSERT_EQ(manual_session_ptr->reconfigure_calls.size(), 2U);
+  EXPECT_EQ(manual_session_ptr->reconfigure_calls[1], 15000);
+
+  // 6. Driver rejection records last_failed_bitrate_kbps so it is not spammed every frame
   mock_encode_session_t failing_session {true, false};
+  applied_kbps = 15000;
   controller->on_loss_stats(5, 500, t0 + 6s);
   const int next_target = controller->recommended_bitrate_kbps(t0 + 6s);
-  ASSERT_LT(next_target, expected_backoff);
+  ASSERT_LT(next_target, 15000);
 
   EXPECT_FALSE(video::test_support::apply_adaptive_bitrate_change(&failing_session, cfg, applied_kbps, last_failed_kbps, requested_idr, t0 + 6s));
   EXPECT_EQ(last_failed_kbps, next_target);

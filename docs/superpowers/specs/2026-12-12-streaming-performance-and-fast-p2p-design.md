@@ -86,9 +86,9 @@
 
 ### 2.2 `tsnet-mobile` Smart Resume (No Unnecessary `Rebind()`) + Snapshot Order Fix + Fast Refresh
 - **Fix `runResume` (`desktop/native/tsnet-mobile/client.go`)**:
-  1. **Probe before `Rebind`**: Before calling `backend.KickNetwork()` (`Rebind + ReSTUN`), check if the existing runtime is healthy (`backend.Status` returns `Running` & `Self.Online`) and if `savedTargetIP` (or an active peer) answers a quick probe (`PingDisco` / `probeTargetTCP`, short timeout `800ms`).
+  1. **Probe before `Rebind`**: Before calling `backend.KickNetwork()` (`Rebind + ReSTUN`), check if the existing runtime is healthy (`backend.Status` returns `Running` & `Self.Online`) and if `savedTargetIP` (or an active peer) answers a quick probe (`tailcfg.PingTSMP` / `probeTargetTCP`, short timeout `800ms`).
      - If the existing path is still alive and healthy, **skip `Rebind + ReSTUN`** (only rebuild loopback proxy if needed) — preserving the existing NAT pinhole for **0-second direct P2P** on short background/foreground switches!
-     - If the quick probe fails or backend is unhealthy, call `backend.KickNetwork()`, rebuild loopback proxy, and immediately kick off `PingDisco` warmup.
+     - If the quick probe fails or backend is unhealthy, call `backend.KickNetwork()`, rebuild loopback proxy, and immediately kick off `tailcfg.PingTSMP` warmup.
   2. **Fix stale-snapshot ordering**: ALWAYS re-fetch `backend.Status()` **after** probing/warmup before calling `applyStatus` so UI does not receive a pre-probe `relay` snapshot.
   3. **Fast-refresh burst window (eliminates 10s UI lag)**:
      - Add a burst refresh helper (`triggerFastStatusBurst(duration = 3s, interval = 400ms)`): started on `Resume()`, `WarmupPeer(s)`, and `SetTarget()`.
@@ -97,26 +97,26 @@
 ### 2.3 New `tsnet-mobile` Exported API (gomobile-safe signatures)
 - `func (c *Client) WarmupPeers(ipsCSV string)`
   - Accepts comma-separated Tailscale IPs (whitespace trimmed, invalid/empty entries ignored).
-  - Non-blocking: spawns bounded async goroutines (deduplicated/throttled per IP within `2s`) calling `lc.Ping(ctx, ip, tailcfg.PingDisco)` with `3s` timeout, and triggers `triggerFastStatusBurst()`.
+  - Non-blocking: spawns bounded async goroutines (deduplicated/throttled per IP within `2s`) calling `lc.Ping(ctx, ip, tailcfg.PingTSMP)` with `3s` timeout (TSMP triggers real WireGuard/disco NAT traversal instead of `PingDisco`-only), and triggers `triggerFastStatusBurst()`.
 - `func (c *Client) WaitForDirect(targetIP string, timeoutMs int) string`
   - Synchronous bounded helper (intended for background launch thread, never main UI thread).
   - Clamps `timeoutMs` to `[0, 3000]` (typical caller passes `1500`).
   - Checks current peer mode; if already `"direct"`, returns `"direct"` immediately.
-  - Otherwise kicks off `PingDisco` for `targetIP` and checks every `150ms` until either `connectionMode == "direct"` (refreshes state and returns `"direct"`) or `timeoutMs` expires (refreshes state and returns current mode `"relay"` / `"direct"` / `"idle"`).
+  - Otherwise kicks off `tailcfg.PingTSMP` for `targetIP` and checks every `150ms` until either `connectionMode == "direct"` (refreshes state and returns `"direct"`) or `timeoutMs` expires (refreshes state and returns current mode `"relay"` / `"direct"` / `"idle"`).
 
 ### 2.4 Desktop `tsnet` (`desktop/native/tsnet/`) Protocol Extensions
 - Inbound NDJSON command `warmup`:
   ```json
   {"cmd":"warmup","targetIps":["100.64.0.10","100.64.0.11"]}
   ```
-  - Deduplicated/throttled per IP (`2s`), fires async `lc.Ping(ctx, ip, tailcfg.PingDisco)` (`3s` timeout) and starts a `3s` / `400ms` fast status refresh burst (stopping early once warmed peers are `"direct"`), emitting standard `state` events immediately on change.
+  - Deduplicated/throttled per IP (`2s`), fires async `lc.Ping(ctx, ip, tailcfg.PingTSMP)` (`3s` timeout) and starts a `3s` / `400ms` fast status refresh burst (stopping early once warmed peers are `"direct"`), emitting standard `state` events immediately on change.
 - Inbound NDJSON command `wait_direct`:
   ```json
   {"cmd":"wait_direct","requestId":"req-1","targetIp":"100.64.0.10","timeoutMs":1500}
   ```
   - Responds with:
   ```json
-  {"event":"wait_direct_result","requestId":"req-1","targetIp":"100.64.0.10","connectionMode":"direct","relay":"","directIpFamily":"ipv4"}
+  {"type":"wait_direct_result","requestId":"req-1","targetIp":"100.64.0.10","connectionMode":"direct","relay":"","directIpFamily":"ipv4"}
   ```
   - Backward compatible: old helpers ignore unknown commands safely.
 

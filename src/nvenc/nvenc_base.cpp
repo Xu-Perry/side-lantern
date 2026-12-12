@@ -648,7 +648,7 @@ namespace NVENC_NAMESPACE {
 
     ::nvenc::nvenc_hardware_caps_t hw_caps {};
 #if NVENC_SDK_VERSION >= 1300
-    hw_caps.encoder_engines = std::max(1, get_encoder_cap(init_params.encodeGUID, NV_ENC_CAPS_NUM_ENCODER_ENGINES));
+    hw_caps.encoder_engines = (std::max) (1, get_encoder_cap(init_params.encodeGUID, NV_ENC_CAPS_NUM_ENCODER_ENGINES));
 #else
     hw_caps.encoder_engines = 1;
 #endif
@@ -865,7 +865,7 @@ namespace NVENC_NAMESPACE {
     return true;
   }
 
-  bool nvenc_base::reconfigure_bitrate(int bitrate_kbps) {
+  bool nvenc_base::reconfigure_bitrate(int bitrate_kbps, bool force_idr) {
     if (!encoder || !nvenc || !nvenc->nvEncReconfigureEncoder || bitrate_kbps <= 0 || active_init_params.version == 0) {
       return false;
     }
@@ -895,11 +895,12 @@ namespace NVENC_NAMESPACE {
     reconfigure_params.reInitEncodeParams = active_init_params;
     reconfigure_params.reInitEncodeParams.version = NV_ENC_INITIALIZE_PARAMS_VER;
     reconfigure_params.reInitEncodeParams.encodeConfig = &updated_enc_config;
-    reconfigure_params.forceIDR = 1;
+    reconfigure_params.forceIDR = force_idr ? 1 : 0;
 
     auto status = nvenc->nvEncReconfigureEncoder(encoder, &reconfigure_params);
     if (status == NV_ENC_ERR_INVALID_PARAM || status == NV_ENC_ERR_UNSUPPORTED_PARAM) {
       reconfigure_params.resetEncoder = 1;
+      reconfigure_params.forceIDR = 1;
       status = nvenc->nvEncReconfigureEncoder(encoder, &reconfigure_params);
     }
     if (nvenc_failed(status)) {

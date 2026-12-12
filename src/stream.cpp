@@ -522,6 +522,8 @@ namespace stream {
 
       int lowseq;  ///< Next base sequence number for video RTP packets.
       udp::endpoint peer;  ///< Client UDP endpoint for the video channel.
+      net::net_e peer_scope {net::net_e::WAN};  ///< Cached network scope of the video peer set once `recv_ping` completes.
+      bool is_tailscale_peer {false};  ///< Whether the video peer address falls in Tailscale's CGNAT or ULA ranges.
 
       std::optional<crypto::cipher::gcm_t> cipher;  ///< Optional AES-GCM cipher for encrypted video packets.
       std::uint64_t gcm_iv_counter;  ///< Counter incorporated into video AES-GCM initialization vectors.
@@ -567,6 +569,7 @@ namespace stream {
     } control;  ///< Runtime state for the encrypted GameStream control channel.
 
     std::shared_ptr<congestion_controller_t> congestion;  ///< Per-session adaptive FEC and lightweight ABR controller.
+    bool via_tailscale {false};  ///< True when the session was launched through the embedded `tsnet` proxy.
 
     std::uint32_t launch_session_id;  ///< RTSP launch-session ID associated with this stream.
     std::string client_cert;  ///< PEM certificate for the paired client owning the stream.
@@ -1773,11 +1776,14 @@ namespace stream {
 
       try {
         size_t frame_shards_count = 0;
+        const size_t min_required_fec_packets = session->config.minRequiredFecPackets > 0 ?
+                                                  static_cast<size_t>(session->config.minRequiredFecPackets) :
+                                                  0U;
         for (int x = 0; x < fec_blocks_needed; ++x) {
           const auto data_shards = (fec_blocks[x].size() + blocksize - 1) / blocksize;
           auto parity_shards = (data_shards * fecPercentage + 99) / 100;
-          if (fecPercentage != 0 && parity_shards < static_cast<size_t>(session->config.minRequiredFecPackets)) {
-            parity_shards = static_cast<size_t>(session->config.minRequiredFecPackets);
+          if (fecPercentage != 0 && parity_shards < min_required_fec_packets) {
+            parity_shards = min_required_fec_packets;
           }
           frame_shards_count += data_shards + parity_shards;
         }
@@ -1795,12 +1801,21 @@ namespace stream {
           }
         }
 
+        const bool tight_pacing = should_use_tight_video_pacing(
+          session->video.peer_scope == net::net_e::WAN,
+          session->video.peer_scope == net::net_e::PC,
+          session->video.is_tailscale_peer,
+          session->via_tailscale,
+          session->config.packetsize,
+          pacing_bitrate_kbps
+        );
         const auto pacing_plan = compute_video_pacing_plan(
           pacing_bitrate_kbps,
           fecPercentage,
           pacing_framerate,
           blocksize,
-          frame_shards_count
+          frame_shards_count,
+          tight_pacing
         );
         const size_t send_batch_size = pacing_plan.send_batch_size;
 
@@ -2427,6 +2442,8 @@ namespace stream {
 
     // Enable local prioritization and QoS tagging on video traffic if requested by the client
     auto address = session->video.peer.address();
+    session->video.peer_scope = net::from_address(address.to_string());
+    session->video.is_tailscale_peer = net::is_tailscale_address(address);
     session->video.qos = platf::enable_socket_qos(ref->video_sock.native_handle(), address, session->video.peer.port(), platf::qos_data_type_e::video, config::stream.dscp_tagging && session->config.videoQosType != 0);
 
     BOOST_LOG(debug) << "Start capturing Video"sv;
@@ -2493,7 +2510,7 @@ namespace stream {
 
     std::optional<rtsp_stream::manual_video_session_t> manual_video_session(const session_t &session, std::string_view client_id) {
       if (session.config.monitor.manual_settings && session.client_identity.device_id == client_id && active_identity(session)) {
-        return rtsp_stream::manual_video_session_t {session.launch_session_id, session.config.monitor.manual_settings};
+        return rtsp_stream::manual_video_session_t {session.launch_session_id, session.config.monitor.manual_settings, session.congestion};
       }
       return std::nullopt;
     }
@@ -2625,6 +2642,7 @@ namespace stream {
       session->input_session_id = launch_session.client_cert.empty() ? launch_session.unique_id : launch_session.client_cert;
 
       session->config = config;
+      session->via_tailscale = launch_session.via_tailscale;
       session->congestion = std::make_shared<congestion_controller_t>(
         session->config.monitor.bitrate,
         config::video.max_bitrate
@@ -2699,6 +2717,13 @@ namespace stream {
       std::shared_ptr<session_t> make_session(rtsp_stream::active_session_t identity, bool connected, std::shared_ptr<video::manual_video_settings_t> settings, rtsp_stream::capture_display_t display) {
         auto session = std::make_shared<session_t>();
         session->launch_session_id = 42;
+        if (settings) {
+          session->congestion = std::make_shared<congestion_controller_t>(
+            settings->snapshot().current.bitrate_kbps,
+            config::video.max_bitrate
+          );
+          session->config.monitor.congestion = session->congestion;
+        }
         session->config.monitor.manual_settings = std::move(settings);
         session->config.monitor.required_display_id = std::move(display.required_display_id);
         session->display_claim = std::move(display.display_claim);

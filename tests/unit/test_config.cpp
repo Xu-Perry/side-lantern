@@ -377,11 +377,22 @@ TEST_F(ConfigPersistenceTest, TracksExplicitNvencOverrides) {
   config::stream.file_apps = apps_file.string();
 
   config::video.nv = {};
-  config::apply_config_for_test("encoding_quality_preset = balanced\nnvenc_preset = 99\nnvenc_vbv_increase = -5\n");
+  config::apply_config_for_test(
+    "encoding_quality_preset = high_quality\n"
+    "nvenc_preset = 99\n"
+    "nvenc_vbv_increase = -5\n"
+    "nvenc_spatial_aq = invalid_bool\n"
+    "nvenc_twopass = invalid_mode\n"
+  );
   EXPECT_FALSE(config::video.nv.quality_preset_explicit);
   EXPECT_FALSE(config::video.nv.vbv_percentage_increase_explicit);
   EXPECT_FALSE(config::video.nv.adaptive_quantization_explicit);
   EXPECT_FALSE(config::video.nv.two_pass_explicit);
+  const auto resolved_after_malformed = nvenc::resolve_effective_nvenc_config(config::video.nv, {}, 15000);
+  EXPECT_EQ(resolved_after_malformed.quality_preset, 5);
+  EXPECT_EQ(resolved_after_malformed.two_pass, nvenc::nvenc_two_pass::full_resolution);
+  EXPECT_TRUE(resolved_after_malformed.adaptive_quantization);
+  EXPECT_EQ(resolved_after_malformed.vbv_percentage_increase, 30);
 
   config::video.nv = {};
   config::apply_config_for_test(
