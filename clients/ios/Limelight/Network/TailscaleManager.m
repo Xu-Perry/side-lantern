@@ -1073,7 +1073,7 @@ static NSString *TailscaleNormalizedHostName(NSString * _Nullable name) {
     for (id item in ips) {
         if (![item isKindOfClass:NSString.class]) continue;
         NSString *trimmed = [(NSString *)item stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-        if (trimmed.length > 0) {
+        if (trimmed.length > 0 && ![[self connectionModeForIP:trimmed] isEqualToString:@"direct"]) {
             [cleaned addObject:trimmed];
         }
     }
@@ -1123,6 +1123,10 @@ static NSString *TailscaleNormalizedHostName(NSString * _Nullable name) {
     NSString *currentMode = [self connectionModeForIP:trimmed] ?: @"idle";
     if ([currentMode isEqualToString:@"direct"]) {
         return @"direct";
+    }
+    if ([NSThread isMainThread]) {
+        Log(LOG_W, @"waitForDirect:timeoutMs: called on main thread for %@; returning cached mode '%@' without blocking", trimmed, currentMode);
+        return currentMode;
     }
 #if SIDELANTERN_HAS_TSNET
     SLTsnetTsnetmobileClient *client = nil;

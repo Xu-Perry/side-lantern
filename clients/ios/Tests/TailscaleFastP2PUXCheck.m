@@ -238,7 +238,7 @@ int main(int argc, const char *argv[]) {
             assert(restoredBitrates.count == 0);
         }
 
-        // 9. Restore failure clears restoreInFlight without storm-retrying on steady direct
+        // 9. Restore failure sets restoreAttempted=YES so subsequent stateChanged (e.g. FPS/resolution changes) never re-trigger auto-restore
         {
             NSMutableArray<void (^)(void)> *scheduledBlocks = [NSMutableArray array];
             NSMutableArray<NSNumber *> *restoredBitrates = [NSMutableArray array];
@@ -256,12 +256,57 @@ int main(int argc, const char *argv[]) {
             [ctrl handleConnectionMode:@"direct"];
             scheduledBlocks[0]();
             assert(ctrl.restoreInFlight == YES);
+            assert(ctrl.restoreAttempted == YES);
+            assert(restoredBitrates.count == 1);
+
             [ctrl markRestoreFailed];
             assert(ctrl.restoreInFlight == NO);
+            assert(ctrl.restoreAttempted == YES);
             assert(ctrl.relayBitrateCapped == YES);
-            // Steady direct does not storm-retry
+
+            // Subsequent ManualVideoController stateChanged callbacks (e.g. user later changing FPS/resolution) must NOT re-fire auto-restore
+            [ctrl markManualVideoReady];
+            [ctrl markManualVideoReady];
+            assert(restoredBitrates.count == 1);
+            assert(ctrl.restoreInFlight == NO);
+
+            // Subsequent relay -> direct updates must also not re-trigger after permanent failure
+            [ctrl handleConnectionMode:@"direct"];
+            [ctrl handleConnectionMode:@"relay"];
             [ctrl handleConnectionMode:@"direct"];
             assert(scheduledBlocks.count == 1);
+            assert(restoredBitrates.count == 1);
+        }
+
+        // 9b. Slider touch-down mid-debounce immediately suppresses pending restore before finger-up commit
+        {
+            NSMutableArray<void (^)(void)> *scheduledBlocks = [NSMutableArray array];
+            NSMutableArray<NSNumber *> *restoredBitrates = [NSMutableArray array];
+
+            TailscaleRelayUpgradeController *ctrl = [[TailscaleRelayUpgradeController alloc]
+                initWithSavedTargetBitrateKbps:20000
+                                      schedule:^(NSTimeInterval delay, void (^operation)(void)) {
+                                          (void)delay;
+                                          [scheduledBlocks addObject:[operation copy]];
+                                      }
+                                restoreHandler:^(NSInteger targetBitrateKbps) {
+                                    [restoredBitrates addObject:@(targetBitrateKbps)];
+                                }];
+            [ctrl markManualVideoReady];
+            [ctrl handleConnectionMode:@"direct"];
+            assert(ctrl.pendingDirectDebounce == YES);
+            assert(scheduledBlocks.count == 1);
+
+            // User touches down on bitrate slider while 1.0s debounce is still ticking (before finger-up)
+            [ctrl markUserManuallyAdjustedBitrate];
+            assert(ctrl.userManuallyAdjustedBitrate == YES);
+            assert(ctrl.pendingDirectDebounce == NO);
+
+            // Debounce timer expires while user is still dragging -> MUST NOT fire auto-restore
+            scheduledBlocks[0]();
+            assert(restoredBitrates.count == 0);
+            assert(ctrl.restoreInFlight == NO);
+            assert(ctrl.restoreAttempted == NO);
         }
 
         // 10. Localization verification for both en.lproj and zh-Hans.lproj

@@ -325,6 +325,7 @@ BOOL isCustomResolution(CGSize res) {
     [self.bitrateSlider setMinimumValue:0];
     [self.bitrateSlider setMaximumValue:(sizeof(bitrateTable) / sizeof(*bitrateTable)) - 1];
     [self.bitrateSlider setValue:[self getSliderValueForBitrate:[self activeBitrate]] animated:YES];
+    [self.bitrateSlider addTarget:self action:@selector(bitrateSliderInteractionStarted:) forControlEvents:UIControlEventTouchDown];
     [self.bitrateSlider addTarget:self action:@selector(bitrateSliderMoved) forControlEvents:UIControlEventValueChanged];
     [self.bitrateSlider addTarget:self action:@selector(settingValueChanged:) forControlEvents:UIControlEventValueChanged];
     [self.bitrateSlider addTarget:self action:@selector(bitrateSliderFinished:) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside];
@@ -1031,11 +1032,21 @@ BOOL isCustomResolution(CGSize res) {
     [self refreshSettingsChoices];
 }
 
+- (void)bitrateSliderInteractionStarted:(UISlider *)sender {
+    (void)sender;
+    if (self.streaming && self.bitrateInteractionStartedHandler) {
+        self.bitrateInteractionStartedHandler();
+    }
+}
+
 - (void) bitrateSliderMoved {
     NSInteger value = BitrateForSliderValue(self.bitrateSlider.value);
     [self setActiveBitrate:value];
     if (self.streaming) {
         _activeBitrateDirty = YES;
+        if (self.bitrateInteractionStartedHandler) {
+            self.bitrateInteractionStartedHandler();
+        }
     }
     [self updateBitrateText];
 }

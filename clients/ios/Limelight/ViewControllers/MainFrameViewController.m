@@ -584,10 +584,17 @@ static NSMutableSet* hostList;
 #if !TARGET_OS_TV
     if (tsManager.enabled &&
         tsManager.state.phase == TailscalePhaseRunning &&
-        currentRoute != TailscaleHostRouteLAN) {
+        currentRoute != TailscaleHostRouteLAN &&
+        currentRoute != TailscaleHostRouteTailscaleDirect) {
         NSArray<NSString *> *hostTSIPs = [tsManager tailscaleIPsForHosts:@[host]];
-        if (hostTSIPs.count > 0) {
-            [tsManager warmupPeers:hostTSIPs];
+        NSMutableArray<NSString *> *nonDirectIPs = [NSMutableArray array];
+        for (NSString *ip in hostTSIPs) {
+            if (![[tsManager connectionModeForIP:ip] isEqualToString:@"direct"]) {
+                [nonDirectIPs addObject:ip];
+            }
+        }
+        if (nonDirectIPs.count > 0) {
+            [tsManager warmupPeers:nonDirectIPs];
         }
     }
 #endif
@@ -1459,8 +1466,14 @@ static NSMutableSet* hostList;
         }
     }
     NSArray<NSString *> *ips = [tsManager tailscaleIPsForHosts:pairedHosts];
-    if (ips.count > 0) {
-        [tsManager warmupPeers:ips];
+    NSMutableArray<NSString *> *nonDirectIPs = [NSMutableArray array];
+    for (NSString *ip in ips) {
+        if (![[tsManager connectionModeForIP:ip] isEqualToString:@"direct"]) {
+            [nonDirectIPs addObject:ip];
+        }
+    }
+    if (nonDirectIPs.count > 0) {
+        [tsManager warmupPeers:nonDirectIPs];
     }
 }
 

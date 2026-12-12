@@ -460,6 +460,11 @@ static BOOL StreamHasTextResponder(UIView *view) {
     for (NSNotificationName name in @[UIKeyboardDidShowNotification, UIKeyboardDidHideNotification, UIKeyboardDidChangeFrameNotification]) {
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(keyboardStateDidChange:) name:name object:nil];
     }
+    _settingsSidebar.bitrateInteractionStartedHandler = ^{
+        StreamFrameViewController *controller = weakSelf;
+        if (!controller) return;
+        [controller->_relayUpgradeController markUserManuallyAdjustedBitrate];
+    };
     _settingsSidebar.videoSettingsChanged = ^(ManualVideoSettings *settings, ManualVideoFields fields) {
         StreamFrameViewController *controller = weakSelf;
         if (!controller) return;
@@ -959,7 +964,9 @@ static BOOL StreamHasTextResponder(UIView *view) {
                 framerate:fields & ManualVideoFrameRate ? @(settings.frameRate) : nil
                 bitrate:nil];
         }
-        if ((controller.state == ManualVideoFailed || controller.state == ManualVideoUnavailable) &&
+        if ((controller.state == ManualVideoFailed ||
+             controller.state == ManualVideoUnavailable ||
+             (controller.state == ManualVideoReady && !(controller.appliedFields & ManualVideoBitrate))) &&
             stream->_relayUpgradeController.restoreInFlight) {
             [stream->_relayUpgradeController markRestoreFailed];
         }
@@ -1074,8 +1081,10 @@ static BOOL StreamHasTextResponder(UIView *view) {
                               schedule:nil
                         restoreHandler:^(NSInteger targetBitrateKbps) {
         StreamFrameViewController *controller = weakSelf;
-        if (controller == nil ||
-            controller->_isReturningToMainFrame ||
+        if (controller == nil) {
+            return;
+        }
+        if (controller->_isReturningToMainFrame ||
             controller->_manualVideoController == nil ||
             !controller->_manualVideoController.available) {
             [controller->_relayUpgradeController markRestoreFailed];
@@ -1094,6 +1103,10 @@ static BOOL StreamHasTextResponder(UIView *view) {
         [controller->_manualVideoController requestSettings:restored
                                                      fields:ManualVideoBitrate
                                               bitrateBudget:targetBitrateKbps];
+        if (controller->_manualVideoController.state != ManualVideoApplying &&
+            controller->_relayUpgradeController.restoreInFlight) {
+            [controller->_relayUpgradeController markRestoreFailed];
+        }
     }];
     if (_manualVideoController.available) {
         [_relayUpgradeController markManualVideoReady];

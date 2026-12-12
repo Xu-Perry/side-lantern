@@ -238,7 +238,7 @@ TailscaleRelayBitratePlan TailscaleResolveRelayBitratePlan(NSInteger userRemoteB
 }
 
 - (void)handleConnectionMode:(nullable NSString *)connectionMode {
-    if (_invalidated || !_relayBitrateCapped || _userManuallyAdjustedBitrate || _restoreInFlight) {
+    if (_invalidated || !_relayBitrateCapped || _userManuallyAdjustedBitrate || _restoreInFlight || _restoreAttempted) {
         return;
     }
     BOOL isDirect = [connectionMode isEqualToString:@"direct"];
@@ -260,6 +260,7 @@ TailscaleRelayBitratePlan TailscaleResolveRelayBitratePlan(NSInteger userRemoteB
             if (!strongSelf->_relayBitrateCapped ||
                 strongSelf->_userManuallyAdjustedBitrate ||
                 strongSelf->_restoreInFlight ||
+                strongSelf->_restoreAttempted ||
                 !strongSelf->_lastKnownDirect) {
                 return;
             }
@@ -274,7 +275,7 @@ TailscaleRelayBitratePlan TailscaleResolveRelayBitratePlan(NSInteger userRemoteB
 }
 
 - (void)markManualVideoReady {
-    if (_invalidated) {
+    if (_invalidated || _manualVideoReady) {
         return;
     }
     _manualVideoReady = YES;
@@ -286,12 +287,14 @@ TailscaleRelayBitratePlan TailscaleResolveRelayBitratePlan(NSInteger userRemoteB
         !_relayBitrateCapped ||
         _userManuallyAdjustedBitrate ||
         _restoreInFlight ||
+        _restoreAttempted ||
         !_directConfirmed ||
         !_manualVideoReady ||
         !_lastKnownDirect ||
         _restoreHandler == nil) {
         return;
     }
+    _restoreAttempted = YES;
     _restoreInFlight = YES;
     TailscaleRelayUpgradeRestoreHandler handler = _restoreHandler;
     NSInteger target = _savedTargetRemoteBitrateKbps;
@@ -307,6 +310,7 @@ TailscaleRelayBitratePlan TailscaleResolveRelayBitratePlan(NSInteger userRemoteB
 }
 
 - (void)markRestoreSucceeded {
+    _restoreAttempted = YES;
     _restoreInFlight = NO;
     _relayBitrateCapped = NO;
     _pendingDirectDebounce = NO;
@@ -315,7 +319,11 @@ TailscaleRelayBitratePlan TailscaleResolveRelayBitratePlan(NSInteger userRemoteB
 }
 
 - (void)markRestoreFailed {
+    _restoreAttempted = YES;
     _restoreInFlight = NO;
+    _pendingDirectDebounce = NO;
+    _directConfirmed = NO;
+    _debounceGeneration++;
 }
 
 - (void)invalidate {

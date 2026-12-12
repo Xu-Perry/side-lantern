@@ -22,6 +22,7 @@
 #endif
 
 #include <math.h>
+#include <stdatomic.h>
 #include <Limelight.h>
 
 @implementation StreamManager {
@@ -30,7 +31,7 @@
     UIView* _renderView;
     id<ConnectionCallbacks> _callbacks;
     Connection* _connection;
-    BOOL _stopped;
+    _Atomic BOOL _stopped;
 }
 
 - (id) initWithConfig:(StreamConfiguration*)config renderView:(UIView*)view connectionCallbacks:(id<ConnectionCallbacks>)callbacks {
@@ -38,6 +39,7 @@
     _config = config;
     _renderView = view;
     _callbacks = callbacks;
+    atomic_init(&_stopped, NO);
     _config.riKey = [Utils randomBytes:16];
     _config.riKeyId = arc4random();
     return self;
@@ -137,12 +139,12 @@
     _config.rtspSessionUrl = sessionUrl;
 
 #if !TARGET_OS_TV
-    if (!self.cancelled && !_stopped && tailscaleTargetIP.length > 0) {
+    if (!self.cancelled && !atomic_load(&_stopped) && tailscaleTargetIP.length > 0) {
         NSString *currentMode = [tsManager connectionModeForIP:tailscaleTargetIP];
         if (![currentMode isEqualToString:@"direct"]) {
             currentMode = [tsManager waitForDirect:tailscaleTargetIP timeoutMs:TailscalePreLaunchDirectWaitTimeoutMs];
         }
-        if (self.cancelled || _stopped) {
+        if (self.cancelled || atomic_load(&_stopped)) {
             return;
         }
         TailscaleRelayBitratePlan plan = TailscaleResolveRelayBitratePlan(_config.bitRate, currentMode);
@@ -154,23 +156,27 @@
             _config.bitRate = cappedBitrate;
             Log(LOG_I, @"Tailscale peer %@ still on relay after pre-launch wait; capping session bitrate %d -> %d kbps",
                 tailscaleTargetIP, originalBitrate, cappedBitrate);
-            id<ConnectionCallbacks> callbacks = _callbacks;
-            if ([callbacks respondsToSelector:@selector(relayBitrateCappedFromBitrate:toBitrate:)]) {
+            __weak id<ConnectionCallbacks> weakCallbacks = _callbacks;
+            if ([weakCallbacks respondsToSelector:@selector(relayBitrateCappedFromBitrate:toBitrate:)]) {
                 dispatch_async(dispatch_get_main_queue(), ^{
-                    [callbacks relayBitrateCappedFromBitrate:originalBitrate toBitrate:cappedBitrate];
+                    id<ConnectionCallbacks> strongCallbacks = weakCallbacks;
+                    if (self.cancelled || atomic_load(&self->_stopped) || strongCallbacks == nil) {
+                        return;
+                    }
+                    [strongCallbacks relayBitrateCappedFromBitrate:originalBitrate toBitrate:cappedBitrate];
                 });
             }
         }
     }
 #endif
 
-    if (self.cancelled || _stopped) {
+    if (self.cancelled || atomic_load(&_stopped)) {
         return;
     }
 
     // Initializing the renderer must be done on the main thread
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (self.cancelled || self->_stopped) {
+        if (self.cancelled || atomic_load(&self->_stopped)) {
             return;
         }
         VideoDecoderRenderer* renderer = [[VideoDecoderRenderer alloc] initWithView:self->_renderView callbacks:self->_callbacks streamAspectRatio:(float)self->_config.width / (float)self->_config.height useFramePacing:self->_config.useFramePacing];
@@ -182,7 +188,7 @@
 
 - (void) stopStream
 {
-    _stopped = YES;
+    atomic_store(&_stopped, YES);
     [self cancel];
     [_connection terminate];
 }

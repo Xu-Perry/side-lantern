@@ -414,11 +414,16 @@ int main(void) {
             assert(![mgr isInDirectGraceWindow]);
             assert(graceExpiredNotified);
 
-            // warmupPeers: reopens 2.0s grace window safely even without live TsnetMobile client
+            // warmupPeers: for already-direct peers only MUST NOT reopen global 2.0s grace window
+            [mgr warmupPeers:@[@"100.64.1.20"]];
+            assert(![mgr isInDirectGraceWindow]);
+
+            // warmupPeers: with a non-direct peer reopens 2.0s grace window safely even without live TsnetMobile client
             [mgr warmupPeers:@[@" 100.64.1.9 ", @"", @"100.64.1.9", @"100.64.1.20"]];
             assert([mgr isInDirectGraceWindow]);
 
-            // waitForDirect: returns immediately for already-direct peer, falls back cleanly for relay peer
+            // waitForDirect: returns immediately for already-direct peer, guards main thread without blocking for relay peer
+            assert([NSThread isMainThread]);
             assert([[mgr waitForDirect:@"100.64.1.20" timeoutMs:1500] isEqualToString:@"direct"]);
             assert([[mgr waitForDirect:@"100.64.1.9" timeoutMs:1500] isEqualToString:@"relay"]);
             assert([[mgr waitForDirect:@"" timeoutMs:1500] isEqualToString:@"idle"]);

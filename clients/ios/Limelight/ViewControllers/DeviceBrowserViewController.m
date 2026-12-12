@@ -238,7 +238,6 @@ static NSString *DBStatusTextForHost(TemporaryHost *host, BOOL detailed) {
     [NSNotificationCenter.defaultCenter removeObserver:self];
 }
 - (void)handleTailscaleUpdate {
-    _signature = nil;
     [self refresh];
 }
 - (void)refresh {
@@ -248,12 +247,10 @@ static NSString *DBStatusTextForHost(TemporaryHost *host, BOOL detailed) {
     BOOL tsRecovering = tsManager.isRecovering || tsManager.needsRecovery;
     BOOL tailscaleRunning = tsPhase == TailscalePhaseRunning;
     BOOL tailscalePending = tsPhase == TailscalePhaseRecovering || tsPhase == TailscalePhaseStarting || (tsManager.enabled && tsRecovering);
-    BOOL inDirectGrace = [tsManager isInDirectGraceWindow];
-    NSMutableString *signature = [NSMutableString stringWithFormat:@"%d-%ld-%d-%d-%g", _onlineOnly, (long)tsPhase, tsRecovering, inDirectGrace, _width];
+    NSMutableString *signature = [NSMutableString stringWithFormat:@"%d-%d-%d-%g", _onlineOnly, tailscaleRunning, tailscalePending, _width];
     for (TemporaryHost *host in self.hosts) {
-        TailscaleHostRoute route = [tsManager hostRouteForUUID:host.uuid];
-        NSString *relay = [tsManager hostRelayForUUID:host.uuid] ?: @"";
-        [signature appendFormat:@"|%@:%@:%d:%d:%ld:%@:%p", host.uuid, host.name, host.state, host.pairState, (long)route, relay, DBArtwork(host, self.cache)];
+        TailscaleStatusBadgeKind badgeKind = DBStatusBadgeKindForHost(host, NO);
+        [signature appendFormat:@"|%@:%@:%d:%d:%ld:%p", host.uuid, host.name, host.state, host.pairState, (long)badgeKind, DBArtwork(host, self.cache)];
     }
     if ([_signature isEqualToString:signature]) return; _signature = signature.copy;
     CGPoint offset = _scroll.contentOffset; for (UIView *view in _stack.arrangedSubviews.copy) [view removeFromSuperview];
@@ -549,14 +546,11 @@ static NSString *DBStatusTextForHost(TemporaryHost *host, BOOL detailed) {
     if (!self.isViewLoaded) return;
     NSArray *selected = DBSelectedApps(self.host); NSMutableArray *apps = [NSMutableArray array];
     TailscaleManager *tsManager = TailscaleManager.sharedManager;
-    TailscaleHostRoute route = [tsManager hostRouteForUUID:self.host.uuid];
-    NSString *relay = [tsManager hostRelayForUUID:self.host.uuid] ?: @"";
-    BOOL inDirectGrace = [tsManager isInDirectGraceWindow];
-    NSMutableString *signature = [NSMutableString stringWithFormat:@"%d:%d:%d:%ld:%d:%d:%ld:%@",
+    TailscaleStatusBadgeKind badgeKind = DBStatusBadgeKindForHost(self.host, YES);
+    NSString *relay = (badgeKind == TailscaleStatusBadgeOnlineRelayDetailed) ? ([tsManager hostRelayForUUID:self.host.uuid] ?: @"") : @"";
+    NSMutableString *signature = [NSMutableString stringWithFormat:@"%d:%d:%d:%ld:%@",
                                   self.allApps, self.host.state, self.host.pairState,
-                                  (long)tsManager.state.phase, (tsManager.isRecovering || tsManager.needsRecovery),
-                                  inDirectGrace,
-                                  (long)route, relay];
+                                  (long)badgeKind, relay];
     for (TemporaryApp *app in DBApps(self.host)) if (self.allApps || (!app.hidden && [selected containsObject:app.id])) {
         [apps addObject:app]; [signature appendFormat:@"|%@:%@:%d:%p:%@", app.id, app.name, app.hidden, [self.cache objectForKey:app], self.host.currentGame];
     }

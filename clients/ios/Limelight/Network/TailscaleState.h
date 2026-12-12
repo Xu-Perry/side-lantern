@@ -54,6 +54,7 @@ typedef void (^TailscaleRelayUpgradeRestoreHandler)(NSInteger targetBitrateKbps)
 @property (nonatomic, readonly) BOOL userManuallyAdjustedBitrate;
 @property (nonatomic, readonly) BOOL pendingDirectDebounce;
 @property (nonatomic, readonly) BOOL restoreInFlight;
+@property (nonatomic, readonly) BOOL restoreAttempted;
 @property (nonatomic, readonly) BOOL invalidated;
 @property (nonatomic) NSTimeInterval debounceInterval;
 
