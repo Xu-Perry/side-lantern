@@ -20,8 +20,9 @@
 #include "thread_safe.h"
 
 namespace stream {
+  class congestion_controller_t;
   struct session_t;
-}
+}  // namespace stream
 
 namespace video {
   struct config_t;
@@ -137,6 +138,7 @@ namespace rtsp_stream {
   struct manual_video_session_t {
     uint32_t id;  ///< Launch identifier used to reject stale requests.
     std::shared_ptr<video::manual_video_settings_t> settings;  ///< State owned by this stream.
+    std::shared_ptr<stream::congestion_controller_t> congestion {};  ///< Optional congestion controller owned by this stream.
   };
 
   /** @brief Find the manual settings for the authenticated client. @param client_id Paired UUID. @return Connected session if supported. */

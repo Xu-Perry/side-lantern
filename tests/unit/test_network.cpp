@@ -223,3 +223,85 @@ TEST_F(BindAddressTest, WildcardAddressFunction) {
   ASSERT_EQ(net::af_to_any_address_string(net::af_e::IPV4), "0.0.0.0");
   ASSERT_EQ(net::af_to_any_address_string(net::af_e::BOTH), "::");
 }
+
+/**
+ * @brief Verify Tailscale CGNAT and ULA address range classification including boundary and mapped IPv6 addresses.
+ */
+TEST(NetworkEncryptionModeTest, ClassifiesTailscaleOverlayRanges) {
+  namespace ip = boost::asio::ip;
+
+  EXPECT_FALSE(net::is_tailscale_address(ip::make_address("100.63.255.255")));
+  EXPECT_TRUE(net::is_tailscale_address(ip::make_address("100.64.0.0")));
+  EXPECT_TRUE(net::is_tailscale_address(ip::make_address("100.64.0.10")));
+  EXPECT_TRUE(net::is_tailscale_address(ip::make_address("100.127.255.255")));
+  EXPECT_FALSE(net::is_tailscale_address(ip::make_address("100.128.0.0")));
+  EXPECT_TRUE(net::is_tailscale_address(ip::make_address("::ffff:100.64.0.10")));
+  EXPECT_FALSE(net::is_tailscale_address(ip::make_address("::ffff:192.168.1.2")));
+
+  EXPECT_TRUE(net::is_tailscale_address(ip::make_address("fd7a:115c:a1e0::1")));
+  EXPECT_TRUE(net::is_tailscale_address(ip::make_address("fd7a:115c:a1e0:ab12::42")));
+  EXPECT_FALSE(net::is_tailscale_address(ip::make_address("fd7a:115c:a1e1::1")));
+  EXPECT_FALSE(net::is_tailscale_address(ip::make_address("fc00::1")));
+  EXPECT_FALSE(net::is_tailscale_address(ip::make_address("127.0.0.1")));
+  EXPECT_FALSE(net::is_tailscale_address(ip::make_address("192.168.1.2")));
+  EXPECT_FALSE(net::is_tailscale_address(ip::make_address("8.8.8.8")));
+}
+
+/**
+ * @brief Verify external Tailscale peers avoid redundant encryption only when WAN encryption is opportunistic.
+ */
+TEST(NetworkEncryptionModeTest, HandlesTailscaleOpportunisticAndMandatoryEncryptionPolicies) {
+  namespace ip = boost::asio::ip;
+
+  const auto original_stream = config::stream;
+  const auto restore_stream = util::fail_guard([original_stream]() {
+    config::stream = original_stream;
+  });
+
+  const auto ts_v4 = ip::make_address("100.64.0.10");
+  const auto ts_v4_mapped = ip::make_address("::ffff:100.100.100.100");
+  const auto ts_v6 = ip::make_address("fd7a:115c:a1e0::1");
+  const auto loopback = ip::make_address("127.0.0.1");
+  const auto lan_v4 = ip::make_address("192.168.1.2");
+  const auto lan_ula_v6 = ip::make_address("fc00::1");
+  const auto public_v4 = ip::make_address("8.8.8.8");
+  const auto public_v6 = ip::make_address("2001:4860:4860::8888");
+
+  // Default policy: LAN never encrypts, WAN opportunistic -> Tailscale avoids redundant encryption, public WAN stays opportunistic.
+  config::stream.lan_encryption_mode = config::ENCRYPTION_MODE_NEVER;
+  config::stream.wan_encryption_mode = config::ENCRYPTION_MODE_OPPORTUNISTIC;
+  EXPECT_EQ(net::encryption_mode_for_address(ts_v4), config::ENCRYPTION_MODE_NEVER);
+  EXPECT_EQ(net::encryption_mode_for_address(ts_v4_mapped), config::ENCRYPTION_MODE_NEVER);
+  EXPECT_EQ(net::encryption_mode_for_address(ts_v6), config::ENCRYPTION_MODE_NEVER);
+  EXPECT_EQ(net::encryption_mode_for_address(loopback), config::ENCRYPTION_MODE_NEVER);
+  EXPECT_EQ(net::encryption_mode_for_address(lan_v4), config::ENCRYPTION_MODE_NEVER);
+  EXPECT_EQ(net::encryption_mode_for_address(lan_ula_v6), config::ENCRYPTION_MODE_NEVER);
+  EXPECT_EQ(net::encryption_mode_for_address(public_v4), config::ENCRYPTION_MODE_OPPORTUNISTIC);
+  EXPECT_EQ(net::encryption_mode_for_address(public_v6), config::ENCRYPTION_MODE_OPPORTUNISTIC);
+
+  // Mandatory WAN policy: strictly enforced for external Tailscale peers and public WAN, while LAN/loopback still follow LAN policy.
+  config::stream.lan_encryption_mode = config::ENCRYPTION_MODE_NEVER;
+  config::stream.wan_encryption_mode = config::ENCRYPTION_MODE_MANDATORY;
+  EXPECT_EQ(net::encryption_mode_for_address(ts_v4), config::ENCRYPTION_MODE_MANDATORY);
+  EXPECT_EQ(net::encryption_mode_for_address(ts_v4_mapped), config::ENCRYPTION_MODE_MANDATORY);
+  EXPECT_EQ(net::encryption_mode_for_address(ts_v6), config::ENCRYPTION_MODE_MANDATORY);
+  EXPECT_EQ(net::encryption_mode_for_address(loopback), config::ENCRYPTION_MODE_NEVER);
+  EXPECT_EQ(net::encryption_mode_for_address(lan_v4), config::ENCRYPTION_MODE_NEVER);
+  EXPECT_EQ(net::encryption_mode_for_address(lan_ula_v6), config::ENCRYPTION_MODE_NEVER);
+  EXPECT_EQ(net::encryption_mode_for_address(public_v4), config::ENCRYPTION_MODE_MANDATORY);
+  EXPECT_EQ(net::encryption_mode_for_address(public_v6), config::ENCRYPTION_MODE_MANDATORY);
+
+  // If LAN encryption itself is mandatory and WAN is opportunistic, Tailscale follows LAN encryption mode.
+  config::stream.lan_encryption_mode = config::ENCRYPTION_MODE_MANDATORY;
+  config::stream.wan_encryption_mode = config::ENCRYPTION_MODE_OPPORTUNISTIC;
+  EXPECT_EQ(net::encryption_mode_for_address(ts_v4), config::ENCRYPTION_MODE_MANDATORY);
+  EXPECT_EQ(net::encryption_mode_for_address(ts_v6), config::ENCRYPTION_MODE_MANDATORY);
+  EXPECT_EQ(net::encryption_mode_for_address(public_v4), config::ENCRYPTION_MODE_OPPORTUNISTIC);
+
+  // If WAN encryption is disabled, Tailscale also returns NEVER.
+  config::stream.lan_encryption_mode = config::ENCRYPTION_MODE_MANDATORY;
+  config::stream.wan_encryption_mode = config::ENCRYPTION_MODE_NEVER;
+  EXPECT_EQ(net::encryption_mode_for_address(ts_v4), config::ENCRYPTION_MODE_NEVER);
+  EXPECT_EQ(net::encryption_mode_for_address(ts_v6), config::ENCRYPTION_MODE_NEVER);
+  EXPECT_EQ(net::encryption_mode_for_address(public_v4), config::ENCRYPTION_MODE_NEVER);
+}

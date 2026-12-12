@@ -90,6 +90,20 @@ namespace confighttp {
   void getAsset(const resp_https_t &response, const req_https_t &request);
   void browseDirectory(const resp_https_t &response, const req_https_t &request);
   void getLocale(const resp_https_t &response, const req_https_t &request);
+  /**
+   * @brief Return persisted Sunshine configuration key-value pairs as JSON.
+   *
+   * @param response HTTP response object to populate.
+   * @param request HTTP request data from the client.
+   */
+  void getConfig(const resp_https_t &response, const req_https_t &request);
+  /**
+   * @brief Persist Sunshine configuration key-value pairs submitted as JSON.
+   *
+   * @param response HTTP response object to populate.
+   * @param request HTTP request data from the client.
+   */
+  void saveConfig(const resp_https_t &response, const req_https_t &request);
   void getCSRFToken(const resp_https_t &response, const req_https_t &request);
 
   /**

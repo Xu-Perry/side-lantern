@@ -29,6 +29,7 @@
 #include <src/nvhttp.h>
 #include <src/platform/common.h>
 #include <src/rtsp.h>
+#include <src/stream_congestion.h>
 
 namespace fs = std::filesystem;
 
@@ -354,6 +355,18 @@ TEST_F(ClientAuthorizationTest, InterleavedHttpsRequestsUseTheirOwnPairedIdentit
     EXPECT_NE(applied.find("<width>1280</width>"), std::string::npos);
     EXPECT_NE(applied.find("<fps>30</fps>"), std::string::npos);
     EXPECT_NE(applied.find("<bitrate_kbps>7000</bitrate_kbps>"), std::string::npos);
+
+    // Re-applying the same target bitrate while ABR is backed off must still queue an encoder restore.
+    const auto manual_session = rtsp_stream::manual_video_session(second_id);
+    ASSERT_TRUE(manual_session);
+    ASSERT_NE(manual_session->congestion, nullptr);
+    manual_session->congestion->on_user_target_bitrate_changed(7000);
+    manual_session->congestion->on_encoder_bitrate_applied(4500);
+    const auto reapply = request_mode(manual_path + "?session_id=42" + args, "second", "POST").second;
+    EXPECT_NE(reapply.find("status_code=\"202\""), std::string::npos);
+    EXPECT_NE(reapply.find("<status>pending</status>"), std::string::npos);
+    EXPECT_TRUE(settings->pending().has_value());
+    settings->finish(true);
   }
 }
 

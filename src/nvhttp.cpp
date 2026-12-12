@@ -49,6 +49,7 @@
 #endif
 #include "process.h"
 #include "rtsp.h"
+#include "stream_congestion.h"
 #include "string_hash.h"
 #include "system_tray.h"
 #include "utility.h"
@@ -1792,11 +1793,19 @@ namespace nvhttp {
           if ((config::video.max_bitrate > 0 && settings.bitrate_kbps > config::video.max_bitrate) || config::cap_stream_resolution(settings.width, settings.height)) {
             status = 400;
             root.put("reason", "host_video_limit");
-          } else if (!session->settings->request(settings)) {
-            status = 409;
-            root.put("reason", "video_change_pending");
           } else {
-            status = 202;
+            const int expected_encoder_bitrate = nvenc::clamp_bitrate_kbps(settings.bitrate_kbps, config::video.max_bitrate);
+            const bool abr_diverged = session->congestion &&
+                                      session->congestion->active_encoder_bitrate_kbps() != expected_encoder_bitrate;
+            if (!session->settings->request(settings, abr_diverged)) {
+              status = 409;
+              root.put("reason", "video_change_pending");
+            } else {
+              if (session->congestion && !session->settings->pending()) {
+                session->congestion->on_user_target_bitrate_changed(settings.bitrate_kbps);
+              }
+              status = 202;
+            }
           }
         }
       }
