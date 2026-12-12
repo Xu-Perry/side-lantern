@@ -693,18 +693,19 @@ func (w *fakeWatcher) Close() error {
 }
 
 type fakeBackend struct {
-	mu          sync.Mutex
-	startErr    error
-	statusFn    func(ctx context.Context) (*ipnstate.Status, error)
-	dialFn      func(ctx context.Context, network, address string) (net.Conn, error)
-	pingDiscoFn func(ctx context.Context, ip netip.Addr) (time.Duration, error)
-	kickFn      func()
-	kicks       atomic.Int32
-	pings       atomic.Int32
-	closed      atomic.Bool
-	dials       []string
-	pingedIPs   []string
-	watchers    []*fakeWatcher
+	mu        sync.Mutex
+	startErr  error
+	statusFn  func(ctx context.Context) (*ipnstate.Status, error)
+	dialFn    func(ctx context.Context, network, address string) (net.Conn, error)
+	pingFn    func(ctx context.Context, ip netip.Addr, pingType tailcfg.PingType) (*ipnstate.PingResult, error)
+	kickFn    func()
+	kicks     atomic.Int32
+	pings     atomic.Int32
+	closed    atomic.Bool
+	dials     []string
+	pingedIPs []string
+	pingTypes []tailcfg.PingType
+	watchers  []*fakeWatcher
 }
 
 func (b *fakeBackend) Start() error {
@@ -751,16 +752,40 @@ func (b *fakeBackend) Status(ctx context.Context) (*ipnstate.Status, error) {
 	return runningStatus(), nil
 }
 
-func (b *fakeBackend) PingDisco(ctx context.Context, ip netip.Addr) (time.Duration, error) {
-	b.pings.Add(1)
+func directPingResult(ip netip.Addr) *ipnstate.PingResult {
+	return &ipnstate.PingResult{
+		IP:             ip.String(),
+		Endpoint:       "203.0.113.10:41642",
+		LatencySeconds: 0.005,
+	}
+}
+
+func derpPingResult(ip netip.Addr, regionID tailcfg.DERPRegionID, code string) *ipnstate.PingResult {
+	return &ipnstate.PingResult{
+		IP:             ip.String(),
+		DERPRegionID:   regionID,
+		DERPRegionCode: code,
+		LatencySeconds: 0.045,
+	}
+}
+
+func (b *fakeBackend) Ping(ctx context.Context, ip netip.Addr, pingType tailcfg.PingType) (*ipnstate.PingResult, error) {
 	b.mu.Lock()
 	b.pingedIPs = append(b.pingedIPs, ip.String())
-	fn := b.pingDiscoFn
+	b.pingTypes = append(b.pingTypes, pingType)
+	fn := b.pingFn
 	b.mu.Unlock()
+	var (
+		res *ipnstate.PingResult
+		err error
+	)
 	if fn != nil {
-		return fn(ctx, ip)
+		res, err = fn(ctx, ip, pingType)
+	} else {
+		res = directPingResult(ip)
 	}
-	return 5 * time.Millisecond, nil
+	b.pings.Add(1)
+	return res, err
 }
 
 func (b *fakeBackend) recordedPingedIPs() []string {
@@ -768,6 +793,14 @@ func (b *fakeBackend) recordedPingedIPs() []string {
 	defer b.mu.Unlock()
 	out := make([]string, len(b.pingedIPs))
 	copy(out, b.pingedIPs)
+	return out
+}
+
+func (b *fakeBackend) recordedPingTypes() []tailcfg.PingType {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	out := make([]tailcfg.PingType, len(b.pingTypes))
+	copy(out, b.pingTypes)
 	return out
 }
 
@@ -882,11 +915,11 @@ func TestClientResumeLightRecoverySuccess(t *testing.T) {
 			statusFn: func(ctx context.Context) (*ipnstate.Status, error) {
 				return runningStatus(), nil
 			},
-			pingDiscoFn: func(ctx context.Context, ip netip.Addr) (time.Duration, error) {
+			pingFn: func(ctx context.Context, ip netip.Addr, pingType tailcfg.PingType) (*ipnstate.PingResult, error) {
 				if failFirstPing.Swap(false) {
-					return 0, errors.New("stale nat pinhole")
+					return nil, errors.New("stale nat pinhole")
 				}
-				return 5 * time.Millisecond, nil
+				return directPingResult(ip), nil
 			},
 			dialFn: dialEchoFunc(echoAddr),
 		}
@@ -1077,11 +1110,11 @@ func TestClientResumeFallbackRestartOnProbeFailureAndErrorRetry(t *testing.T) {
 		n := attempt.Add(1)
 		switch n {
 		case 1:
-			// Backend 1 reports Running, but both PingDisco and target Dial fail -> triggers Step B then Step C fallback.
+			// Backend 1 reports Running, but both Ping and target Dial fail -> triggers Step B then Step C fallback.
 			return &fakeBackend{
 				statusFn: func(ctx context.Context) (*ipnstate.Status, error) { return runningStatus(), nil },
-				pingDiscoFn: func(ctx context.Context, ip netip.Addr) (time.Duration, error) {
-					return 0, errors.New("stale wireguard path")
+				pingFn: func(ctx context.Context, ip netip.Addr, pingType tailcfg.PingType) (*ipnstate.PingResult, error) {
+					return nil, errors.New("stale wireguard path")
 				},
 				dialFn: func(ctx context.Context, network, address string) (net.Conn, error) {
 					return nil, errors.New("stale wireguard path")
@@ -1248,8 +1281,8 @@ func TestClientResumeWhenStoppedAndConcurrentCoalescing(t *testing.T) {
 	c.backendFactory = func(stateDir, hostname string) tsnetBackend {
 		backend = &fakeBackend{
 			statusFn: func(ctx context.Context) (*ipnstate.Status, error) { return runningStatus(), nil },
-			pingDiscoFn: func(ctx context.Context, ip netip.Addr) (time.Duration, error) {
-				return 0, errors.New("force kick path for coalescing test")
+			pingFn: func(ctx context.Context, ip netip.Addr, pingType tailcfg.PingType) (*ipnstate.PingResult, error) {
+				return nil, errors.New("force kick path for coalescing test")
 			},
 			kickFn: func() {
 				select {
@@ -1334,8 +1367,8 @@ func TestClientSmartResumeSkipsKickNetworkWhenHealthy(t *testing.T) {
 			statusFn: func(ctx context.Context) (*ipnstate.Status, error) {
 				return statusWithPeerMode("100.64.0.20", "203.0.113.10:41642", "hkg"), nil
 			},
-			pingDiscoFn: func(ctx context.Context, ip netip.Addr) (time.Duration, error) {
-				return 8 * time.Millisecond, nil
+			pingFn: func(ctx context.Context, ip netip.Addr, pingType tailcfg.PingType) (*ipnstate.PingResult, error) {
+				return directPingResult(ip), nil
 			},
 			dialFn: dialEchoFunc(echoAddr),
 		}
@@ -1415,10 +1448,10 @@ func TestClientResumeRequeriesStatusAfterProbeNoStaleRelaySnapshot(t *testing.T)
 					}
 					return statusWithPeerMode("100.64.0.20", "", "hkg"), nil
 				},
-				pingDiscoFn: func(ctx context.Context, ip netip.Addr) (time.Duration, error) {
+				pingFn: func(ctx context.Context, ip netip.Addr, pingType tailcfg.PingType) (*ipnstate.PingResult, error) {
 					// Quick probe upgrades the peer from relay -> direct.
 					upgraded.Store(true)
-					return 10 * time.Millisecond, nil
+					return directPingResult(ip), nil
 				},
 			}
 			return backend
@@ -1483,11 +1516,11 @@ func TestClientResumeRequeriesStatusAfterProbeNoStaleRelaySnapshot(t *testing.T)
 					}
 					return statusWithPeerMode("100.64.0.20", "", "hkg"), nil
 				},
-				pingDiscoFn: func(ctx context.Context, ip netip.Addr) (time.Duration, error) {
+				pingFn: func(ctx context.Context, ip netip.Addr, pingType tailcfg.PingType) (*ipnstate.PingResult, error) {
 					if failQuickPing.Swap(false) {
-						return 0, errors.New("network changed")
+						return nil, errors.New("network changed")
 					}
-					return 5 * time.Millisecond, nil
+					return directPingResult(ip), nil
 				},
 				dialFn: func(ctx context.Context, network, address string) (net.Conn, error) {
 					// probeTargetTCP triggers direct P2P upgrade.
@@ -1605,7 +1638,10 @@ func TestClientWarmupPeersParsingThrottlingAndBoundedConcurrency(t *testing.T) {
 			statusFn: func(ctx context.Context) (*ipnstate.Status, error) {
 				return statusWithPeerMode("100.64.0.10", "", "hkg"), nil
 			},
-			pingDiscoFn: func(ctx context.Context, ip netip.Addr) (time.Duration, error) {
+			pingFn: func(ctx context.Context, ip netip.Addr, pingType tailcfg.PingType) (*ipnstate.PingResult, error) {
+				if pingType != tailcfg.PingTSMP {
+					t.Errorf("WarmupPeers ping type = %q, want %q", pingType, tailcfg.PingTSMP)
+				}
 				cur := curConcurrent.Add(1)
 				for {
 					prev := maxConcurrent.Load()
@@ -1615,7 +1651,7 @@ func TestClientWarmupPeersParsingThrottlingAndBoundedConcurrency(t *testing.T) {
 				}
 				time.Sleep(20 * time.Millisecond)
 				curConcurrent.Add(-1)
-				return 10 * time.Millisecond, nil
+				return &ipnstate.PingResult{IP: ip.String(), LatencySeconds: 0.01}, nil
 			},
 		}
 		return backend
@@ -1684,12 +1720,15 @@ func TestClientWaitForDirectImmediateUpgradeTimeoutAndClamping(t *testing.T) {
 				addr, _ := curAddr.Load().(string)
 				return statusWithPeerMode("100.64.0.20", addr, "hkg"), nil
 			},
-			pingDiscoFn: func(ctx context.Context, ip netip.Addr) (time.Duration, error) {
+			pingFn: func(ctx context.Context, ip netip.Addr, pingType tailcfg.PingType) (*ipnstate.PingResult, error) {
+				if pingType != tailcfg.PingTSMP {
+					t.Errorf("WaitForDirect ping type = %q, want %q", pingType, tailcfg.PingTSMP)
+				}
 				if upgradeOnPing.Load() {
 					time.Sleep(25 * time.Millisecond)
 					curAddr.Store("203.0.113.10:41642")
 				}
-				return 10 * time.Millisecond, nil
+				return &ipnstate.PingResult{IP: ip.String(), LatencySeconds: 0.01}, nil
 			},
 		}
 		return backend
@@ -1747,4 +1786,263 @@ func TestClientWaitForDirectImmediateUpgradeTimeoutAndClamping(t *testing.T) {
 	if time.Since(start) > 100*time.Millisecond {
 		t.Fatalf("expected immediate return when already direct")
 	}
+
+	// Stale cached "direct" state when peer actually downgraded to "relay" must refresh first and NOT return stale direct.
+	upgradeOnPing.Store(false)
+	curAddr.Store("")
+	if got := c.WaitForDirect("100.64.0.20", 80); got != "relay" {
+		t.Fatalf("WaitForDirect after downgrade from cached direct = %q, want relay", got)
+	}
+	if backend.pings.Load() == pingsBefore {
+		t.Fatalf("expected PingTSMP after discovering cached direct downgraded to relay")
+	}
+}
+
+func TestClientSmartResumeCallsKickNetworkOnDERPOnlyReplyAndWhenNoOnlinePeers(t *testing.T) {
+	t.Run("DERP-only reply falls through to KickNetwork", func(t *testing.T) {
+		echoAddr, closeEcho := startTCPEchoServer(t, "")
+		defer closeEcho()
+
+		c, err := NewClient(t.TempDir(), "iphone-client", nil)
+		if err != nil {
+			t.Fatalf("NewClient: %v", err)
+		}
+		defer c.Stop()
+
+		var backend *fakeBackend
+		c.backendFactory = func(stateDir, hostname string) tsnetBackend {
+			backend = &fakeBackend{
+				statusFn: func(ctx context.Context) (*ipnstate.Status, error) {
+					return statusWithPeerMode("100.64.0.20", "", "hkg"), nil
+				},
+				pingFn: func(ctx context.Context, ip netip.Addr, pingType tailcfg.PingType) (*ipnstate.PingResult, error) {
+					if pingType == tailcfg.PingDisco {
+						// Reply arrived over DERP relay, NOT direct UDP!
+						return derpPingResult(ip, 12, "hkg"), nil
+					}
+					return &ipnstate.PingResult{IP: ip.String(), LatencySeconds: 0.04}, nil
+				},
+				dialFn: dialEchoFunc(echoAddr),
+			}
+			return backend
+		}
+		c.resumeHealthTimeout = 500 * time.Millisecond
+		c.resumeQuickProbeTimeout = 200 * time.Millisecond
+		c.fastBurstDuration = 100 * time.Millisecond
+		c.fastBurstInterval = 25 * time.Millisecond
+
+		if err := c.Start(); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		if err := c.SetTarget("100.64.0.20", 55120); err != nil {
+			t.Fatalf("SetTarget: %v", err)
+		}
+
+		if err := c.Resume(); err != nil {
+			t.Fatalf("Resume: %v", err)
+		}
+		if backend.kicks.Load() != 1 {
+			t.Fatalf("expected DERP-only disco reply to fall through to KickNetwork (kicks=1), got %d", backend.kicks.Load())
+		}
+		// Verify Step A sent PingDisco, and post-kick warmup sent PingTSMP.
+		waitForCondition(t, time.Second, func() bool {
+			types := backend.recordedPingTypes()
+			hasDisco, hasTSMP := false, false
+			for _, pt := range types {
+				if pt == tailcfg.PingDisco {
+					hasDisco = true
+				}
+				if pt == tailcfg.PingTSMP {
+					hasTSMP = true
+				}
+			}
+			return hasDisco && hasTSMP
+		}, "PingDisco in Step A and PingTSMP in post-kick warmup")
+	})
+
+	t.Run("no online peers forces KickNetwork instead of skipping probe", func(t *testing.T) {
+		c, err := NewClient(t.TempDir(), "iphone-client", nil)
+		if err != nil {
+			t.Fatalf("NewClient: %v", err)
+		}
+		defer c.Stop()
+
+		var backend *fakeBackend
+		c.backendFactory = func(stateDir, hostname string) tsnetBackend {
+			backend = &fakeBackend{
+				statusFn: func(ctx context.Context) (*ipnstate.Status, error) {
+					return &ipnstate.Status{
+						BackendState: "Running",
+						TailscaleIPs: []netip.Addr{netip.MustParseAddr("100.64.0.1")},
+						Self: &ipnstate.PeerStatus{
+							HostName:     "iphone-client",
+							Online:       true,
+							TailscaleIPs: []netip.Addr{netip.MustParseAddr("100.64.0.1")},
+						},
+						Peer: map[key.NodePublic]*ipnstate.PeerStatus{
+							key.NewNode().Public(): {
+								ID:           tailcfg.StableNodeID("offline-1"),
+								HostName:     "mac-sl-server",
+								Online:       false,
+								TailscaleIPs: []netip.Addr{netip.MustParseAddr("100.64.0.20")},
+							},
+						},
+					}, nil
+				},
+			}
+			return backend
+		}
+		c.resumeHealthTimeout = 500 * time.Millisecond
+
+		if err := c.Start(); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		if err := c.Resume(); err != nil {
+			t.Fatalf("Resume: %v", err)
+		}
+		if backend.kicks.Load() != 1 {
+			t.Fatalf("expected KickNetwork when no online peer exists to prove live health, got %d", backend.kicks.Load())
+		}
+	})
+
+	t.Run("offline savedTargetIP falls back to another online peer for direct check", func(t *testing.T) {
+		c, err := NewClient(t.TempDir(), "iphone-client", nil)
+		if err != nil {
+			t.Fatalf("NewClient: %v", err)
+		}
+		defer c.Stop()
+
+		k1 := key.NewNode().Public()
+		k2 := key.NewNode().Public()
+		var backend *fakeBackend
+		c.backendFactory = func(stateDir, hostname string) tsnetBackend {
+			backend = &fakeBackend{
+				statusFn: func(ctx context.Context) (*ipnstate.Status, error) {
+					return &ipnstate.Status{
+						BackendState: "Running",
+						TailscaleIPs: []netip.Addr{netip.MustParseAddr("100.64.0.1")},
+						Self: &ipnstate.PeerStatus{
+							HostName:     "iphone-client",
+							Online:       true,
+							TailscaleIPs: []netip.Addr{netip.MustParseAddr("100.64.0.1")},
+						},
+						Peer: map[key.NodePublic]*ipnstate.PeerStatus{
+							k1: {
+								ID:           tailcfg.StableNodeID("target-offline"),
+								HostName:     "offline-sl-server",
+								Online:       false,
+								TailscaleIPs: []netip.Addr{netip.MustParseAddr("100.64.0.20")},
+							},
+							k2: {
+								ID:           tailcfg.StableNodeID("other-online"),
+								HostName:     "online-sl-server",
+								Online:       true,
+								Active:       true,
+								CurAddr:      "203.0.113.11:41642",
+								TailscaleIPs: []netip.Addr{netip.MustParseAddr("100.64.0.21")},
+							},
+						},
+					}, nil
+				},
+				pingFn: func(ctx context.Context, ip netip.Addr, pingType tailcfg.PingType) (*ipnstate.PingResult, error) {
+					return directPingResult(ip), nil
+				},
+			}
+			return backend
+		}
+		c.resumeHealthTimeout = 500 * time.Millisecond
+
+		if err := c.Start(); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		if err := c.SetTarget("100.64.0.20", 55220); err != nil {
+			t.Fatalf("SetTarget: %v", err)
+		}
+		if err := c.Resume(); err != nil {
+			t.Fatalf("Resume: %v", err)
+		}
+		if backend.kicks.Load() != 0 {
+			t.Fatalf("expected direct fallback peer probe to skip KickNetwork, got %d kicks", backend.kicks.Load())
+		}
+		pinged := backend.recordedPingedIPs()
+		if len(pinged) == 0 || pinged[0] != "100.64.0.21" {
+			t.Fatalf("expected fallback direct probe of online peer 100.64.0.21, got %v", pinged)
+		}
+	})
+}
+
+func TestClientFastStatusBurstMergesOverlappingTargets(t *testing.T) {
+	c, err := NewClient(t.TempDir(), "iphone-client", nil)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer c.Stop()
+
+	var peerADirect atomic.Bool
+	var peerBDirect atomic.Bool
+	kA := key.NewNode().Public()
+	kB := key.NewNode().Public()
+	c.backendFactory = func(stateDir, hostname string) tsnetBackend {
+		return &fakeBackend{
+			statusFn: func(ctx context.Context) (*ipnstate.Status, error) {
+				addrA, addrB := "", ""
+				if peerADirect.Load() {
+					addrA = "203.0.113.10:41642"
+				}
+				if peerBDirect.Load() {
+					addrB = "203.0.113.11:41642"
+				}
+				return &ipnstate.Status{
+					BackendState: "Running",
+					TailscaleIPs: []netip.Addr{netip.MustParseAddr("100.64.0.1")},
+					Peer: map[key.NodePublic]*ipnstate.PeerStatus{
+						kA: {
+							ID:           tailcfg.StableNodeID("peer-a"),
+							HostName:     "a-sl-server",
+							Online:       true,
+							CurAddr:      addrA,
+							Relay:        "hkg",
+							TailscaleIPs: []netip.Addr{netip.MustParseAddr("100.64.0.10")},
+						},
+						kB: {
+							ID:           tailcfg.StableNodeID("peer-b"),
+							HostName:     "b-sl-server",
+							Online:       true,
+							CurAddr:      addrB,
+							Relay:        "hkg",
+							TailscaleIPs: []netip.Addr{netip.MustParseAddr("100.64.0.11")},
+						},
+					},
+				}, nil
+			},
+		}
+	}
+	c.fastBurstDuration = 2 * time.Second
+	c.fastBurstInterval = 20 * time.Millisecond
+
+	if err := c.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	// Start burst for peer A, then overlapping burst for peer B.
+	c.triggerFastStatusBurst([]string{"100.64.0.10"}, false)
+	c.triggerFastStatusBurst([]string{"100.64.0.11"}, false)
+
+	// Upgrade only B -> burst must keep running because merged targets still include A!
+	peerBDirect.Store(true)
+	time.Sleep(80 * time.Millisecond)
+	c.mu.Lock()
+	stillRunning := c.burstCancel != nil
+	c.mu.Unlock()
+	if !stillRunning {
+		t.Fatalf("expected overlapping burst to keep running while peer A is still relay")
+	}
+
+	// Now upgrade A as well -> burst stops early.
+	peerADirect.Store(true)
+	waitForCondition(t, time.Second, func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return c.burstCancel == nil
+	}, "merged burst stopping early once both A and B are direct")
 }

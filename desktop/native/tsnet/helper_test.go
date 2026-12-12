@@ -715,7 +715,7 @@ func TestHelperWarmupCommandThrottlingBurstAndEmitOnChange(t *testing.T) {
 	var isDirect atomic.Bool
 	var curConcurrent atomic.Int32
 	var maxConcurrent atomic.Int32
-	var sawDisco atomic.Bool
+	var sawTSMP atomic.Bool
 
 	k1 := key.NewNode().Public()
 	mkStatus := func(direct bool) *ipnstate.Status {
@@ -755,8 +755,8 @@ func TestHelperWarmupCommandThrottlingBurstAndEmitOnChange(t *testing.T) {
 			return mkStatus(isDirect.Load()), nil
 		},
 		pingFn: func(ctx context.Context, ip netip.Addr, pingType tailcfg.PingType) (*ipnstate.PingResult, error) {
-			if pingType == tailcfg.PingDisco {
-				sawDisco.Store(true)
+			if pingType == tailcfg.PingTSMP {
+				sawTSMP.Store(true)
 			}
 			cur := curConcurrent.Add(1)
 			for {
@@ -794,9 +794,9 @@ func TestHelperWarmupCommandThrottlingBurstAndEmitOnChange(t *testing.T) {
 
 	waitForHelperCond(t, time.Second, func() bool {
 		return lc.pings.Load() == 1
-	}, "initial deduplicated warmup PingDisco")
-	if !sawDisco.Load() {
-		t.Fatalf("expected PingDisco ping type")
+	}, "initial deduplicated warmup PingTSMP")
+	if !sawTSMP.Load() {
+		t.Fatalf("expected PingTSMP ping type for warmup")
 	}
 
 	// Repeat within cooldown must be throttled.
@@ -889,6 +889,9 @@ func TestHelperWaitDirectCommandAsyncImmediateUpgradeAndTimeout(t *testing.T) {
 			}, nil
 		},
 		pingFn: func(ctx context.Context, ip netip.Addr, pingType tailcfg.PingType) (*ipnstate.PingResult, error) {
+			if pingType != tailcfg.PingTSMP {
+				t.Errorf("wait_direct ping type = %q, want %q", pingType, tailcfg.PingTSMP)
+			}
 			if upgradeOnPing.Load() {
 				time.Sleep(25 * time.Millisecond)
 				curAddr.Store("[240e:3b4:1234::9]:41642")
@@ -1037,4 +1040,253 @@ func TestHelperWarmupWaitDirectAndStopDoNotRace(t *testing.T) {
 	time.Sleep(15 * time.Millisecond)
 	h.stop()
 	wg.Wait()
+}
+
+func TestRefreshStatusIfChangedLifecycleAndHostingRace(t *testing.T) {
+	t.Run("uses latest hostingEnabled after Status returns", func(t *testing.T) {
+		var outBuf syncBuffer
+		h := newHelper(newEmitterWithWriter(&outBuf))
+		lc := &blockingStatusClient{
+			entered: make(chan struct{}, 1),
+			release: make(chan struct{}),
+			status: &ipnstate.Status{
+				BackendState: "Running",
+				TailscaleIPs: []netip.Addr{netip.MustParseAddr("100.64.0.10")},
+				Self: &ipnstate.PeerStatus{
+					HostName:     "macbook-sl-server",
+					TailscaleIPs: []netip.Addr{netip.MustParseAddr("100.64.0.10")},
+				},
+			},
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		h.ctx = ctx
+		h.cancel = cancel
+		h.server = &mockBidirectionalNode{}
+		h.lc = lc
+		h.basePort = 47989
+		h.hostname = "macbook-sl-server"
+		h.hostingEnabled = true
+
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			h.refreshStatusIfChanged()
+		}()
+
+		<-lc.entered
+		h.mu.Lock()
+		h.hostingEnabled = false
+		h.mu.Unlock()
+		close(lc.release)
+		wg.Wait()
+
+		var sawStatus bool
+		for _, ev := range outBuf.events(t) {
+			if ev.Type == "status" {
+				sawStatus = true
+				if ev.HostingEnabled == nil || *ev.HostingEnabled {
+					t.Fatalf("refreshStatusIfChanged emitted stale hostingEnabled=%v, want false", ev.HostingEnabled)
+				}
+			}
+		}
+		if !sawStatus {
+			t.Fatalf("expected status event to be emitted")
+		}
+		h.stop()
+	})
+
+	t.Run("does not emit running event after stop", func(t *testing.T) {
+		var outBuf syncBuffer
+		h := newHelper(newEmitterWithWriter(&outBuf))
+		lc := &blockingStatusClient{
+			entered: make(chan struct{}, 1),
+			release: make(chan struct{}),
+			status: &ipnstate.Status{
+				BackendState: "Running",
+				TailscaleIPs: []netip.Addr{netip.MustParseAddr("100.64.0.10")},
+			},
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		h.ctx = ctx
+		h.cancel = cancel
+		h.server = &mockBidirectionalNode{}
+		h.lc = lc
+		h.basePort = 47989
+
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			h.refreshStatusIfChanged()
+		}()
+
+		<-lc.entered
+		h.stop()
+		close(lc.release)
+		wg.Wait()
+
+		for _, ev := range outBuf.events(t) {
+			if ev.Type == "status" && ev.Phase == "running" {
+				t.Fatalf("refreshStatusIfChanged emitted spurious running event after stop: %+v", ev)
+			}
+		}
+	})
+}
+
+func TestHelperWaitDirectBoundsConcurrency(t *testing.T) {
+	var outBuf syncBuffer
+	h := newHelper(newEmitterWithWriter(&outBuf))
+	h.waitDirectInterval = 20 * time.Millisecond
+
+	var curConcurrent atomic.Int32
+	var maxConcurrent atomic.Int32
+	k1 := key.NewNode().Public()
+	lc := &mockStatusClient{
+		status: &ipnstate.Status{
+			BackendState: "Running",
+			TailscaleIPs: []netip.Addr{netip.MustParseAddr("100.64.0.10")},
+			Peer: map[key.NodePublic]*ipnstate.PeerStatus{
+				k1: {
+					ID:           tailcfg.StableNodeID("node-1"),
+					HostName:     "studio-pc-sl-server",
+					Online:       true,
+					Active:       true,
+					Relay:        "hkg",
+					TailscaleIPs: []netip.Addr{netip.MustParseAddr("100.64.0.20")},
+				},
+			},
+		},
+		pingFn: func(ctx context.Context, ip netip.Addr, pingType tailcfg.PingType) (*ipnstate.PingResult, error) {
+			cur := curConcurrent.Add(1)
+			for {
+				prev := maxConcurrent.Load()
+				if cur <= prev || maxConcurrent.CompareAndSwap(prev, cur) {
+					break
+				}
+			}
+			select {
+			case <-ctx.Done():
+			case <-time.After(30 * time.Millisecond):
+			}
+			curConcurrent.Add(-1)
+			return &ipnstate.PingResult{IP: ip.String()}, nil
+		},
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h.ctx = ctx
+	h.cancel = cancel
+	h.server = &mockBidirectionalNode{}
+	h.lc = lc
+	h.basePort = 47989
+
+	const total = 16
+	for i := 0; i < total; i++ {
+		h.handleCommand(Command{
+			Type:      "wait_direct",
+			RequestID: "burst-" + strconv.Itoa(i),
+			TargetIP:  "100.64.0.20",
+			TimeoutMs: 60,
+		})
+	}
+
+	waitForHelperCond(t, 2*time.Second, func() bool {
+		count := 0
+		for _, ev := range outBuf.events(t) {
+			if ev.Type == "wait_direct_result" {
+				count++
+			}
+		}
+		return count == total
+	}, "all 16 wait_direct_result events")
+
+	if got := maxConcurrent.Load(); got > maxConcurrentWaitDirect {
+		t.Fatalf("max concurrent wait_direct pings = %d, want <= %d", got, maxConcurrentWaitDirect)
+	}
+	h.stop()
+}
+
+func TestHelperFastStatusBurstMergesOverlappingTargets(t *testing.T) {
+	var outBuf syncBuffer
+	h := newHelper(newEmitterWithWriter(&outBuf))
+	h.fastBurstDuration = 2 * time.Second
+	h.fastBurstInterval = 20 * time.Millisecond
+
+	var peerADirect atomic.Bool
+	var peerBDirect atomic.Bool
+	kA := key.NewNode().Public()
+	kB := key.NewNode().Public()
+	lc := &mockStatusClient{
+		statusFn: func(ctx context.Context) (*ipnstate.Status, error) {
+			addrA, addrB := "", ""
+			if peerADirect.Load() {
+				addrA = "203.0.113.10:41642"
+			}
+			if peerBDirect.Load() {
+				addrB = "203.0.113.11:41642"
+			}
+			return &ipnstate.Status{
+				BackendState: "Running",
+				TailscaleIPs: []netip.Addr{netip.MustParseAddr("100.64.0.10")},
+				Peer: map[key.NodePublic]*ipnstate.PeerStatus{
+					kA: {
+						ID:           tailcfg.StableNodeID("peer-a"),
+						HostName:     "a-sl-server",
+						Online:       true,
+						Active:       true,
+						CurAddr:      addrA,
+						Relay:        "hkg",
+						TailscaleIPs: []netip.Addr{netip.MustParseAddr("100.64.0.20")},
+					},
+					kB: {
+						ID:           tailcfg.StableNodeID("peer-b"),
+						HostName:     "b-sl-server",
+						Online:       true,
+						Active:       true,
+						CurAddr:      addrB,
+						Relay:        "hkg",
+						TailscaleIPs: []netip.Addr{netip.MustParseAddr("100.64.0.21")},
+					},
+				},
+			}, nil
+		},
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h.ctx = ctx
+	h.cancel = cancel
+	h.server = &mockBidirectionalNode{}
+	h.lc = lc
+	h.basePort = 47989
+
+	// Overlapping warmups for peer A and peer B must merge targets.
+	h.triggerFastStatusBurst([]string{"100.64.0.20"}, false)
+	h.triggerFastStatusBurst([]string{"100.64.0.21"}, false)
+
+	// Upgrading only B must NOT stop the burst while A is still on relay.
+	peerBDirect.Store(true)
+	time.Sleep(80 * time.Millisecond)
+	h.mu.Lock()
+	stillRunning := h.burstCancel != nil
+	h.mu.Unlock()
+	if !stillRunning {
+		t.Fatalf("expected merged fast burst to keep running while peer A is still relay")
+	}
+
+	// Upgrading A as well stops the burst early.
+	peerADirect.Store(true)
+	waitForHelperCond(t, time.Second, func() bool {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return h.burstCancel == nil
+	}, "merged fast burst stopping early once both A and B are direct")
+
+	h.stop()
 }

@@ -67,6 +67,7 @@ type LocalPorts struct {
 }
 
 // Event represents one NDJSON notification written to stdout.
+// All events (including wait_direct_result) identify their kind via the "type" JSON field.
 type Event struct {
 	Type           string      `json:"type"`
 	Phase          string      `json:"phase,omitempty"`
@@ -75,7 +76,7 @@ type Event struct {
 	Hostname       string      `json:"hostname,omitempty"`
 	ConnectionMode string      `json:"connectionMode,omitempty"`
 	DirectIPFamily string      `json:"directIpFamily,omitempty"`
-	Relay          string      `json:"relay,omitempty"`
+	Relay          string      `json:"relay,omitempty"` // DERP region code when connectionMode is "relay"; omitted otherwise.
 	HostingEnabled *bool       `json:"hostingEnabled,omitempty"`
 	URL            string      `json:"url,omitempty"`
 	Message        string      `json:"message,omitempty"`

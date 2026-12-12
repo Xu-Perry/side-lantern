@@ -31,6 +31,7 @@ const (
 	defaultWaitDirectInterval = 150 * time.Millisecond
 	maxWaitDirectTimeoutMs    = 3000
 	maxConcurrentWarmupPings  = 4
+	maxConcurrentWaitDirect   = 8
 )
 
 type emitter struct {
@@ -97,7 +98,9 @@ type helper struct {
 	lastPeersJSON  string
 	warmupLastPing map[string]time.Time
 	warmupSem      chan struct{}
+	waitDirectSem  chan struct{}
 	burstCancel    context.CancelFunc
+	burstTargets   map[string]struct{}
 	burstGen       uint64
 	watchWG        sync.WaitGroup
 }
@@ -175,7 +178,9 @@ func (h *helper) start(cmd Command) {
 	h.lastPeersJSON = ""
 	h.warmupLastPing = nil
 	h.warmupSem = nil
+	h.waitDirectSem = nil
 	h.burstCancel = nil
+	h.burstTargets = nil
 	h.burstGen = 0
 	h.mu.Unlock()
 
@@ -609,9 +614,6 @@ func (h *helper) refreshStatusIfChanged() (*ipnstate.Status, []PeerInfo) {
 	h.mu.Lock()
 	ctx := h.ctx
 	lc := h.lc
-	hostname := h.hostname
-	hostingEnabled := h.hostingEnabled
-	wgPort := h.wgPort
 	h.mu.Unlock()
 
 	if lc == nil || ctx == nil {
@@ -625,24 +627,41 @@ func (h *helper) refreshStatusIfChanged() (*ipnstate.Status, []PeerInfo) {
 		return nil, nil
 	}
 
-	ev := statusToEvent(st, hostname, hostingEnabled)
-	ev.WGPort = wgPort
+	peers := extractPeers(st)
+	peersEncoded, _ := json.Marshal(peers)
+	peersSerialized := string(peersEncoded)
+
+	// Re-check lifecycle and read current hosting/hostname fields after lc.Status() returns
+	// so concurrent set_hosting or stop() calls can never be overwritten by a stale snapshot.
+	h.mu.Lock()
+	if h.ctx != ctx || h.lc != lc {
+		h.mu.Unlock()
+		return nil, nil
+	}
+	ev := statusToEvent(st, h.hostname, h.hostingEnabled)
+	ev.WGPort = h.wgPort
+
+	statusChanged := false
 	if encoded, err := json.Marshal(ev); err == nil {
 		serialized := string(encoded)
-		h.mu.Lock()
-		changed := serialized != h.lastStatusJSON
-		if changed {
+		if serialized != h.lastStatusJSON {
 			h.lastStatusJSON = serialized
-		}
-		h.mu.Unlock()
-		if changed {
-			h.out.emit(ev)
+			statusChanged = true
 		}
 	}
 
-	peers := extractPeers(st)
-	if ev.Phase == "running" {
-		h.emitPeersFromStatus(st, false)
+	peersChanged := false
+	if ev.Phase == "running" && peersSerialized != h.lastPeersJSON {
+		h.lastPeersJSON = peersSerialized
+		peersChanged = true
+	}
+	h.mu.Unlock()
+
+	if statusChanged {
+		h.out.emit(ev)
+	}
+	if peersChanged {
+		h.out.emit(Event{Type: "peers", Peers: &peers})
 	}
 	return st, peers
 }
@@ -720,7 +739,8 @@ func (h *helper) warmup(cmd Command) {
 						return
 					}
 					pingCtx, cancel := context.WithTimeout(ctx, pingTimeout)
-					res, err := lc.Ping(pingCtx, addr, tailcfg.PingDisco)
+					// Use PingTSMP so endpoint.send() dispatches CallMeMaybe at t=0ms for cold NAT-to-NAT hole punching.
+					res, err := lc.Ping(pingCtx, addr, tailcfg.PingTSMP)
 					cancel()
 					<-sem
 					if err == nil && (res == nil || res.Err == "") && ctx.Err() == nil {
@@ -744,17 +764,19 @@ func (h *helper) triggerFastStatusBurst(targetIPs []string, onlyIfIdle bool) {
 		interval = defaultFastBurstInterval
 	}
 
-	targets := make(map[string]struct{}, len(targetIPs))
-	for _, raw := range targetIPs {
-		if addr, err := netip.ParseAddr(strings.TrimSpace(raw)); err == nil && addr.IsValid() {
-			targets[addr.String()] = struct{}{}
-		}
-	}
-
 	h.mu.Lock()
 	if h.ctx == nil || h.lc == nil {
 		h.mu.Unlock()
 		return
+	}
+	// Merge with any active burst's targets so overlapping warmups never drop earlier peers.
+	if h.burstCancel == nil || h.burstTargets == nil {
+		h.burstTargets = make(map[string]struct{}, len(targetIPs))
+	}
+	for _, raw := range targetIPs {
+		if addr, err := netip.ParseAddr(strings.TrimSpace(raw)); err == nil && addr.IsValid() {
+			h.burstTargets[addr.String()] = struct{}{}
+		}
 	}
 	if onlyIfIdle && h.burstCancel != nil {
 		h.mu.Unlock()
@@ -777,6 +799,7 @@ func (h *helper) triggerFastStatusBurst(targetIPs []string, onlyIfIdle bool) {
 			h.mu.Lock()
 			if h.burstGen == gen {
 				h.burstCancel = nil
+				h.burstTargets = nil
 			}
 			h.mu.Unlock()
 		}()
@@ -789,12 +812,36 @@ func (h *helper) triggerFastStatusBurst(targetIPs []string, onlyIfIdle bool) {
 				return
 			case <-ticker.C:
 				st, _ := h.refreshStatusIfChanged()
-				if len(targets) > 0 && allTargetsDirectInStatus(st, targets) {
+				if h.allBurstTargetsDirectInStatus(st) {
 					return
 				}
 			}
 		}
 	}()
+}
+
+func (h *helper) allBurstTargetsDirectInStatus(st *ipnstate.Status) bool {
+	if st == nil {
+		return false
+	}
+	h.mu.Lock()
+	if len(h.burstTargets) == 0 {
+		h.mu.Unlock()
+		return false
+	}
+	targets := make([]string, 0, len(h.burstTargets))
+	for ip := range h.burstTargets {
+		targets = append(targets, ip)
+	}
+	h.mu.Unlock()
+
+	for _, ip := range targets {
+		mode, _, _ := peerConnectionDetails(st, ip)
+		if mode != "direct" {
+			return false
+		}
+	}
+	return true
 }
 
 func (h *helper) waitDirect(cmd Command) {
@@ -833,6 +880,10 @@ func (h *helper) waitDirect(cmd Command) {
 		})
 		return
 	}
+	if h.waitDirectSem == nil {
+		h.waitDirectSem = make(chan struct{}, maxConcurrentWaitDirect)
+	}
+	sem := h.waitDirectSem
 	h.watchWG.Add(1)
 	h.mu.Unlock()
 
@@ -844,22 +895,38 @@ func (h *helper) waitDirect(cmd Command) {
 	go func() {
 		defer h.watchWG.Done()
 
-		st, _ := h.refreshStatusIfChanged()
-		mode, relay, directFamily := peerConnectionDetails(st, canonicalIP)
-		if mode == "direct" || timeoutMs == 0 {
+		emitResult := func(m, r, fam string) {
 			h.out.emit(Event{
 				Type:           "wait_direct_result",
 				RequestID:      requestID,
 				TargetIP:       canonicalIP,
-				ConnectionMode: mode,
-				Relay:          relay,
-				DirectIPFamily: directFamily,
+				ConnectionMode: m,
+				Relay:          r,
+				DirectIPFamily: fam,
 			})
-			return
 		}
 
 		waitCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutMs)*time.Millisecond)
 		defer cancel()
+
+		if timeoutMs > 0 {
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-waitCtx.Done():
+				st, _ := h.refreshStatusIfChanged()
+				mode, relay, directFamily := peerConnectionDetails(st, canonicalIP)
+				emitResult(mode, relay, directFamily)
+				return
+			}
+		}
+
+		st, _ := h.refreshStatusIfChanged()
+		mode, relay, directFamily := peerConnectionDetails(st, canonicalIP)
+		if mode == "direct" || timeoutMs == 0 {
+			emitResult(mode, relay, directFamily)
+			return
+		}
 
 		pingDone := make(chan struct{}, 1)
 		h.mu.Lock()
@@ -868,7 +935,8 @@ func (h *helper) waitDirect(cmd Command) {
 			h.mu.Unlock()
 			go func() {
 				defer h.watchWG.Done()
-				_, _ = lc.Ping(waitCtx, parsed, tailcfg.PingDisco)
+				// Use PingTSMP so endpoint.send() dispatches CallMeMaybe at t=0ms for cold NAT-to-NAT hole punching.
+				_, _ = lc.Ping(waitCtx, parsed, tailcfg.PingTSMP)
 				select {
 				case pingDone <- struct{}{}:
 				default:
@@ -880,17 +948,6 @@ func (h *helper) waitDirect(cmd Command) {
 
 		ticker := time.NewTicker(pollInterval)
 		defer ticker.Stop()
-
-		emitResult := func(m, r, fam string) {
-			h.out.emit(Event{
-				Type:           "wait_direct_result",
-				RequestID:      requestID,
-				TargetIP:       canonicalIP,
-				ConnectionMode: m,
-				Relay:          r,
-				DirectIPFamily: fam,
-			})
-		}
 
 		for {
 			select {
@@ -951,19 +1008,6 @@ func peerConnectionDetails(st *ipnstate.Status, canonicalIP string) (mode, relay
 		return "idle", "", ""
 	}
 	return "idle", "", ""
-}
-
-func allTargetsDirectInStatus(st *ipnstate.Status, targets map[string]struct{}) bool {
-	if st == nil || len(targets) == 0 {
-		return false
-	}
-	for ip := range targets {
-		mode, _, _ := peerConnectionDetails(st, ip)
-		if mode != "direct" {
-			return false
-		}
-	}
-	return true
 }
 
 func parseUniqueIPs(raw []string) []netip.Addr {
@@ -1175,6 +1219,7 @@ func (h *helper) stop() {
 	h.ctx = nil
 	h.cancel = nil
 	h.burstCancel = nil
+	h.burstTargets = nil
 	h.warmupLastPing = nil
 	h.server = nil
 	h.lc = nil
